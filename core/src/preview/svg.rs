@@ -4,33 +4,82 @@
 use super::decode::{check_size, room, Size};
 use anyhow::{ensure, Context, Result};
 use image::RgbaImage;
-use memchr::memmem;
 use rayon::prelude::*;
 use resvg::tiny_skia::{PixmapMut, PremultipliedColorU8, Transform};
-use resvg::usvg::{Font, FontData, FontKey, FontResolver, FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
+use resvg::usvg::fontdb::{Database, Family, Query};
+use resvg::usvg::roxmltree::{Document, Node, ParsingOptions};
+use resvg::usvg::{Font, FontData, FontFamily, FontKey, FontResolver, FontdbResolver, Options, Resolvers, Tree};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// The web view takes about a tenth of a second for this much.
 pub const LARGE: usize = 512 << 10;
 
-/// What the library leaves out without a word: web pages inside of drawings, movement, and some of the styles.
-const UNKNOWN: [&str; 6] = ["foreignObject", "animate", "@keyframes", "@font-face", "@import", "var("];
+const SVG: &str = "http://www.w3.org/2000/svg";
+
+/// Every level of a drawing takes some of the limited stack.
+const DEEPEST: usize = 50;
+
+/// Whether a drawing only has what the library knows, as it leaves out everything else without a word. Nothing in here
+/// can lead to an endless chain either, as masks and patterns can.
+fn is_plain(drawing: &Document) -> bool {
+    let new_styles =
+        |style: &str| ["@", "calc(", "clip-path", "filter", "transform", "var("].iter().any(|word| style.contains(word));
+    let known = |node: Node| {
+        let clips = || node.ancestors().any(|n| n.has_tag_name((SVG, "clipPath")));
+        match node.tag_name().name() {
+            "a" | "circle" | "clipPath" | "defs" | "desc" | "ellipse" | "g" | "line" | "linearGradient" | "metadata" | "path"
+            | "polygon" | "polyline" | "radialGradient" | "rect" | "stop" | "svg" | "symbol" | "text" | "title" | "tspan" => {
+                !node.has_attribute("clip-path") || !clips()
+            }
+            "use" => !clips(),
+            "style" => !node.text().is_some_and(new_styles),
+            _ => false,
+        }
+    };
+    drawing.root_element().descendants().filter(Node::is_element).all(|node| {
+        node.ancestors().nth(DEEPEST).is_none()
+            // Programs keep notes of their own in drawings, which are not shown.
+            && (node.tag_name().namespace() != Some(SVG) || known(node))
+            && !node.has_attribute("filter")
+            && !node.attribute("style").is_some_and(new_styles)
+            && !node.attributes().any(|a| a.value().contains("var("))
+    })
+}
 
 /// Only read when a drawing has text.
-static FONTS: LazyLock<FontdbResolver> = LazyLock::new(FontdbResolver::system);
+static FONTS: LazyLock<Arc<Database>> = LazyLock::new(|| {
+    let mut fonts = Database::new();
+    fonts.load_system_fonts();
+    fonts.into()
+});
 
-/// Notices text without a font, or with letters that are not in it. The web view is much better at finding another.
-#[derive(Default)]
+/// Notices text in a font that is not installed, or with letters that are not in it. The web view is much better at
+/// finding another one.
 struct Fonts {
+    installed: FontdbResolver,
     missing: AtomicBool,
+}
+
+impl Fonts {
+    fn new() -> Self {
+        Fonts { installed: FontdbResolver::new(|| FONTS.clone()), missing: AtomicBool::new(false) }
+    }
 }
 
 impl FontResolver for Fonts {
     fn select_font(&self, font: &Font) -> Option<FontKey> {
-        let found = FONTS.select_font(font);
-        self.missing.fetch_or(found.is_none(), Ordering::Relaxed);
-        found
+        let families = font.families().iter().map(|family| match family {
+            FontFamily::Serif => Family::Serif,
+            FontFamily::SansSerif => Family::SansSerif,
+            FontFamily::Cursive => Family::Cursive,
+            FontFamily::Fantasy => Family::Fantasy,
+            FontFamily::Monospace => Family::Monospace,
+            FontFamily::Named(name) => Family::Name(name),
+        });
+        let query = Query { families: &families.collect::<Vec<_>>(), ..Default::default() };
+        self.missing.fetch_or(FONTS.query(&query).is_none(), Ordering::Relaxed);
+        self.installed.select_font(font)
     }
 
     fn select_fallback(&self, _: char, _: &Font, _: &[FontKey]) -> Option<FontKey> {
@@ -39,7 +88,7 @@ impl FontResolver for Fonts {
     }
 
     fn load(&self, key: FontKey) -> Option<FontData> {
-        FONTS.load(key)
+        self.installed.load(key)
     }
 }
 
@@ -47,23 +96,12 @@ pub struct Drawing(Box<Tree>);
 
 impl Drawing {
     pub fn open(bytes: &[u8]) -> Result<Self> {
-        let unknown = UNKNOWN.par_iter().any(|word| memmem::find(bytes, word.as_bytes()).is_some());
-        ensure!(!unknown, "This drawing needs the web view.");
-        let fonts = Fonts::default();
-        let unreadable = AtomicBool::new(false);
-        let inside = ImageHrefResolver::default_data_resolver();
-        let image_href = ImageHrefResolver {
-            resolve_data: Box::new(|mime, data, options, resolvers| {
-                let picture = inside(mime, data, options, resolvers);
-                unreadable.fetch_or(picture.is_none(), Ordering::Relaxed);
-                picture
-            }),
-            // Like in the web view, a drawing cannot bring in other files.
-            resolve_string: Box::new(|_, _, _| None),
-        };
-        let tree = Tree::from_data(bytes, &Options::default(), &Resolvers { image_href, font: &fonts })?;
-        let missing = fonts.missing.into_inner() || unreadable.into_inner();
-        ensure!(!missing, "A font or a picture in this drawing is not known here.");
+        let known = ParsingOptions { allow_dtd: true, ..Default::default() };
+        let document = Document::parse_with_options(str::from_utf8(bytes)?, known)?;
+        ensure!(is_plain(&document), "This drawing needs the web view.");
+        let (fonts, options) = (Fonts::new(), Options { max_depth: DEEPEST as u32, ..Default::default() });
+        let tree = Tree::from_xmltree(&document, &options, &Resolvers { font: &fonts, ..Default::default() })?;
+        ensure!(!fonts.missing.into_inner(), "Another font is needed.");
         let drawing = Drawing(tree.into());
         check_size(drawing.size())?;
         Ok(drawing)
@@ -82,9 +120,8 @@ impl Drawing {
     pub fn draw(&self, scale: f32, (left, top): Size, (w, h): Size) -> Result<RgbaImage> {
         let row = w as usize * 4;
         let mut pixels = room(row * h as usize)?;
-        // Every core draws a few strips. Filters such as a blur need what is around, so they keep it whole.
-        let strips = if self.0.filters().is_empty() { rayon::current_num_threads() * 4 } else { 1 };
-        let rows = (h as usize).div_ceil(strips);
+        // Every core draws a few strips.
+        let rows = (h as usize).div_ceil(rayon::current_num_threads() * 4);
         pixels.par_chunks_mut(row * rows).enumerate().try_for_each(|(i, strip)| {
             let high = (strip.len() / row) as u32;
             let mut target = PixmapMut::from_bytes(strip, w, high).context("There is nothing to draw on.")?;

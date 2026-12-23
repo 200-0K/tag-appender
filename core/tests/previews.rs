@@ -514,7 +514,7 @@ fn large_drawings_do_not_burden_the_web_view() {
     };
     // Red on the left and half see-through blue on the right, with a green line across all of it.
     let inside = r##"<path d="M0 0h1500v2000h-1500z" fill="#f00"/><path d="M1500 0h1500v2000h-1500z" fill="#00f" opacity=".5"/>
-        <path d="M0 0L3000 2000" stroke="#0f0" stroke-width="40"/><image href="/etc/hostname" width="50" height="50"/>"##;
+        <path d="M0 0L3000 2000" stroke="#0f0" stroke-width="40"/>"##;
     let small = dir.file("small.svg", drawing(inside, 0).as_bytes());
     assert!(matches!(view(&small, (600, 600)), Ok(View::File(p)) if p.mime == "image/svg+xml"));
 
@@ -537,25 +537,44 @@ fn large_drawings_do_not_burden_the_web_view() {
     assert_eq!(image::load_from_memory(&thumbnail(&large, 90).unwrap().bytes).unwrap().dimensions(), (90, 60));
 
     // The web view knows best which font has these letters, and only it can show the others.
-    for (i, inside) in [
-        "<text x='9' y='99' font-size='80'>Tag \u{e000}</text>",
-        "<foreignObject width='900' height='900'><p xmlns='http://www.w3.org/1999/xhtml'>Label</p></foreignObject>",
-        "<style>rect { fill: var(--none, #0a0) }</style><rect width='900' height='900'/>",
-        "<image width='900' height='900' href='data:image/avif;base64,AAAA'/>",
-    ]
-    .iter()
-    .enumerate()
-    {
+    let many = |start: &str, end: &str, count: usize| start.repeat(count) + "<path d='M0 0h9v9z'/>" + &end.repeat(count);
+    let chain = |of: &dyn Fn(usize) -> String| (1..50_000).map(of).collect::<String>();
+    let web = [
+        "<text x='9' y='99' font-size='80'>Tag \u{e000}</text>".to_string(),
+        "<foreignObject width='900' height='900'><p xmlns='http://www.w3.org/1999/xhtml'>Label</p></foreignObject>".into(),
+        "<rect width='900' height='900' fill='var(--none, #0a0)'/>".into(),
+        "<text x='9' y='99' font-family='No such font'>Tag</text>".into(),
+        "<style>rect { fill: var(--none, #0a0) }</style><rect width='900' height='900'/>".into(),
+        "<style>@media print { rect { fill: red } }</style><rect width='900' height='900'/>".into(),
+        "<rect width='900' height='900' style='filter: blur(9px)'/>".into(),
+        "<image width='900' height='900' href='data:image/avif;base64,AAAA'/>".into(),
+        // Each of these could take more of the stack than there is, and end the app.
+        many("<g>", "</g>", 60),
+        many("<g>", "</g>", 90_000),
+        "<text>".to_string() + &many("<tspan>", "</tspan>", 90_000) + "</text>",
+        chain(&|i| format!("<mask id='m{i}'><path d='M0 0h9v9z' mask='url(#m{})'/></mask>", i - 1)),
+        chain(&|i| format!("<pattern id='p{i}'><path d='M0 0h9v9z' fill='url(#p{})'/></pattern>", i - 1)),
+        chain(&|i| format!("<clipPath id='c{i}' clip-path='url(#c{})'><path d='M0 0h9v9z'/></clipPath>", i - 1)),
+        chain(&|i| format!("<clipPath id='c{i}'><use href='#u{i}'/></clipPath><path id='u{i}' clip-path='url(#c{})'/>", i - 1)),
+        chain(&|i| format!("<g id='u{i}'><use href='#u{}'/></g>", i - 1)) + "<use href='#u49999'/>",
+    ];
+    for (i, inside) in web.iter().enumerate() {
         let path = dir.file(&format!("web {i}.svg"), drawing(inside, 600 << 10).as_bytes());
-        assert!(matches!(view(&path, (600, 600)), Ok(View::File(_))), "{inside}");
+        assert!(matches!(view(&path, (600, 600)), Ok(View::File(_))), "{}", &inside[..90.min(inside.len())]);
     }
+    // As deep as it gets, and a chain without an end, which the library follows step by step.
+    let gradients = chain(&|i| format!("<linearGradient id='l{i}' href='#l{}'/>", i - 1));
+    let deep = "<clipPath id='c'>".to_string()
+        + &many("<g opacity='.9'>", "</g>", 1)
+        + "</clipPath>"
+        + &many("<g opacity='.9' clip-path='url(#c)'>", "</g>", 47)
+        + "<rect width='9' height='9' fill='url(#l49999)'/>";
+    let path = dir.file("deep enough.svg", drawing(&(gradients + &deep), 600 << 10).as_bytes());
+    assert!(matches!(view(&path, (600, 600)), Ok(View::Pixels { .. })));
 
     // What cannot be read here is left to the web view, which says so if it cannot either.
     let cut = dir.file("cut.svg", &drawing(inside, 600 << 10).as_bytes()[..590 << 10]);
-    let deep = dir.file("deep.svg", drawing(&"<g>".repeat(300_000), 0).as_bytes());
-    let nested = dir.file("nested.svg", drawing(&("<g>".repeat(90_000) + &"</g>".repeat(90_000)), 0).as_bytes());
-    for path in [&cut, &deep, &nested] {
-        let _ = (view(path, (600, 600)), thumbnail(path, 90));
-    }
+    let unclosed = dir.file("unclosed.svg", drawing(&"<g>".repeat(300_000), 0).as_bytes());
+    assert!(matches!(view(&unclosed, (600, 600)), Ok(View::File(_))));
     assert!(matches!(view(&cut, (600, 600)), Ok(View::File(_))));
 }

@@ -17,8 +17,12 @@ async function withDestination(files, there) {
 }
 
 const there = (app, name) => {
-  const file = path.join(app.done, name)
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
+  try {
+    return fs.readFileSync(path.join(app.done, name), 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }
 }
 
 describe('files are safe', () => {

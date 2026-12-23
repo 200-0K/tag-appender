@@ -352,8 +352,12 @@ class Driven {
   }
 
   read(name) {
-    const file = path.join(this.root, name)
-    return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
+    try {
+      return fs.readFileSync(path.join(this.root, name), 'utf8')
+    } catch (error) {
+      if (error.code === 'ENOENT') return null
+      throw error
+    }
   }
 
   files(folder = this.root) {
