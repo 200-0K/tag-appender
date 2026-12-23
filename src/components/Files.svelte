@@ -19,7 +19,7 @@
   /** Rows kept ready above and below. */
   const SPARE = 4
 
-  let box: HTMLElement
+  let box: HTMLElement | null
   let width = $state(0)
   let view = $state(0)
   /** What the top edge shows, measured in the full list. */
@@ -62,6 +62,8 @@
   let settle = 0
   $effect(() => () => clearTimeout(settle))
   function scrolled() {
+    // The browser may report the last movement after the list has gone.
+    if (!box) return
     const now = box.scrollTop
     const by = now - bar
     // Small movements are exact. Jumps come from dragging the scroll bar.
@@ -76,6 +78,7 @@
 
   function scrollTo(position: number) {
     top = Math.max(0, Math.min(scale.end, position))
+    if (!box) return
     box.scrollTop = scale.toBar(top)
     bar = box.scrollTop
   }

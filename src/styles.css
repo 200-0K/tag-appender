@@ -184,6 +184,8 @@ button {
 }
 
 .ellipsis {
+  /* Also names from right to left, so that a list keeps its edge. */
+  text-align: left;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

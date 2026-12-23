@@ -251,13 +251,5 @@ pub fn text(path: &Path) -> Result<(String, bool)> {
     let more = file.metadata()?.len() > SHOWN;
     let mut bytes = vec![];
     BufReader::new(file).take(SHOWN).read_to_end(&mut bytes)?;
-    let wide =
-        |f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].as_chunks().0.iter().map(|c| f(*c)).collect::<Vec<_>>());
-    let text = match bytes.as_slice() {
-        [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
-        [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
-        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        all => String::from_utf8_lossy(all).into_owned(),
-    };
-    Ok((text, more))
+    Ok((crate::text::decode(&bytes, !more), more))
 }

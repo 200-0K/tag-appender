@@ -241,7 +241,7 @@ impl Library {
             self.view = None;
             return;
         }
-        let text = filter.text.to_lowercase();
+        let text = crate::text::folded(&filter.text);
         let keep = |id: &Id| {
             let e = &self.entries[*id as usize];
             filter.kind.is_none_or(|k| k == e.kind)
@@ -331,12 +331,12 @@ impl Library {
     }
 }
 
-fn contains(name: &[u8], lowercase: &str) -> bool {
-    if lowercase.is_ascii() {
-        let needle = lowercase.as_bytes();
-        name.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+fn contains(name: &[u8], folded: &str) -> bool {
+    if name.is_ascii() {
+        let needle = folded.as_bytes();
+        folded.is_ascii() && name.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
     } else {
-        String::from_utf8_lossy(name).to_lowercase().contains(lowercase)
+        crate::text::folded(&String::from_utf8_lossy(name)).contains(folded)
     }
 }
 

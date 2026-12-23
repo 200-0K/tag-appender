@@ -18,7 +18,7 @@
     if (adds && removes) return `Adds ${plural(adds, 'tag')}, removes ${number(removes)}`
     if (adds) return `Adds ${plural(adds, 'tag')}`
     if (removes) return `Removes ${plural(removes, 'tag')}`
-    return 'No tag changes'
+    return count === 1 && app.counts.without_tag_file ? 'Its .txt file holds other text' : 'No tag changes'
   })
 </script>
 

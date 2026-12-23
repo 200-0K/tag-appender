@@ -7,6 +7,7 @@
 
 <div class="text">
   {#await content then [text, more]}
+    {#if !text}<p class="mute">This file is empty.</p>{/if}
     <pre dir="auto">{text}</pre>
     {#if more}<p class="mute">This is the beginning of the file. Open it to read the rest.</p>{/if}
   {:catch error}

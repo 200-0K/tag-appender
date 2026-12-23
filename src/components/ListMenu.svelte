@@ -25,10 +25,10 @@
   <button class="item" role="menuitem" onclick={importLists}><Icon name="open" /> Import tag lists</button>
   {#if list}
     <button class="item" role="menuitem" onclick={() => renameList(list)}>
-      <Icon name="edit" /> Rename {list.name}
+      <Icon name="edit" /> <span class="ellipsis">Rename {list.name}</span>
     </button>
     <button class="item" role="menuitem" onclick={() => deleteList(list)}>
-      <Icon name="trash" /> Delete {list.name}
+      <Icon name="trash" /> <span class="ellipsis">Delete {list.name}</span>
     </button>
   {/if}
 </Menu>

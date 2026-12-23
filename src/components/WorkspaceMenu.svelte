@@ -21,10 +21,10 @@
   <hr />
   <button class="item" role="menuitem" onclick={newWorkspace}><Icon name="plus" /> New workspace</button>
   <button class="item" role="menuitem" onclick={renameWorkspace}>
-    <Icon name="edit" /> Rename {app.workspace.name}
+    <Icon name="edit" /> <span class="ellipsis">Rename {app.workspace.name}</span>
   </button>
   <button class="item" role="menuitem" disabled={app.workspaces.length < 2} onclick={deleteWorkspace}>
-    <Icon name="trash" /> Delete {app.workspace.name}
+    <Icon name="trash" /> <span class="ellipsis">Delete {app.workspace.name}</span>
   </button>
   <hr />
   <div class="caption">Folder</div>

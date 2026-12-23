@@ -2,6 +2,7 @@
   import { api, type Clash, type History, type Shared } from '../lib/api'
   import { app, type Dialog as Kind } from '../lib/app.svelte'
   import { number, plural } from '../lib/format'
+  import { keyName } from '../lib/keys'
   import Dialog from './Dialog.svelte'
   import Settings from './Settings.svelte'
 
@@ -257,7 +258,7 @@
       placeholder={'python "D:\\My tools\\tagger.py" --threshold 0.4'}
       bind:value
       onkeydown={(e) => {
-        if (e.key !== 'Enter') return
+        if (keyName(e) !== 'Enter') return
         e.preventDefault()
         saveAutoTag(value.trim() !== '')
       }}

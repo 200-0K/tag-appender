@@ -1,4 +1,7 @@
-<!-- The previous picture stays until there is something of the next one, so nothing flickers. -->
+<!--
+  The previous picture stays for a moment until there is something of the next one, so nothing flickers. If that takes
+  longer, it goes away, because nobody should tag a file by the picture of another one.
+-->
 <script lang="ts">
   import { untrack } from 'svelte'
   import type { FileInfo } from '../../lib/api'
@@ -28,11 +31,20 @@
     onsize(picture)
   }
 
+  function clear() {
+    shown = null
+    box.replaceChildren()
+    release()
+  }
+
   $effect(() => {
     const wanted = path
     let current = true
     close = false
-    const patience = setTimeout(() => (slow = true), 250)
+    const patience = setTimeout(() => {
+      slow = true
+      if (shown && shown.path !== wanted) clear()
+    }, 250)
     const ready = untrack(() => picture(file))
     let done = false
     ready

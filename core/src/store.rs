@@ -243,7 +243,7 @@ impl Store {
             let mut added = 0;
             for name in names {
                 at += 1;
-                added += insert.execute(params![list, group, name, at])?;
+                added += insert.execute(params![list, group, crate::text::unified(name), at])?;
             }
             Ok(added)
         })

@@ -58,7 +58,8 @@ pub fn parse(bytes: Vec<u8>) -> TagFile {
 /// Splits on commas and line breaks, drops blanks and repeats, keeps the order.
 pub fn split(text: &str) -> Vec<String> {
     let mut seen = BTreeSet::new();
-    text.split([',', '\n', '\r']).map(str::trim).filter(|t| !t.is_empty() && seen.insert(*t)).map(str::to_owned).collect()
+    let tags = text.split([',', '\n', '\r']).map(str::trim).filter(|t| !t.is_empty());
+    tags.map(|t| crate::text::unified(t).into_owned()).filter(|t| seen.insert(t.clone())).collect()
 }
 
 pub fn format(tags: &[String]) -> String {
@@ -116,6 +117,7 @@ mod tests {
         assert_eq!(tags("dog,park,sunny"), ["dog", "park", "sunny"]);
         assert_eq!(tags("\u{feff}1girl, outdoors, , sky,sky \r\n"), ["1girl", "outdoors", "sky"]);
         assert!(tags("").is_empty());
+        assert_eq!(tags("猫, か\u{3099}き,がき"), ["猫", "がき"], "the same tag, written on a Mac and on Windows");
     }
 
     #[test]

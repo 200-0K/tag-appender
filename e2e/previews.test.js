@@ -38,7 +38,8 @@ describe('previews', () => {
         '8 broken.png': 'not a picture',
         '9 unknown.xyz': 'data',
         '91 large.png': png(6000, 4000),
-        '92 moving.gif': moving
+        '92 moving.gif': moving,
+        '93 empty.md': ''
       }
     })
     await app.waitForFile('1 photo.png')
@@ -201,5 +202,10 @@ describe('previews', () => {
       assert.ok(['img', `${red} img`].includes(seen.join(' ')), seen.join(' '))
       assert.equal(await app.run(() => window.size), moving.length, 'the whole file')
     }
+  })
+
+  it('says so when a text file is empty', async () => {
+    await next('93 empty.md')
+    await app.waitForText('This file is empty.', '.stage')
   })
 })

@@ -50,7 +50,7 @@ fn collect(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
-        let _ = send.send(String::from_utf8_lossy(&bytes).into_owned());
+        let _ = send.send(crate::text::decode(&bytes, true));
     });
     receive
 }

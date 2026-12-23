@@ -3,6 +3,7 @@
   import type { Kind } from '../lib/api'
   import { number } from '../lib/format'
   import { below, type Place } from '../lib/menu'
+  import { keyName } from '../lib/keys'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
@@ -45,7 +46,7 @@
     spellcheck="false"
     bind:value={text}
     oninput={typed}
-    onkeydown={(e) => e.key === 'Escape' && (e.currentTarget.blur(), app.setFilter({ text: '' }))}
+    onkeydown={(e) => keyName(e) === 'Escape' && (e.currentTarget.blur(), app.setFilter({ text: '' }))}
   />
   {#if app.filter.tag !== null}
     <button class="chip" onclick={() => app.setFilter({ tag: null })} title="Show all files again">

@@ -7,6 +7,7 @@
   import Viewer from './components/Viewer.svelte'
   import WindowButtons from './components/WindowButtons.svelte'
   import { app } from './lib/app.svelte'
+  import { keyName } from './lib/keys'
 
   /** There the system draws its own buttons over the header. */
   const mac = navigator.userAgent.includes('Mac')
@@ -57,7 +58,7 @@
       r: app.refresh,
       z: app.undo
     }
-    const name = e.key.length === 1 ? e.key.toLowerCase() : e.key
+    const name = keyName(e)
     // Holding a key down moves through the files, but never changes one after another.
     if (e.repeat && !name.startsWith('Arrow')) return e.preventDefault()
     // Range inputs use the arrow keys themselves, and a focused button uses Enter.

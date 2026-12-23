@@ -10,3 +10,4 @@ pub mod preview;
 pub mod safefs;
 pub mod store;
 pub mod tagfile;
+pub mod text;

@@ -26,6 +26,21 @@ const there = (app, name) => {
 }
 
 describe('files are safe', () => {
+  it('writes no tags for a file that was deleted by another program', async () => {
+    const app = await openApp({ files: { 'a.png': png(), 'b.png': png() } })
+    try {
+      await app.waitForFile('a.png')
+      await app.addTags('red')
+      await app.clickTag('red')
+      fs.rmSync(path.join(app.root, 'a.png'))
+      await app.click('#tag')
+      await app.waitForText('1 file could not be changed', '.toast')
+      assert.deepEqual(app.files(), ['b.png'])
+    } finally {
+      await app.close()
+    }
+  })
+
   it('moving asks when the name is taken, keeps both, and can be undone', async () => {
     const app = await withDestination(
       { 'a.png': png(), 'b.png': png() },

@@ -80,6 +80,8 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         run: |
           $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1
+          # As on a usual PC. This machine allows every program to use long paths.
+          Set-ItemProperty HKLM:/SYSTEM/CurrentControlSet/Control/FileSystem LongPathsEnabled 0
           npm run test:app
 
       - uses: actions/upload-artifact@v6

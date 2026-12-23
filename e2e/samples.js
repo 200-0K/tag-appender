@@ -84,25 +84,36 @@ export function psd(width = 120, height = 90, colour = [200, 90, 60]) {
 }
 
 /** One page that says "Hello". */
-export function pdf() {
-  const page = 'BT /F1 48 Tf 60 120 Td (Hello) Tj ET'
+const helvetica = ['<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+
+export function pdf(text = '(Hello)', font = helvetica) {
+  const page = `BT /F1 48 Tf 60 120 Td ${text} Tj ET`
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
     `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+    ...font
   ]
-  let text = '%PDF-1.4\n'
+  let file = '%PDF-1.4\n'
   const offsets = objects.map((body, i) => {
-    const at = text.length
-    text += `${i + 1} 0 obj\n${body}\nendobj\n`
+    const at = file.length
+    file += `${i + 1} 0 obj\n${body}\nendobj\n`
     return at
   })
   const table = offsets.map((at) => `${String(at).padStart(10, '0')} 00000 n \n`).join('')
-  text += `xref\n0 6\n0000000000 65535 f \n${table}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${text.length}\n%%EOF`
-  return Buffer.from(text, 'latin1')
+  const size = objects.length + 1
+  file += `xref\n0 ${size}\n0000000000 65535 f \n${table}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${file.length}\n%%EOF`
+  return Buffer.from(file, 'latin1')
 }
+
+/** As Japanese programs write it: the file only names the font, and the text is in Shift-JIS. */
+export const japanesePdf = () =>
+  pdf('<90bf8b818f912093fa967b8cea>', [
+    '<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiKakuGo-W5 /Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R] >>',
+    '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiKakuGo-W5 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /DW 1000 /FontDescriptor 7 0 R >>',
+    '<< /Type /FontDescriptor /FontName /HeiseiKakuGo-W5 /Flags 4 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 700 /StemV 80 >>'
+  ])
 
 /** One second of a tone. */
 export function wav(seconds = 1) {

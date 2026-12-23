@@ -3,6 +3,7 @@
   import type { Snippet } from 'svelte'
   import { app } from '../lib/app.svelte'
   import type { Place } from '../lib/menu'
+  import { keyName } from '../lib/keys'
 
   interface Props {
     at: Place | null
@@ -29,7 +30,7 @@
     // Its button closes the panel itself. Closing it here too would make the button open it again.
     const outside = (e: Event) => [node, at?.button].some((own) => own?.contains(e.target as Node)) || close()
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
+      if (keyName(e) !== 'Escape') return
       e.stopPropagation()
       close()
     }

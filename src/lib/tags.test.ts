@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import {
+  fold,
   carry,
   click,
   difference,
@@ -85,4 +86,16 @@ test('tags deleted from the list are deselected, unless a file has them', () => 
   const after = drop(choice, ['sea', 'red'], known)
   expect([...after.on]).toEqual(['sea'])
   expect([...after.picked]).toEqual([])
+})
+
+test('commas of every script separate, and look-alikes are one tag', () => {
+  expect(split('猫、犬，海､قطة، 산')).toEqual(['猫', '犬', '海', 'قطة', '산'])
+  expect(split('か\u3099き,がき')).toEqual(['がき'])
+})
+
+test('a search finds tags however they are written', () => {
+  const found = (tag: string, search: string) => fold(tag).includes(fold(search))
+  expect(found('Café', 'cafe') && found('ﾃｽﾄ', 'テスト') && found('İstanbul', 'istanbul')).toBe(true)
+  expect(found('ΣΊΣΥΦΟΣ', 'σίσυφος') && found('ｶﾞｷﾞ', 'ガギ') && found('ПРИВЕТ', 'привет')).toBe(true)
+  expect(found('ハハ', 'パパ')).toBe(false)
 })

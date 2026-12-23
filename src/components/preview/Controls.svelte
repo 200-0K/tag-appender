@@ -4,6 +4,7 @@
   import type { FileInfo, PlayerSetting, Playing } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
   import { clock } from '../../lib/format'
+  import { keyName } from '../../lib/keys'
   import Icon from '../Icon.svelte'
 
   interface Props {
@@ -56,7 +57,7 @@
       m: () => keep('muted', !muted)
     }
     if (e.shiftKey) Object.assign(keys, { ArrowLeft: () => skip(-5), ArrowRight: () => skip(5) })
-    const action = keys[e.key.length === 1 ? e.key.toLowerCase() : e.key]
+    const action = keys[keyName(e)]
     // A focused button uses the space bar itself.
     if (!action || (e.key === ' ' && target.matches('button'))) return
     e.preventDefault()
@@ -69,7 +70,9 @@
 <div class="player">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="screen" onclick={toggle}>
-    {#if file.kind === 'audio'}<span class="mute"><Icon name="audio" size={72} weight={1.25} /></span>{/if}
+    {#if file.kind === 'audio' || now?.width === 0}<span class="mute">
+        <Icon name="audio" size={72} weight={1.25} />
+      </span>{/if}
     {@render children?.()}
   </div>
   <div class="controls numbers">

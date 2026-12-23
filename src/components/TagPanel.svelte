@@ -5,7 +5,8 @@
   import { newGroup, renameGroup, renameTag } from '../lib/ask'
   import { number, plural } from '../lib/format'
   import { below, type Place } from '../lib/menu'
-  import { mark, split, type Mark } from '../lib/tags'
+  import { fold, mark, split, type Mark } from '../lib/tags'
+  import { keyName } from '../lib/keys'
   import Icon, { type IconName } from './Icon.svelte'
   import ListMenu from './ListMenu.svelte'
   import Menu from './Menu.svelte'
@@ -41,15 +42,15 @@
 
   const tags = $derived(app.list?.tags ?? [])
   const names = $derived(new Set(tags.map((t) => t.name)))
-  const search = $derived(text.trim().toLowerCase())
+  const search = $derived(fold(text.trim()))
   const typed = $derived(split(text))
   const fresh = $derived(typed.filter((t) => !names.has(t)))
   const searching = $derived(search !== '' && typed.length === 1)
-  const visible = $derived(searching ? tags.filter((t) => t.name.toLowerCase().includes(search)) : tags)
+  const visible = $derived(searching ? tags.filter((t) => fold(t.name).includes(search)) : tags)
   /** Tags the files have that are not in the list. */
   const others = $derived(
     [...new Set([...app.known.counts.keys(), ...app.choice.on])]
-      .filter((t) => !names.has(t) && (!searching || t.toLowerCase().includes(search)))
+      .filter((t) => !names.has(t) && (!searching || fold(t).includes(search)))
       .sort()
   )
   const sections = $derived(
@@ -282,7 +283,7 @@
       bind:value={text}
       onpaste={paste}
       onkeydown={(e) => {
-        if (e.key !== 'Escape') return
+        if (keyName(e) !== 'Escape') return
         text = ''
         into = null
         field.blur()

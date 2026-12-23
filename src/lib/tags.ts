@@ -94,11 +94,24 @@ export function difference(choice: Choice, known: Known): { adds: number; remove
   return { adds, removes }
 }
 
-/** Splits typed or pasted text into tags: commas and line breaks separate, repeats are dropped. */
+/** What a search compares, as `folded` does for file names: `cafe` finds `Café`, and `テスト` finds `ﾃｽﾄ`. */
+export const fold = (text: string): string =>
+  text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replaceAll('ς', 'σ')
+    .replaceAll('ı', 'i')
+
+/**
+ * Splits typed or pasted text into tags: commas, also those of Japanese, Chinese and Arabic, and line breaks
+ * separate, repeats are dropped.
+ */
 export const split = (text: string): string[] => [
   ...new Set(
     text
-      .split(/[,\r\n]/)
+      .normalize('NFC')
+      .split(/[,，､、،\r\n]/)
       .map((t) => t.trim())
       .filter(Boolean)
   )

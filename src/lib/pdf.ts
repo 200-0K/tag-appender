@@ -36,6 +36,9 @@ const load = async () => {
     }
   }
 
+  // See vite.config.js.
+  const files = new URL(import.meta.env.DEV ? '/node_modules/pdfjs-dist/' : '/pdf/', location.href).href
+
   // Every document gets a worker of its own, which ends with it. Otherwise the next one would have to wait.
   return (path: string, size: number) => {
     const range = new Parts(path, size)
@@ -43,7 +46,11 @@ const load = async () => {
       range,
       rangeChunkSize: 1 << 20,
       disableAutoFetch: true,
-      disableStream: true
+      disableStream: true,
+      cMapUrl: `${files}cmaps/`,
+      standardFontDataUrl: `${files}standard_fonts/`,
+      wasmUrl: `${files}wasm/`,
+      iccUrl: `${files}iccs/`
     })
     return range.task
   }

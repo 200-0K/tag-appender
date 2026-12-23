@@ -5,6 +5,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { app } from '../lib/app.svelte'
+  import { keyName } from '../lib/keys'
 
   interface Props {
     title: string
@@ -21,7 +22,7 @@
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && (app.dialog = null)} />
+<svelte:window onkeydown={(e) => keyName(e) === 'Escape' && (app.dialog = null)} />
 
 <div class="cover">
   <dialog {@attach show} aria-modal="true" style:width="{width}px" aria-label={title}>

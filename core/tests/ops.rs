@@ -285,6 +285,36 @@ fn files_with_the_same_name_in_one_move_do_not_collide() {
 }
 
 #[test]
+fn a_file_that_was_deleted_meanwhile_gets_no_tags() {
+    let mut w = World::new(&["gone.jpg", "there.jpg"]);
+    let plan = w.plan(&w.request(&["gone.jpg", "there.jpg"], Some("猫"), false));
+    fs::remove_file(w.root.join("gone.jpg")).unwrap();
+    let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
+    assert_eq!((outcome.done, outcome.failed.len()), (1, 1));
+    assert!(outcome.failed[0].1.contains("gone.jpg is no longer in the folder"), "{:?}", outcome.failed);
+    w.expect(&["there.jpg", "there.txt=猫"]);
+    let after = w.request(&["gone.jpg"], None, true);
+    w.done(&plan.units[..0]);
+    assert_eq!(ops::run(&w.plan(&after).units, &AtomicBool::new(false), |_| {}).done, 0);
+}
+
+#[test]
+fn the_longest_names_still_get_a_number() {
+    // 255 bytes for Linux, 255 characters for Windows.
+    for stem in ["長".repeat(83) + "ab", "a".repeat(251)] {
+        let name = format!("{stem}.jpg");
+        let mut w = World::new(&[&name, "done/x"]);
+        fs::write(w.root.join("done").join(&name), "other").unwrap();
+        let request = Request { clash: Some(Clash::KeepBoth), ..w.request(&[&name], Some("旅行"), true) };
+        w.run(&request);
+        let mut there: Vec<_> = fs::read_dir(w.root.join("done")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        there.sort();
+        let numbered = there.iter().filter(|n| n.to_string_lossy().contains(" (2).")).count();
+        assert_eq!((there.len(), numbered), (4, 2), "{there:?}");
+    }
+}
+
+#[test]
 fn a_failure_halfway_puts_the_file_back() {
     let mut w = World::new(&["cat.jpg", "cat.txt=a"]);
     let plan = w.plan(&w.request(&["cat.jpg"], Some("b"), true));

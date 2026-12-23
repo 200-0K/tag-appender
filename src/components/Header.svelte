@@ -108,6 +108,9 @@
     align-items: center;
     min-width: 0;
   }
+  .name {
+    min-width: 0;
+  }
   .name b {
     max-width: 180px;
     overflow: hidden;
@@ -117,6 +120,8 @@
     font-weight: 600;
   }
   .path {
+    /* The path gives way before the name does. */
+    flex-shrink: 1000;
     min-width: 0;
     height: 32px;
     padding: 0 6px;

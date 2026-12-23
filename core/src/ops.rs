@@ -28,6 +28,8 @@ pub enum Step {
 /// Steps that succeed or fail together, and what they mean for the list.
 #[derive(Debug, Clone, Default)]
 pub struct Unit {
+    /// The files this is about. If one is gone, nothing is done, so no tags are written for a file that is not there.
+    pub files: Vec<PathBuf>,
     pub steps: Vec<Step>,
     /// Final path of each file that changed name or folder, and whether it was sent to the destination.
     pub relocated: Vec<(Id, PathBuf, bool)>,
@@ -116,7 +118,8 @@ pub fn plan(library: &Library, request: &Request) -> Result<Plan> {
     let mut taken: HashMap<PathBuf, HashSet<u64>> = HashMap::new();
     for group in read {
         let group = group?;
-        let mut unit = Unit::default();
+        let files = group.members.iter().filter(|m| m.selected).map(|m| m.path.clone()).collect();
+        let mut unit = Unit { files, ..Default::default() };
         let mut bundles = group.edit(library, request, &mut taken, &mut unit, &mut plan)?;
         if let Some(dest) = &mut dest {
             for bundle in &mut bundles {
@@ -382,17 +385,35 @@ fn sorted(tags: &[String]) -> Vec<String> {
     tags
 }
 
-/// `cat.jpg` -> `cat (2).jpg`
+/// The longest name of a file that systems allow.
+const LONGEST_NAME: usize = 255;
+
+/// `cat.jpg` -> `cat (2).jpg`. The end of a very long name makes room for the number, and for the name of the tag file.
 fn numbered(path: &Path, n: u32) -> PathBuf {
     let name = path.file_name().unwrap_or_default();
     let (stem, ext) = split_name(name.as_encoded_bytes());
-    let mut new = name_from_bytes(stem);
-    new.push(format!(" ({n})"));
+    let number = format!(" ({n})");
+    let room = LONGEST_NAME.saturating_sub(number.len() + ".".len() + ext.len().max("txt".len()));
+    let mut new = match std::str::from_utf8(stem) {
+        Ok(stem) => shortened(stem, room).into(),
+        Err(_) => name_from_bytes(stem),
+    };
+    new.push(number);
     if !ext.is_empty() {
         new.push(".");
         new.push(name_from_bytes(ext));
     }
     path.with_file_name(new)
+}
+
+/// The start of a text that takes no more than `room`. Windows counts in UTF-16, the others in bytes.
+fn shortened(text: &str, room: usize) -> &str {
+    let mut used = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        used += if cfg!(windows) { c.len_utf16() } else { c.len_utf8() };
+        used > room
+    });
+    end.map_or(text, |(at, _)| text[..at].trim_end())
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -462,7 +483,7 @@ pub fn run(units: &[Unit], cancel: &AtomicBool, progress: impl Fn(usize) + Sync)
     let done = AtomicUsize::new(0);
     let work = |(at, unit): (usize, &Unit)| {
         let result =
-            if cancel.load(Relaxed) { Err("cancelled".to_owned()) } else { forward(&unit.steps).map_err(|e| format!("{e:#}")) };
+            if cancel.load(Relaxed) { Err("cancelled".to_owned()) } else { unit.perform().map_err(|e| format!("{e:#}")) };
         progress(done.fetch_add(1, Relaxed) + 1);
         result.err().map(|e| (at, e))
     };
@@ -473,6 +494,16 @@ pub fn run(units: &[Unit], cancel: &AtomicBool, progress: impl Fn(usize) + Sync)
         units.par_iter().enumerate().filter_map(work).collect()
     };
     Outcome { done: units.len() - failed.len(), failed, cancelled: cancel.load(Relaxed) }
+}
+
+impl Unit {
+    fn perform(&self) -> Result<()> {
+        // A drive that does not answer is no proof that the file is gone. The steps say more then.
+        if let Some(gone) = self.files.iter().find(|p| matches!(p.try_exists(), Ok(false))) {
+            bail!("{} is no longer in the folder. Press F5 to read the folder again.", file_name(gone));
+        }
+        forward(&self.steps)
+    }
 }
 
 fn forward(steps: &[Step]) -> Result<()> {
