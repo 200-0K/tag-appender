@@ -20,32 +20,30 @@ describe('tagging many files in the grid', () => {
   after(() => app.close())
 
   it('shows whole pictures, however tall they are', async () => {
-    const picture = `${tile(9)} .picture`
-    await app.until(
-      () => app.run((s) => document.querySelector(s + ' img')?.naturalHeight > 0, picture),
-      'it'
-    )
-    const screen = await app.driver.takeScreenshot()
-    const [top, side] = await app.run(
-      async (screen, picture) => {
-        const image = await createImageBitmap(
-          new Blob([Uint8Array.from(atob(screen), (c) => c.charCodeAt(0))])
-        )
-        const { left, top, width, height } = document.querySelector(picture).getBoundingClientRect()
-        const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')
-        canvas.drawImage(image, 0, 0)
-        const scale = image.width / innerWidth
-        const at = (x, y) => [...canvas.getImageData(x * scale, y * scale, 1, 1).data.slice(0, 3)]
-        return [at(left + width / 2, top + 6), at(left + 6, top + height / 2)]
-      },
-      screen,
-      picture
-    )
-    const blue = (colour) => [80, 140, 220].every((part, i) => Math.abs(part - colour[i]) < 5)
-    assert.ok(
-      blue(top) && !blue(side),
-      `the picture is up to its upper end, with room next to it: ${top}, ${side}`
-    )
+    /** Whether the picture is seen at the upper end of its place, and at the left side. */
+    const seen = async () =>
+      app.run(
+        async (screen, picture) => {
+          const image = await createImageBitmap(
+            new Blob([Uint8Array.from(atob(screen), (c) => c.charCodeAt(0))])
+          )
+          const { left, top, width, height } = document.querySelector(picture).getBoundingClientRect()
+          const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')
+          canvas.drawImage(image, 0, 0)
+          const scale = image.width / innerWidth
+          return [
+            [left + width / 2, top + 6],
+            [left + 6, top + height / 2]
+          ].map(([x, y]) => {
+            const colour = canvas.getImageData(x * scale, y * scale, 1, 1).data
+            return [80, 140, 220].every((part, i) => Math.abs(part - colour[i]) < 5)
+          })
+        },
+        await app.driver.takeScreenshot(),
+        `${tile(9)} .picture`
+      )
+    await app.until(async () => (await seen())[0], 'the picture')
+    assert.deepEqual(await seen(), [true, false], 'there is room next to it')
   })
 
   it('shows what the selected files have in common', async () => {
