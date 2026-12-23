@@ -110,6 +110,33 @@ describe('tag lists', () => {
     await same(app, { Colours: ['red', 'white', 'green', 'blue', 'pink'], Ungrouped: ['yellow', 'extra'] })
   })
 
+  it('renames and deletes a group, but not its tags', async () => {
+    const button = (name) => `[title="Rename or delete ${name}"]`
+    await app.click(button('Colours'))
+    await app.waitForText('Delete group', '.menu')
+    await app.click(button('Colours'))
+    await app.until(async () => !(await app.has('.menu')), 'the menu to close')
+    await app.click(button('Colours'))
+    await app.clickText('Rename')
+    await app.until(() => app.has('dialog input'), 'the name dialog')
+    const name = await app.driver.findElement(By.css('dialog input'))
+    await name.clear()
+    await name.sendKeys('Paint', Key.ENTER)
+    const colours = ['red', 'white', 'green', 'blue', 'pink']
+    await same(app, { Paint: colours, Ungrouped: ['yellow', 'extra'] })
+    await app.click(button('Paint'))
+    await app.clickText('Delete group, keep its tags')
+    await app.until(async () => !(await app.has(button('Paint'))), 'the group to go')
+    assert.deepEqual(
+      Object.values(await listed(app))
+        .flat()
+        .sort(),
+      [...colours, 'yellow', 'extra'].sort()
+    )
+    await app.clickText('Undo')
+    await same(app, { Paint: colours, Ungrouped: ['yellow', 'extra'] })
+  })
+
   it('keeps several lists, and remembers which one a workspace uses', async () => {
     await app.click('[title="Tag lists"]')
     await app.clickText('New tag list')

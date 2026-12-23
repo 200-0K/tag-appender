@@ -2,6 +2,7 @@
   import { app } from '../lib/app.svelte'
   import type { Kind } from '../lib/api'
   import { number } from '../lib/format'
+  import { below, type Place } from '../lib/menu'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
@@ -20,7 +21,7 @@
     [true, 'Tagged']
   ]
 
-  let menu = $state<{ x: number; y: number } | null>(null)
+  let menu = $state<Place | null>(null)
   let text = $state(app.filter.text)
   let timer = 0
 
@@ -31,11 +32,6 @@
   function typed() {
     clearTimeout(timer)
     timer = setTimeout(() => app.setFilter({ text }), 120)
-  }
-
-  function openMenu(e: MouseEvent) {
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    menu = menu ? null : { x: box.right - 230, y: box.bottom + 4 }
   }
 </script>
 
@@ -65,9 +61,10 @@
   {/if}
   <button
     class={['icon-button', { on: app.filtered }]}
-    onclick={openMenu}
+    onclick={(e) => (menu = menu ? null : below(e, 230))}
     title="Show only some files"
     aria-haspopup="menu"
+    aria-expanded={menu !== null}
   >
     <Icon name="filter" />
   </button>

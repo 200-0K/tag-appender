@@ -431,6 +431,17 @@ class App {
     })
   }
 
+  async deleteGroup(group: Named) {
+    const { groups = [], tags = [] } = this.list ?? {}
+    const before = groups[groups.findIndex((g) => g.id === group.id) + 1]?.id ?? null
+    const own = tags.filter((t) => t.group === group.id).map((t) => t.id)
+    if (!(await this.editList({ do: 'deleteGroup', id: group.id }))) return
+    this.say({
+      text: `Deleted the group ${group.name}. Its tags are still in the list.`,
+      undo: () => this.editList({ do: 'restoreGroup', group, before, tags: own })
+    })
+  }
+
   async lock(tags: Tag[], locked: boolean) {
     if (!(await this.editList({ do: 'lockTags', ids: tags.map((t) => t.id), locked }))) return
     const names = new Set(tags.map((t) => t.name))

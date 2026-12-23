@@ -2,11 +2,12 @@
   import type { Tag } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { renameInFiles, renameTag } from '../lib/ask'
+  import type { Place } from '../lib/menu'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
   interface Props {
-    at: { x: number; y: number }
+    at: Place
     name: string
     /** Missing for tags outside the list. */
     tag: Tag | null

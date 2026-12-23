@@ -8,6 +8,7 @@
   import left from '@tabler/icons/outline/chevron-left.svg?raw'
   import right from '@tabler/icons/outline/chevron-right.svg?raw'
   import up from '@tabler/icons/outline/chevron-up.svg?raw'
+  import more from '@tabler/icons/outline/dots.svg?raw'
   import document from '@tabler/icons/outline/file-text.svg?raw'
   import other from '@tabler/icons/outline/file.svg?raw'
   import filter from '@tabler/icons/outline/filter-2.svg?raw'
@@ -57,6 +58,7 @@
     lock,
     maximize,
     minus,
+    more,
     moved,
     muted,
     open,

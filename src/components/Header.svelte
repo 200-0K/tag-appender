@@ -2,24 +2,26 @@
   import { app } from '../lib/app.svelte'
   import { api } from '../lib/api'
   import { number } from '../lib/format'
+  import { below, type Place } from '../lib/menu'
   import Icon from './Icon.svelte'
   import WorkspaceMenu from './WorkspaceMenu.svelte'
 
-  let menu = $state<{ x: number; y: number } | null>(null)
+  let menu = $state<Place | null>(null)
 
   const total = $derived(app.library.total)
   const left = $derived(total - app.library.tagged)
-
-  function openMenu(e: MouseEvent) {
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    menu = menu ? null : { x: box.left, y: box.bottom + 4 }
-  }
 </script>
 
 <!-- Also the title bar: the window is moved with it. Windows does that itself, unless a menu waits for a click. -->
 <header data-tauri-drag-region="deep" class={{ 'moves-window': app.overlays === 0 }}>
   <div class="where" inert={app.dialog !== null}>
-    <button class="text-button name" onclick={openMenu} title="Workspace and folder" aria-haspopup="menu">
+    <button
+      class="text-button name"
+      onclick={(e) => (menu = menu ? null : below(e))}
+      title="Workspace and folder"
+      aria-haspopup="menu"
+      aria-expanded={menu !== null}
+    >
       <Icon name="folder" />
       <b>{app.workspace.name}</b>
       <Icon name="down" size={13} />

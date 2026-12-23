@@ -1,10 +1,11 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
   import { deleteWorkspace, newWorkspace, renameWorkspace } from '../lib/ask'
+  import type { Place } from '../lib/menu'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
-  const { at, close }: { at: { x: number; y: number }; close: () => void } = $props()
+  const { at, close }: { at: Place; close: () => void } = $props()
   let folder = $state(app.workspace.folder ?? '')
 </script>
 

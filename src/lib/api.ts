@@ -134,6 +134,7 @@ export type ListEdit =
   | { do: 'lockTags'; ids: number[]; locked: boolean }
   | { do: 'moveTags'; ids: number[]; group: number | null; before: number | null }
   | { do: 'deleteGroup'; id: number }
+  | { do: 'restoreGroup'; group: Named; before: number | null; tags: number[] }
   | { do: 'moveGroup'; id: number; before: number | null }
 
 export interface Boot {

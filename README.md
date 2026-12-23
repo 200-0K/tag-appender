@@ -41,7 +41,7 @@ Click a tag to select only that one. **Ctrl+click** adds or removes one tag and 
 
 <p align="center"><img src="docs/grid.webp" width="850" alt="Several photos selected in the grid"></p>
 
-**Tag lists**: type or paste tags into the field above the list, separated by commas or line breaks. The pencil opens the list for editing, where Shift and Ctrl select several tags to move, lock or delete. Drag tags and groups to sort them. Right-click a tag to rename or remove it in every file of the folder.
+**Tag lists**: type or paste tags into the field above the list, separated by commas or line breaks. The pencil opens the list for editing, where Shift and Ctrl select several tags to move, lock or delete. `+ Group` there adds a group, and the `⋯` next to its name renames or deletes it. Drag tags into groups, and tags and groups to sort them. Right-click a tag to rename or remove it in every file of the folder.
 
 All shortcuts are listed in Settings.
 

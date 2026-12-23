@@ -726,6 +726,7 @@ pub enum ListEdit {
     AddGroup { name: String },
     RenameGroup { id: i64, name: String },
     DeleteGroup { id: i64 },
+    RestoreGroup { group: Group, before: Option<i64>, tags: Vec<i64> },
     MoveGroup { id: i64, before: Option<i64> },
 }
 
@@ -749,6 +750,7 @@ pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<TagLi
             ListEdit::AddGroup { name } => drop(store.add_group(list, &name)?),
             ListEdit::RenameGroup { id, name } => store.rename_group(id, &name)?,
             ListEdit::DeleteGroup { id } => store.delete_group(id)?,
+            ListEdit::RestoreGroup { group, before, tags } => store.restore_group(list, &group, before, &tags)?,
             ListEdit::MoveGroup { id, before } => store.move_group(list, id, before)?,
         }
         store.list(list)

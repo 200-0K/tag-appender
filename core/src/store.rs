@@ -61,7 +61,7 @@ pub struct TagList {
     pub tags: Vec<Tag>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub id: i64,
     pub name: String,
@@ -300,6 +300,24 @@ impl Store {
         Ok(())
     }
 
+    /// Puts a deleted group back in front of `before`, with those of its tags that are in no other group by now.
+    pub fn restore_group(&mut self, list: i64, group: &Group, before: Option<i64>, tags: &[i64]) -> Result<()> {
+        self.in_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO tag_group (id, list_id, name, position) VALUES (?, ?, ?, 0)",
+                params![group.id, list, group.name],
+            )
+            .context("A group with this name already exists.")?;
+            for tag in tags {
+                tx.execute(
+                    "UPDATE tag SET group_id = ? WHERE id = ? AND list_id = ? AND group_id IS NULL",
+                    params![group.id, tag, list],
+                )?;
+            }
+            reorder(tx, "tag_group", list, &[group.id], before)
+        })
+    }
+
     pub fn move_group(&mut self, list: i64, id: i64, before: Option<i64>) -> Result<()> {
         self.in_transaction(|tx| reorder(tx, "tag_group", list, &[id], before))
     }
@@ -516,7 +534,23 @@ mod tests {
         let l = s.list(list).unwrap();
         assert_eq!(names(&l), ["d", "c", "a", "b"]);
         assert_eq!(l.tags[0].group, Some(two));
+        let full = s.list(list).unwrap();
+        s.delete_group(two).unwrap();
+        s.restore_group(list, &full.groups[1], None, &[id[2], id[3]]).unwrap();
+        assert_eq!(s.list(list).unwrap(), full);
         s.move_group(list, two, Some(one)).unwrap();
+        let full = s.list(list).unwrap();
+        s.delete_group(two).unwrap();
+        s.move_tags(list, &[id[2]], Some(one), Some(id[0])).unwrap();
+        s.restore_group(list, &full.groups[0], Some(one), &[id[2], id[3]]).unwrap();
+        let l = s.list(list).unwrap();
+        assert_eq!((&l.groups, l.tags[0].group, l.tags[1].group), (&full.groups, Some(two), Some(one)));
+        s.delete_group(two).unwrap();
+        let other = s.add_group(list, "Two").unwrap();
+        assert!(s.restore_group(list, &full.groups[0], None, &[]).is_err());
+        assert_eq!(s.list(list).unwrap().groups.last().unwrap().id, other);
+        s.delete_group(other).unwrap();
+        s.restore_group(list, &full.groups[0], Some(one), &[id[3]]).unwrap();
         s.delete_group(one).unwrap();
         assert_eq!(s.list(list).unwrap().groups, [Group { id: two, name: "Two".into() }]);
         s.delete_group(two).unwrap();

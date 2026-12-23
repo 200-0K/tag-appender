@@ -4,6 +4,7 @@
   import { app } from '../lib/app.svelte'
   import { newGroup, renameGroup, renameTag } from '../lib/ask'
   import { number, plural } from '../lib/format'
+  import { below, type Place } from '../lib/menu'
   import { mark, split, type Mark } from '../lib/tags'
   import Icon, { type IconName } from './Icon.svelte'
   import ListMenu from './ListMenu.svelte'
@@ -12,7 +13,6 @@
   import TagMenu from './TagMenu.svelte'
   import Toast from './Toast.svelte'
 
-  type Point = { x: number; y: number }
   /** Where a dragged tag or group would land: in a group, before a tag or at its end. */
   type Drop = { group: number | null; before: number | null }
 
@@ -27,9 +27,9 @@
   let text = $state('')
   let into = $state<number | null>(null)
   let field: HTMLInputElement
-  let listMenu = $state<Point | null>(null)
-  let tagMenu = $state<{ at: Point; name: string; tag: Tag | null } | null>(null)
-  let groupMenu = $state<{ at: Point; group: Named } | null>(null)
+  let listMenu = $state<Place | null>(null)
+  let tagMenu = $state<{ at: Place; name: string; tag: Tag | null } | null>(null)
+  let groupMenu = $state<{ at: Place; group: Named } | null>(null)
 
   /** Editing the list: clicks select rows instead of tagging files. */
   let editing = $state(false)
@@ -61,9 +61,8 @@
   const inOrder = $derived(sections.flatMap((s) => s.tags))
   const picked = $derived(tags.filter((t) => chosen.has(t.id)))
 
-  const below = (e: MouseEvent): Point => {
-    const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    return { x: box.left, y: box.bottom + 4 }
+  function openGroupMenu(at: Place, { id, name }: { id: number | null; name: string }) {
+    if (id !== null) groupMenu = { at, group: { id, name } }
   }
 
   function amount(name: string): string {
@@ -243,6 +242,7 @@
       onclick={(e) => (listMenu = listMenu ? null : below(e))}
       title="Tag lists"
       aria-haspopup="menu"
+      aria-expanded={listMenu !== null}
     >
       <b class="ellipsis">{app.list?.name ?? 'No tag list'}</b>
       <Icon name="down" size={13} />
@@ -322,6 +322,7 @@
             'group',
             {
               before: dragged?.group !== undefined && drop?.group === section.id,
+              editing,
               into:
                 dragged && dragged.group === undefined && drop?.group === section.id && drop.before === null
             }
@@ -333,14 +334,24 @@
           ondragover={(e) => over(e, section.id, section.tags[0]?.id ?? null)}
           oncontextmenu={(e) => {
             e.preventDefault()
-            const { id, name } = section
-            if (id !== null) groupMenu = { at: { x: e.clientX, y: e.clientY }, group: { id, name } }
+            openGroupMenu({ x: e.clientX, y: e.clientY }, section)
           }}
         >
           <span class="ellipsis">{section.name}</span>
           <button class="side" title="Add tags to {section.name}" onclick={() => addTo(section.id)}>
             <Icon name="plus" size={14} />
           </button>
+          {#if section.id !== null}
+            <button
+              class="side"
+              title="Rename or delete {section.name}"
+              aria-haspopup="menu"
+              aria-expanded={groupMenu?.group.id === section.id}
+              onclick={(e) => (groupMenu ? (groupMenu = null) : openGroupMenu(below(e, 230), section))}
+            >
+              <Icon name="more" size={14} />
+            </button>
+          {/if}
         </div>
         {#each section.tags as tag, i (tag.id)}
           {@render row(tag.name, tag, section.tags[i + 1])}
@@ -418,7 +429,7 @@
     <button class="item" role="menuitem" onclick={() => renameGroup(group)}>
       <Icon name="edit" /> Rename
     </button>
-    <button class="item" role="menuitem" onclick={() => app.editList({ do: 'deleteGroup', id: group.id })}>
+    <button class="item" role="menuitem" onclick={() => app.deleteGroup(group)}>
       <Icon name="trash" /> Delete group, keep its tags
     </button>
   </Menu>
@@ -503,7 +514,7 @@
   .group span {
     flex: 1;
   }
-  .group:not(:hover) .side:not(:focus-visible) {
+  .group:not(:hover, .editing) .side:not(:focus-visible, [aria-expanded='true']) {
     opacity: 0;
   }
   .group.before,

@@ -22,6 +22,31 @@ describe('the window', () => {
   })
 })
 
+describe('a menu', () => {
+  it('opens with a click on its button, and closes with the next one', async () => {
+    const app = await openApp({ files })
+    const menu = (open, what) => app.until(async () => (await app.has('.menu')) === open, what)
+    try {
+      await app.waitForFile('a.png')
+      const buttons = ['Workspace and folder', 'Tag lists', 'Show only some files']
+      for (const button of buttons.map((title) => `[title="${title}"]`)) {
+        for (const open of [true, false, true, false, true]) {
+          await app.click(button)
+          await menu(open, `${button} to ${open ? 'open' : 'close'} the menu`)
+        }
+        await app.click('.stage')
+        await menu(false, 'the menu to close')
+      }
+      await app.click('[title="Tag lists"]')
+      await menu(true, 'the tag lists')
+      await app.click('[title="Show only some files"]')
+      await app.waitForText('Only bookmarked', '.menu')
+    } finally {
+      await app.close()
+    }
+  })
+})
+
 describe('a small window', () => {
   it('has room for everything', async () => {
     const long = 'a very long name that does not fit into the small window, and goes on for a while.png'

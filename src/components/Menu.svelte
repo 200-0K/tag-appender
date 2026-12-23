@@ -2,9 +2,10 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { app } from '../lib/app.svelte'
+  import type { Place } from '../lib/menu'
 
   interface Props {
-    at: { x: number; y: number } | null
+    at: Place | null
     close: () => void
     width?: number
     /** Keeps the panel open when an item is clicked. */
@@ -25,7 +26,8 @@
     const sized = new ResizeObserver(place)
     sized.observe(node)
     const uncover = app.cover()
-    const outside = (e: Event) => node.contains(e.target as Node) || close()
+    // Its button closes the panel itself. Closing it here too would make the button open it again.
+    const outside = (e: Event) => [node, at?.button].some((own) => own?.contains(e.target as Node)) || close()
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       e.stopPropagation()
