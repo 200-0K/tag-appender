@@ -2,7 +2,6 @@ name: Trial installer
 on:
   push:
     branches: [claude/quirky-euler-48mo4w]
-    paths: ['.github/workflows/trial.yml']
 jobs:
   windows:
     runs-on: windows-latest

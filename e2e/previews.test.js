@@ -194,6 +194,7 @@ describe('previews', () => {
       await app.until(() => app.run(() => window.seen.length === 4), 'the second round')
       assert.deepEqual(await app.run(() => window.seen), [red, green, blue, red])
     } else {
+      await app.until(() => app.run(() => window.seen.at(-1) === 'img'), 'the animation')
       assert.deepEqual(await picture(app), [1600, 1200])
       // On a quick machine, the whole file can be there before its first picture is.
       const seen = await app.run(() => window.seen)
