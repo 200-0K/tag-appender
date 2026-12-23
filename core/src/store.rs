@@ -367,6 +367,11 @@ impl Store {
         })
     }
 
+    pub fn relabel_operation(&self, id: i64, label: &str) -> Result<()> {
+        self.db.execute("UPDATE operation SET label = ? WHERE id = ?", params![label, id])?;
+        Ok(())
+    }
+
     /// Undoing is as interruptible as doing, so it is marked the same way.
     pub fn reopen_operation(&self, id: i64) -> Result<()> {
         self.db.execute("UPDATE operation SET state = 'running' WHERE id = ?", [id])?;

@@ -170,7 +170,7 @@ class App {
       s.failed && `${plural(s.failed, 'file')} could not be changed`,
       s.notMoved && `${plural(s.notMoved, 'file')} not moved`,
       s.untaggable && `${plural(s.untaggable, 'file')} cannot hold tags`,
-      s.cancelled && 'cancelled before the end'
+      s.cancelled && !s.label && 'cancelled, nothing was changed'
     ].filter(Boolean)
     if (!s.label && !notes.length) return
     const text = [s.label, notes.join(', ')].filter(Boolean).join('. ')

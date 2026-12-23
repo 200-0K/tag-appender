@@ -445,12 +445,15 @@ pub async fn apply(app: AppHandle, change: Change) -> Reply<Changed> {
             ids,
         };
         let what = what(app, &request.ids);
-        let label = match (&request.edit, &request.move_to) {
-            (_, None) => format!("Tagged {what}"),
-            (None, Some(to)) => format!("Moved {what} to {}", folder_name(to)),
-            (Some(_), Some(to)) => format!("Tagged {what} and moved to {}", folder_name(to)),
-        };
-        change_files(app, &label, request)
+        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(folder_name));
+        match to {
+            None => change_files(app, &format!("Tagging {what}"), &what, |what| format!("Tagged {what}"), request),
+            Some(to) => {
+                let done =
+                    |what: &str| if tags { format!("Tagged {what} and moved to {to}") } else { format!("Moved {what} to {to}") };
+                change_files(app, &format!("Moving {what} to {to}"), &what, done, request)
+            }
+        }
     })
     .await
 }
@@ -464,36 +467,37 @@ pub async fn change_tag(app: AppHandle, tag: String, to: Option<String>) -> Repl
         }
         let ids = with_tag(app, &tag)?;
         let count = plural(ids.len(), "file");
-        let label = match &to {
-            Some(to) => format!("Renamed {tag} to {to} in {count}"),
-            None => format!("Removed {tag} from {count}"),
-        };
         let to = to.map(|t| t.trim().to_owned());
-        change_files(
-            app,
-            &label,
-            Request { ids, edit: Some(Edit::Replace { from: tag, to }), shared: Some(Shared::Share), ..Default::default() },
-        )
+        let edit = Some(Edit::Replace { from: tag.clone(), to: to.clone() });
+        let request = Request { ids, edit, shared: Some(Shared::Share), ..Default::default() };
+        match to {
+            Some(to) => {
+                let done = |what: &str| format!("Renamed {tag} to {to} in {what}");
+                change_files(app, &format!("Renaming {tag} to {to}"), &count, done, request)
+            }
+            None => change_files(app, &format!("Removing {tag}"), &count, |what| format!("Removed {tag} from {what}"), request),
+        }
     })
     .await
 }
 
-fn change_files(app: &App, label: &str, request: Request) -> Result<Changed> {
+/// `doing` is shown during the change. `done` makes the text for afterwards from what was changed.
+fn change_files(app: &App, doing: &str, what: &str, done: impl Fn(&str) -> String, request: Request) -> Result<Changed> {
     let library = app.view().library.clone();
-    app.work(label, |job| {
+    app.work(doing, |job| {
         let plan = ops::plan(&library, &request)?;
         if plan.needs_answer() {
             return Ok(Changed::Ask { questions: plan.questions });
         }
         drop(library);
-        let mut summary = perform(app, label, &plan.units, job)?;
+        let mut summary = perform(app, what, done, &plan.units, job)?;
         (summary.untaggable, summary.not_moved) = (plan.untaggable, plan.not_moved);
         Ok(Changed::Done(summary))
     })
 }
 
 /// Writes the steps down, does them, and brings the list and bookmarks up to date.
-fn perform(app: &App, label: &str, units: &[Unit], job: &crate::state::Job) -> Result<Summary> {
+fn perform(app: &App, what: &str, done: impl Fn(&str) -> String, units: &[Unit], job: &crate::state::Job) -> Result<Summary> {
     if units.is_empty() {
         return Ok(Summary::default());
     }
@@ -501,9 +505,14 @@ fn perform(app: &App, label: &str, units: &[Unit], job: &crate::state::Job) -> R
         // Windows cannot move a file that is being played.
         app.handle.state::<Player>().release();
     }
-    let id = app.store().begin_operation(label, units)?;
+    let mut label = done(what);
+    let id = app.store().begin_operation(&label, units)?;
     let outcome = ops::run(units, &job.cancel, |done| job.progress(done, units.len()));
     let failed: Vec<usize> = outcome.failed.iter().map(|f| f.0).collect();
+    if !failed.is_empty() {
+        label = done(&part(outcome.done, units.len()));
+        app.store().relabel_operation(id, &label)?;
+    }
     app.store().finish_operation(id, &failed)?;
 
     let mut view = app.view();
@@ -522,7 +531,7 @@ fn perform(app: &App, label: &str, units: &[Unit], job: &crate::state::Job) -> R
 
     let errors: Vec<String> = outcome.failed.into_iter().map(|f| f.1).filter(|e| e != "cancelled").collect();
     Ok(Summary {
-        label: if outcome.done > 0 { label.to_owned() } else { String::new() },
+        label: if outcome.done > 0 { label } else { String::new() },
         can_undo: outcome.done > 0,
         failed: errors.len(),
         errors: errors.into_iter().take(ERRORS_SHOWN).collect(),
@@ -589,8 +598,9 @@ pub async fn return_file(app: AppHandle, id: Id) -> Reply<Summary> {
         let from =
             app.store().moved_from(&path.to_string_lossy())?.context("It is no longer known where this file came from.")?;
         let unit = ops::plan_return(&app.view().library, id, Path::new(&from))?;
-        let label = format!("Moved {} back", file_name(&path));
-        let summary = app.work(&label, |job| perform(app, &label, &[unit], job))?;
+        let name = file_name(&path);
+        let summary = app
+            .work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &[unit], job))?;
         app.view().library_mut().set(id, mark::MOVED, false);
         Ok(summary)
     })
@@ -604,10 +614,10 @@ pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
         ensure!(!command.trim().is_empty(), "Enter the command to run first.");
         let ids = app.view().chosen();
         ensure!(!ids.is_empty(), "No file is selected.");
-        let label = format!("Auto tagged {}", what(app, &ids));
+        let what = what(app, &ids);
         let paths: Vec<PathBuf> = ids.iter().filter_map(|id| app.view().library.path(*id)).collect();
-        app.work(&label, |job| {
-            let (mut units, mut errors) = (vec![], vec![]);
+        app.work(&format!("Auto tagging {what}"), |job| {
+            let (mut units, mut errors, mut tried) = (vec![], vec![], 0);
             for (at, path) in paths.iter().enumerate() {
                 let tag_path = tagfile::path_for(path);
                 let before = tagfile::read(&tag_path)?;
@@ -626,8 +636,12 @@ pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
                         units.push(Unit { steps, touched: vec![path.clone()], ..Default::default() });
                     }
                 }
-                job.progress(at + 1, paths.len());
+                tried = at + 1;
+                job.progress(tried, paths.len());
             }
+            let went_well = tried - errors.len();
+            let what = if went_well < paths.len() { part(went_well, paths.len()) } else { what };
+            let label = format!("Auto tagged {what}");
             if !units.is_empty() {
                 let id = app.store().begin_operation(&label, &units)?;
                 app.store().finish_operation(id, &[])?;
@@ -635,7 +649,7 @@ pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
                 app.tell_library();
             }
             Ok(Summary {
-                label: if errors.len() < paths.len() { label.clone() } else { String::new() },
+                label: if went_well > 0 { label } else { String::new() },
                 can_undo: !units.is_empty(),
                 failed: errors.len(),
                 errors: errors.into_iter().take(ERRORS_SHOWN).collect(),
@@ -659,8 +673,26 @@ fn what(app: &App, ids: &[Id]) -> String {
     }
 }
 
+/// `3 of 1,200 files`
+fn part(done: usize, all: usize) -> String {
+    format!("{} of {}", number(done), plural(all, "file"))
+}
+
 pub fn plural(count: usize, one: &str) -> String {
-    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+    format!("{} {one}{}", number(count), if count == 1 { "" } else { "s" })
+}
+
+/// `1234567` -> `1,234,567`
+fn number(n: usize) -> String {
+    let digits = n.to_string();
+    let mut text = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 fn file_name(path: &Path) -> String {
@@ -791,4 +823,17 @@ pub fn startup_folder(app: &App, folder: &Path) -> Result<()> {
     let mut workspace = app.workspace()?;
     workspace.folder = Some(std::path::absolute(folder)?.to_string_lossy().into_owned());
     app.store().save_workspace(&workspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_are_readable() {
+        assert_eq!(plural(1, "file"), "1 file");
+        assert_eq!(plural(999, "file"), "999 files");
+        assert_eq!(plural(1000, "file"), "1,000 files");
+        assert_eq!(part(35776, 1234567), "35,776 of 1,234,567 files");
+    }
 }
