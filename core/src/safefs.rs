@@ -1,5 +1,6 @@
 //! File operations that never overwrite and never leave a half-written file behind.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -98,6 +99,17 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&partial);
     }
     written
+}
+
+/// Whether two paths lead to the same folder. The same one can be written in many ways, for example through a
+/// link, a mapped drive, a short name such as `RUNNER~1`, or in other upper and lower case on Windows.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Whether the file system takes two names for the same.
+pub fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    a == b || cfg!(windows) && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 fn temp_beside(path: &Path) -> PathBuf {

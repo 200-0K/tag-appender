@@ -283,17 +283,26 @@ impl Group {
 struct Destination {
     dir: PathBuf,
     stems: HashMap<u64, u32>,
+    /// The folders that files came from so far, and whether each is this one.
+    sources: HashMap<PathBuf, bool>,
 }
 
 impl Destination {
     fn read(dir: &Path) -> Result<Self> {
         let dir = std::path::absolute(dir)?;
         let stems = stems_in(&dir).with_context(|| format!("The destination folder {} cannot be read", dir.display()))?;
-        Ok(Destination { dir, stems })
+        Ok(Destination { dir, stems, sources: HashMap::new() })
     }
 
     fn receive(&mut self, bundle: &mut Bundle, answer: Option<Clash>, unit: &mut Unit, plan: &mut Plan) -> Result<()> {
-        bundle.files.retain(|(_, path)| path.parent() != Some(&self.dir));
+        let (dir, sources) = (&self.dir, &mut self.sources);
+        bundle.files.retain(|(_, path)| {
+            let source = path.parent().unwrap_or(path);
+            if !sources.contains_key(source) {
+                sources.insert(source.to_owned(), safefs::same_folder(source, dir));
+            }
+            !sources[source]
+        });
         let Some((_, first)) = bundle.files.first() else { return Ok(()) };
         let mut number = None;
         if self.stems.contains_key(&key_of(first)) {
@@ -667,10 +676,10 @@ fn recycle(path: &Path) -> Result<()> {
 
 #[cfg(any(windows, target_os = "linux"))]
 fn restore(path: &Path) -> Result<()> {
-    let name = path.file_name().unwrap_or_default();
+    let (name, folder) = (path.file_name().unwrap_or_default(), path.parent().unwrap_or(path));
     let newest = trash::os_limited::list()?
         .into_iter()
-        .filter(|item| Path::new(&item.name) == Path::new(name) && Some(item.original_parent.as_path()) == path.parent())
+        .filter(|item| safefs::same_name(&item.name, name) && safefs::same_folder(&item.original_parent, folder))
         .max_by_key(|item| item.time_deleted)
         .with_context(|| format!("{} is no longer in the Recycle Bin", file_name(path)))?;
     trash::os_limited::restore_all([newest]).map_err(|e| anyhow::anyhow!("Could not restore {}: {e}", file_name(path)))

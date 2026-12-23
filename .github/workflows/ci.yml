@@ -54,21 +54,24 @@ jobs:
 
       - run: npm run build:ui
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The ignored test uses the real Recycle Bin.
-      - run: cargo test --workspace -- ${{ runner.os == 'Windows' && '--include-ignored' || '' }}
-      - run: npx tauri build --debug --no-bundle
+      # The ignored tests use the real Recycle Bin, which macOS does not let the app restore from.
+      - run: cargo test --workspace --no-fail-fast -- ${{ runner.os != 'macOS' && '--include-ignored' || '' }}
+      - name: Build the app
+        id: build
+        if: ${{ !cancelled() }}
+        run: npx tauri build --debug --no-bundle
 
       - name: Install the test driver
-        if: runner.os != 'macOS'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os != 'macOS' }}
         run: tauri-driver --help || cargo install tauri-driver --locked
         shell: bash
 
       - name: Test the app on Linux
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: xvfb-run -a -s "-screen 0 1400x900x24" npm run test:app
 
       - name: Test the app on Windows
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         run: |
           $env:NATIVE_DRIVER = "$env:EDGEWEBDRIVER\msedgedriver.exe"
           npm run test:app

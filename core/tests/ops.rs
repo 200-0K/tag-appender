@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use tag_core::edit::Edit;
 use tag_core::library::{mark::TAGGED, scan, Id, Library};
@@ -11,7 +11,8 @@ use tag_core::store::Store;
 use tag_core::tagfile::split;
 
 struct World {
-    dir: tempfile::TempDir,
+    root: PathBuf,
+    _temporary: tempfile::TempDir,
     library: Library,
     store: Store,
 }
@@ -19,26 +20,33 @@ struct World {
 impl World {
     /// Files are given as `name=content`. `done/` is where files are moved to.
     fn new(files: &[&str]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("done")).unwrap();
+        Self::reached_by(files, |root| root)
+    }
+
+    /// Opens the folder by the path that `name` makes from its usual one.
+    fn reached_by(files: &[&str], name: fn(PathBuf) -> PathBuf) -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("files");
+        fs::create_dir_all(root.join("done")).unwrap();
         for f in files {
             let (name, content) = f.split_once('=').unwrap_or((f, f));
-            fs::write(dir.path().join(name), content).unwrap();
+            fs::write(root.join(name), content).unwrap();
         }
+        let root = name(root);
         let mut library = Library::default();
-        scan(dir.path(), false, &AtomicBool::new(false), |l, _| library = l).unwrap();
-        World { dir, library, store: Store::in_memory().unwrap() }
+        scan(&root, false, &AtomicBool::new(false), |l, _| library = l).unwrap();
+        World { root, _temporary: temporary, library, store: Store::in_memory().unwrap() }
     }
 
     fn id(&self, name: &str) -> Id {
-        self.library.find(&self.dir.path().join(name)).unwrap_or_else(|| panic!("{name} is not listed"))
+        self.library.find(&self.root.join(name)).unwrap_or_else(|| panic!("{name} is not listed"))
     }
 
     fn request(&self, names: &[&str], tags: Option<&str>, moving: bool) -> Request {
         Request {
             ids: names.iter().map(|n| self.id(n)).collect(),
             edit: tags.map(|t| Edit::Set { on: split(t), keep: vec![] }),
-            move_to: moving.then(|| self.dir.path().join("done")),
+            move_to: moving.then(|| self.root.join("done")),
             ..Default::default()
         }
     }
@@ -79,7 +87,7 @@ impl World {
             }
         }
         let mut all = BTreeMap::new();
-        walk(self.dir.path(), self.dir.path(), &mut all);
+        walk(&self.root, &self.root, &mut all);
         all
     }
 
@@ -142,7 +150,7 @@ fn files_sharing_a_tag_file_are_renamed_after_asking() {
     assert_eq!(w.library.rows(0, 9).iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["cat (1).jpg", "cat (2).mp4"]);
     w.undo(op);
     w.expect(&start);
-    assert_eq!(w.library.sharing(&w.dir.path().join("cat.jpg")).len(), 2);
+    assert_eq!(w.library.sharing(&w.root.join("cat.jpg")).len(), 2);
 
     request.shared = Some(Shared::Share);
     w.run(&request);
@@ -245,7 +253,7 @@ fn a_failure_halfway_puts_the_file_back() {
     let mut w = World::new(&["cat.jpg", "cat.txt=a"]);
     let plan = w.plan(&w.request(&["cat.jpg"], Some("b"), true));
     // Another program puts a file in the way after planning.
-    fs::write(w.dir.path().join("done/cat.txt"), "in the way").unwrap();
+    fs::write(w.root.join("done/cat.txt"), "in the way").unwrap();
     let id = w.store.begin_operation("test", &plan.units).unwrap();
     let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
     assert_eq!((outcome.done, outcome.failed.len()), (0, 1));
@@ -258,7 +266,7 @@ fn a_failure_halfway_puts_the_file_back() {
 fn undo_leaves_files_alone_that_changed_since() {
     let mut w = World::new(&["cat.jpg", "dog.jpg"]);
     let op = w.run(&w.request(&["cat.jpg", "dog.jpg"], Some("a"), false));
-    fs::write(w.dir.path().join("cat.txt"), "edited elsewhere").unwrap();
+    fs::write(w.root.join("cat.txt"), "edited elsewhere").unwrap();
     let steps = w.store.operation(op).unwrap();
     let failed = ops::undo(&steps, |_| {}).failed;
     assert!(failed.len() == 1 && failed[0].contains("changed by another program"), "{failed:?}");
@@ -268,7 +276,7 @@ fn undo_leaves_files_alone_that_changed_since() {
 #[test]
 fn what_could_not_be_undone_can_be_tried_again() {
     let mut w = World::new(&["cat.jpg", "dog.jpg"]);
-    let tag = w.dir.path().join("cat.txt");
+    let tag = w.root.join("cat.txt");
     let undo = |w: &mut World| {
         let last = w.store.last_operation().unwrap().expect("something to undo");
         let units = w.store.operation(last.id).unwrap();
@@ -331,7 +339,7 @@ fn undoing_a_move_keeps_the_tags() {
     assert_eq!(ops::run(std::slice::from_ref(&unit), &AtomicBool::new(false), |_| {}).failed, []);
     ops::update_library(&mut w.library, &[unit], &[]);
     w.expect(&["cat.jpg", "cat.txt=b"]);
-    assert_eq!(w.library.find(&w.dir.path().join("cat.jpg")), Some(0));
+    assert_eq!(w.library.find(&w.root.join("cat.jpg")), Some(0));
 }
 
 #[test]
@@ -364,10 +372,10 @@ fn moves_to_another_drive() {
     use std::os::unix::fs::MetadataExt;
     let Ok(other) = tempfile::tempdir_in("/dev/shm") else { return };
     let mut w = World::new(&["cat.jpg", "cat.txt=a"]);
-    if fs::metadata(other.path()).unwrap().dev() == fs::metadata(w.dir.path()).unwrap().dev() {
+    if fs::metadata(other.path()).unwrap().dev() == fs::metadata(&w.root).unwrap().dev() {
         return;
     }
-    let modified = fs::metadata(w.dir.path().join("cat.jpg")).unwrap().modified().unwrap();
+    let modified = fs::metadata(w.root.join("cat.jpg")).unwrap().modified().unwrap();
     let op = w.run(&Request { move_to: Some(other.path().to_owned()), ..w.request(&["cat.jpg"], None, false) });
     assert_eq!(fs::read_to_string(other.path().join("cat.jpg")).unwrap(), "cat.jpg");
     assert_eq!(fs::metadata(other.path().join("cat.jpg")).unwrap().modified().unwrap(), modified);
@@ -385,6 +393,39 @@ fn replacing_sends_the_old_file_to_the_recycle_bin() {
     let mut w = World::new(&start);
     let op = w.run(&Request { clash: Some(Clash::Replace), ..w.request(&["cat.jpg"], Some("m"), true) });
     w.expect(&["done/cat.jpg=new", "done/cat.txt=m"]);
+    w.undo(op);
+    w.expect(&start);
+}
+
+/// Another way to write the path of the same folder.
+fn other_name(root: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    return root.to_str().unwrap().to_uppercase().into();
+    #[cfg(unix)]
+    {
+        let link = root.with_file_name("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        link
+    }
+}
+
+#[test]
+fn moving_to_the_same_folder_by_another_name_leaves_files_where_they_are() {
+    for answer in [None, Some(Clash::KeepBoth), Some(Clash::Replace)] {
+        let mut w = World::new(&["cat.jpg"]);
+        let same = other_name(w.root.clone());
+        w.run(&Request { clash: answer, move_to: Some(same), ..w.request(&["cat.jpg"], Some("a"), false) });
+        w.expect(&["cat.jpg", "cat.txt=a"]);
+    }
+}
+
+/// The Recycle Bin remembers the real path, which may be written differently from the one the folder was opened by.
+#[test]
+#[ignore = "touches the Recycle Bin"]
+fn files_come_back_from_the_recycle_bin_whatever_the_folder_is_called() {
+    let start = ["cat.jpg=new", "done/cat.jpg=old", "done/cat.txt=o"];
+    let mut w = World::reached_by(&start, other_name);
+    let op = w.run(&Request { clash: Some(Clash::Replace), ..w.request(&["cat.jpg"], Some("m"), true) });
     w.undo(op);
     w.expect(&start);
 }
