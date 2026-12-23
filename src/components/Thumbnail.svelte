@@ -2,13 +2,15 @@
   import { url, type Row } from '../lib/api'
   import Icon from './Icon.svelte'
 
-  const { file, icon = 16 }: { file: Row; icon?: number } = $props()
+  /** With `crop`, the picture fills its place. Otherwise all of it is shown. */
+  const { file, icon = 16, crop = false }: { file: Row; icon?: number; crop?: boolean } = $props()
 
   let failed = $state('')
 </script>
 
 {#if failed !== file.path}
   <img
+    class={{ crop }}
     src={url(file.path, 'thumb')}
     alt=""
     draggable="false"
@@ -23,8 +25,11 @@
   img {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: scale-down;
     display: block;
+  }
+  .crop {
+    object-fit: cover;
   }
   span {
     display: grid;

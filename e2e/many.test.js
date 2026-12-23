@@ -9,13 +9,44 @@ describe('tagging many files in the grid', () => {
   let app
   before(async () => {
     const files = Object.fromEntries('abcdefghi'.split('').map((n) => [`${n}.png`, png()]))
-    app = await openApp({ files: { ...files, 'a.txt': 'sea,old', 'b.txt': 'sea', 'c.txt': 'sea,red' } })
+    app = await openApp({
+      files: { ...files, 'i.png': png(100, 400), 'a.txt': 'sea,old', 'b.txt': 'sea', 'c.txt': 'sea,red' }
+    })
     await app.waitForFile('a.png')
     await app.addTags('sea, red, blue')
     await app.key('g')
     await app.until(() => app.has(tile(9)), 'the grid')
   })
   after(() => app.close())
+
+  it('shows whole pictures, however tall they are', async () => {
+    const picture = `${tile(9)} .picture`
+    await app.until(
+      () => app.run((s) => document.querySelector(s + ' img')?.naturalHeight > 0, picture),
+      'it'
+    )
+    const screen = await app.driver.takeScreenshot()
+    const [top, side] = await app.run(
+      async (screen, picture) => {
+        const image = await createImageBitmap(
+          new Blob([Uint8Array.from(atob(screen), (c) => c.charCodeAt(0))])
+        )
+        const { left, top, width, height } = document.querySelector(picture).getBoundingClientRect()
+        const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')
+        canvas.drawImage(image, 0, 0)
+        const scale = image.width / innerWidth
+        const at = (x, y) => [...canvas.getImageData(x * scale, y * scale, 1, 1).data.slice(0, 3)]
+        return [at(left + width / 2, top + 6), at(left + 6, top + height / 2)]
+      },
+      screen,
+      picture
+    )
+    const blue = (colour) => [80, 140, 220].every((part, i) => Math.abs(part - colour[i]) < 5)
+    assert.ok(
+      blue(top) && !blue(side),
+      `the picture is up to its upper end, with room next to it: ${top}, ${side}`
+    )
+  })
 
   it('shows what the selected files have in common', async () => {
     await app.click(tile(1))

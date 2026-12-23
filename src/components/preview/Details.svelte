@@ -29,9 +29,6 @@
   .picture:has(:global(span)) {
     height: 90px;
   }
-  .picture :global(img) {
-    object-fit: contain;
-  }
   p {
     max-width: 460px;
     text-align: center;

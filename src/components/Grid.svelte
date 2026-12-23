@@ -16,7 +16,7 @@
 
 <section>
   <FilterBar />
-  <Files tile={172} height={(width) => width * 0.75 + 34} label="Files" bind:columns>
+  <Files tile={172} height={(width) => width + 24} label="Files" bind:columns>
     {#snippet item(file, position)}
       <button
         class={['tile', { selected: file.selected, current: position === app.focus.position }]}

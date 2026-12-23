@@ -23,7 +23,7 @@
       {const current = $derived(position === app.focus.position)}
       <div class={['row', { current, seen: file.seen && !current }]}>
         <button role="option" aria-selected={current} title={file.path} onclick={(e) => click(e, position)}>
-          <span class="picture"><Thumbnail {file} /></span>
+          <span class="picture"><Thumbnail {file} crop /></span>
           <span class="text">
             <span class="ellipsis" dir="auto">{file.name}</span>
             {#if file.folder}<small class="ellipsis mute">{file.folder}</small>{/if}
