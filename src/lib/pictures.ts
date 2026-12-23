@@ -2,36 +2,50 @@
 
 import { url, type Row } from './api'
 
-const KEPT = 10
-const loaded = new Map<string, Promise<HTMLImageElement>>()
+const loaded = new Map<string, { image: HTMLImageElement; ready: Promise<HTMLImageElement> }>()
+/** Pictures that are no longer needed, but may still be on screen until the next one is ready. */
+const old = new Set<HTMLImageElement>()
 
 export function picture(file: Row): Promise<HTMLImageElement> {
   const known = loaded.get(file.path)
-  if (known) {
-    // Move it to the end, which is where the most recently used ones are.
-    loaded.delete(file.path)
-    loaded.set(file.path, known)
-    return known
-  }
+  if (known) return known.ready
   const image = new Image()
   image.alt = file.name
   image.draggable = false
   image.src = url(file.path, file.viewer === 'native' ? 'file' : 'view')
   const ready = image.decode().then(() => image)
-  ready.catch(() => loaded.delete(file.path))
-  loaded.set(file.path, ready)
-  for (const old of loaded.keys()) {
-    if (loaded.size <= KEPT) break
-    loaded.delete(old)
-  }
+  ready.catch(() => loaded.get(file.path)?.image === image && loaded.delete(file.path))
+  loaded.set(file.path, { image, ready })
   return ready
 }
 
-/** Converting takes real work, so only the closest of those files is prepared. */
-export function prepare(near: readonly Row[]) {
-  const native = near.filter((f) => f.viewer === 'native' && !/\.gif$/i.test(f.name))
-  const converted = near.slice(0, 2).filter((f) => f.viewer === 'converted')
-  for (const file of [...native, ...converted]) picture(file).catch(() => {})
+/**
+ * Prepares the files that probably come next and lets go of all others. A photo takes around 50 MB once
+ * it is decoded, so only a few are kept. Converting takes real work, so that is done for the closest ones.
+ */
+export function prepare(current: Row | null, near: readonly Row[]) {
+  const wanted = near.filter((f, i) =>
+    f.viewer === 'converted' ? i < 2 : f.viewer === 'native' && !/\.gif$/i.test(f.name)
+  )
+  forget(new Set([current, ...wanted].map((f) => f?.path)))
+  for (const file of wanted) picture(file).catch(() => {})
 }
 
-export const forget = () => loaded.clear()
+/** Lets go of all pictures except these. */
+export function forget(except: ReadonlySet<string | undefined> = new Set()) {
+  for (const [path, { image }] of loaded) {
+    if (except.has(path)) continue
+    loaded.delete(path)
+    old.add(image)
+  }
+  release()
+}
+
+/** Frees the memory of old pictures now. The web view would only do so some time later. */
+export function release() {
+  for (const image of old) {
+    if (image.isConnected) continue
+    image.removeAttribute('src')
+    old.delete(image)
+  }
+}

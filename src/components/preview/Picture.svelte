@@ -1,7 +1,7 @@
 <!-- The previous picture stays until the next one is ready, so nothing flickers. -->
 <script lang="ts">
   import type { FileInfo } from '../../lib/api'
-  import { picture } from '../../lib/pictures'
+  import { picture, release } from '../../lib/pictures'
 
   interface Props {
     file: FileInfo
@@ -24,6 +24,7 @@
       .then((image) => {
         if (!current) return
         box.replaceChildren(image)
+        release()
         onsize({ width: image.naturalWidth, height: image.naturalHeight })
       })
       .catch(() => current && onproblem(wanted, 'This picture cannot be shown.'))

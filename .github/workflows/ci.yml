@@ -12,17 +12,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  probe:
-    runs-on: ubuntu-latest
-    steps:
-      - run: gh api repos/mpv-player/mpv/releases/tags/v0.41.0 --jq '.assets[] | "\(.name) \(.size) \(.digest)"'
-        env: { GH_TOKEN: '${{ github.token }}' }
-
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

@@ -231,7 +231,7 @@ class App {
       before.selected === focus.selected
     this.focus = focus
     this.version++
-    prepare(focus.near)
+    prepare(focus.file, focus.near)
     if (focus.tags) return this.#tagsRead(focus.tags, same)
     this.counts = null
     const counts = await api.selectionTags()
