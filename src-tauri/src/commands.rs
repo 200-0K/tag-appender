@@ -223,9 +223,10 @@ fn focus(app: &App) -> Focus {
         });
     }
     let tags = if ids.len() <= TAGS_READ_AT_ONCE { ops::count_tags(&library, &ids, || false) } else { None };
-    let near = position.map_or(vec![], |at| {
-        [1, -1].iter().filter_map(|d| library.view_id(at.checked_add_signed(*d)?)).filter_map(|id| library.row(id)).collect()
+    let near: Vec<Row> = position.map_or(vec![], |at| {
+        [1, 2, -1].iter().filter_map(|d| library.view_id(at.checked_add_signed(*d)?)).filter_map(|id| library.row(id)).collect()
     });
+    app.media.expect(file.iter().map(|f| &f.row).chain(&near).map(|r| PathBuf::from(&r.path)).collect());
     let (selected, seen) = (library.count(mark::SELECTED), library.count(mark::SEEN));
     Focus { position, shown: library.view_len(), selected, seen, file, tags, near }
 }

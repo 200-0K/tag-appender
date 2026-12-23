@@ -16,10 +16,8 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Viewer {
-    /// The web view shows the file itself.
-    Native,
-    /// `preview::view` turns it into a picture first.
-    Converted,
+    /// What `preview::view` finds in the file.
+    Picture,
     /// Video and sound.
     Player,
     Pdf,
@@ -32,12 +30,12 @@ pub fn of(extension: &[u8]) -> (Kind, Viewer) {
     use {Kind::*, Viewer::*};
     let ext = extension.to_ascii_lowercase();
     match ext.as_slice() {
-        b"jpg" | b"jpeg" | b"jfif" | b"png" | b"apng" | b"gif" | b"webp" | b"bmp" | b"svg" | b"avif" | b"ico" => (Image, Native),
+        b"jpg" | b"jpeg" | b"jfif" | b"png" | b"apng" | b"gif" | b"webp" | b"bmp" | b"svg" | b"avif" | b"ico" => (Image, Picture),
         b"tif" | b"tiff" | b"tga" | b"exr" | b"hdr" | b"qoi" | b"dds" | b"jxl" | b"jp2" | b"j2k" | b"heic" | b"heif" => {
-            (Image, Converted)
+            (Image, Picture)
         }
         b"dng" | b"nef" | b"nrw" | b"cr2" | b"arw" | b"sr2" | b"pef" | b"rw2" | b"orf" | b"raf" | b"srw" | b"cr3" => {
-            (Image, Converted)
+            (Image, Picture)
         }
         b"mp4" | b"m4v" | b"mkv" | b"webm" | b"mov" | b"avi" | b"wmv" | b"flv" | b"mpg" | b"mpeg" | b"m2ts" | b"mts" | b"ts"
         | b"vob" | b"ogv" | b"3gp" | b"mxf" | b"asf" | b"divx" | b"rmvb" => (Video, Player),
@@ -46,7 +44,7 @@ pub fn of(extension: &[u8]) -> (Kind, Viewer) {
         b"pdf" => (Document, Pdf),
         b"ai" => (Project, Pdf),
         b"psd" | b"psb" | b"kra" | b"ora" | b"clip" | b"indd" | b"blend" | b"sketch" | b"xd" | b"fig" | b"procreate" => {
-            (Project, Converted)
+            (Project, Picture)
         }
         b"afphoto" | b"afdesign" | b"afpub" | b"af" | b"xcf" | b"cdr" | b"eps" | b"prproj" | b"aep" | b"drp" | b"veg"
         | b"c4d" | b"max" | b"ma" | b"mb" | b"skp" | b"dwg" | b"dxf" | b"fbx" | b"obj" | b"stl" | b"3mf" | b"glb" | b"gltf"

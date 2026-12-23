@@ -1,12 +1,13 @@
 //! Previews that programs and cameras store inside their own files.
 
-use super::{encode, finished, Picture};
+use super::decode::{within, Size};
+use super::{finished, Picture, Source};
 use anyhow::{bail, ensure, Context, Result};
 use base64::prelude::{Engine, BASE64_STANDARD};
 use image::metadata::Orientation;
 use image::{DynamicImage, RgbaImage};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const NONE: &str = "There is no preview in this file.";
@@ -90,7 +91,7 @@ fn find(bytes: &[u8], wanted: &[u8]) -> Option<usize> {
 }
 
 /// Blender stores a small uncompressed picture in a block called TEST near the start.
-pub fn blender(path: &Path) -> Result<Picture> {
+pub fn blender(path: &Path) -> Result<DynamicImage> {
     let mut file = BufReader::new(File::open(path)?);
     let head = read_at(&mut file, 0, 17)?;
     ensure!(head.starts_with(b"BLENDER"), NONE);
@@ -114,7 +115,7 @@ pub fn blender(path: &Path) -> Result<Picture> {
             let (w, h) = (number(&data), number(&data[4..]));
             let size = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(4)).context(NONE)?;
             let pixels = data.get(8..8 + size).context(NONE)?.to_vec();
-            return encode(DynamicImage::from(RgbaImage::from_raw(w, h, pixels).context(NONE)?).flipv());
+            return Ok(DynamicImage::from(RgbaImage::from_raw(w, h, pixels).context(NONE)?).flipv());
         }
         ensure!(&head[..4] == b"REND" || &head[..4] == b"GLOB", NONE);
         at += block + len;
@@ -123,7 +124,7 @@ pub fn blender(path: &Path) -> Result<Picture> {
 }
 
 /// Every camera RAW format carries at least one finished JPEG. This finds the largest.
-pub fn raw_photo(path: &Path) -> Result<Picture> {
+pub fn raw_photo(path: &Path) -> Result<Source> {
     let mut file = BufReader::new(File::open(path)?);
     let head = read_at(&mut file, 0, 92)?;
     let mut found = Previews::default();
@@ -143,14 +144,12 @@ pub fn raw_photo(path: &Path) -> Result<Picture> {
         if !bytes.starts_with(&[0xff, 0xd8]) || is_lossless(&bytes) {
             continue;
         }
-        return match found.turn.filter(|t| *t != Orientation::NoTransforms && !has_exif(&bytes)) {
-            None => finished(bytes),
-            Some(turn) => {
-                let mut image = image::load_from_memory(&bytes)?;
-                image.apply_orientation(turn);
-                encode(image)
-            }
-        };
+        let turn = found.turn.filter(|t| *t != Orientation::NoTransforms && !has_exif(&bytes));
+        let picture = finished(bytes)?;
+        return Ok(match turn {
+            None => Source::Packed(picture),
+            Some(turn) => Source::Turned(picture, turn),
+        });
     }
     bail!(NONE)
 }
@@ -238,7 +237,7 @@ fn canon_boxes(file: &mut (impl Read + Seek), mut at: u64, end: u64, found: &mut
                 let _ = canon_boxes(file, body + skip, next, found, depth + 1);
             }
             b"CMT1" => {
-                let mut part = std::io::Cursor::new(read_at(file, body, next - body)?);
+                let mut part = Cursor::new(read_at(file, body, next - body)?);
                 let head = part.get_ref().clone();
                 if head.len() >= 8 {
                     let mut ignored = Previews::default();
@@ -275,26 +274,42 @@ fn jpeg_length(file: &mut (impl Read + Seek), at: u64, end: u64) -> Result<Optio
     Ok(bytes.get(pos..).and_then(|b| find(b, &[0xff, 0xd9])).map(|n| (pos + n + 2) as u64))
 }
 
-/// Looks through the JPEG's segments for one kind of marker, up to the picture data.
-fn segment(bytes: &[u8], wanted: impl Fn(u8, &[u8]) -> bool) -> bool {
+/// The first segment of the JPEG with this marker and start, up to the picture data.
+fn segment<'a>(bytes: &'a [u8], wanted: u8, start: &[u8]) -> Option<&'a [u8]> {
     let mut at = 2;
     while let Some([0xff, marker, a, b]) = bytes.get(at..at + 4) {
         let len = u16::from_be_bytes([*a, *b]) as usize;
-        if wanted(*marker, bytes.get(at + 4..at + 2 + len).unwrap_or_default()) {
-            return true;
+        let data = bytes.get(at + 4..at + 2 + len).unwrap_or_default();
+        if *marker == wanted && data.starts_with(start) {
+            return Some(data);
         }
         if *marker == 0xda {
-            return false;
+            return None;
         }
         at += 2 + len;
     }
-    false
+    None
 }
 
 fn is_lossless(bytes: &[u8]) -> bool {
-    segment(bytes, |marker, _| marker == 0xc3)
+    segment(bytes, 0xc3, &[]).is_some()
 }
 
 fn has_exif(bytes: &[u8]) -> bool {
-    segment(bytes, |marker, data| marker == 0xe1 && data.starts_with(b"Exif"))
+    segment(bytes, 0xe1, b"Exif").is_some()
+}
+
+/// The small picture most cameras and phones put at the start of a photo of this size.
+pub fn photo_thumbnail(start: &[u8], whole: Size, turn: Orientation) -> Result<DynamicImage> {
+    let exif = segment(start, 0xe1, b"Exif\0\0").and_then(|s| s.get(6..)).context(NONE)?;
+    ensure!(exif.len() > 8, NONE);
+    let mut found = Previews::default();
+    tiff(&mut Cursor::new(exif), exif, &mut found)?;
+    let (at, len) = found.jpegs.first().context(NONE)?;
+    let small = image::load_from_memory(exif.get(*at as usize..(at + len) as usize).context(NONE)?)?;
+    // Cameras fill up photos with other proportions with black bars.
+    let (w, h) = within(whole, (small.width(), small.height()));
+    let mut small = small.crop_imm((small.width() - w) / 2, (small.height() - h) / 2, w, h);
+    small.apply_orientation(turn);
+    Ok(small)
 }

@@ -1,20 +1,22 @@
-//! Saves the preview of each given file next to it: cargo run --release -p tag-core --example preview -- <files>
+//! Saves what the interface would show for each file: cargo run --release -p tag-core --example preview -- <files>
+
+use tag_core::preview::{quick, view, View};
 
 fn main() {
     for file in std::env::args().skip(1).map(std::path::PathBuf::from) {
         let start = std::time::Instant::now();
-        match tag_core::preview::view(&file) {
-            Ok(p) => {
-                println!(
-                    "{:<12} {} {} KB in {:?}",
-                    file.file_name().unwrap_or_default().to_string_lossy(),
-                    p.mime,
-                    p.bytes.len() >> 10,
-                    start.elapsed()
-                );
-                let _ = std::fs::write(file.with_extension(format!("preview.{}", &p.mime[6..])), p.bytes);
+        let early = quick(&file, (1920, 1080), None).map(|_| start.elapsed());
+        let start = std::time::Instant::now();
+        let found = view(&file, Some((1920, 1080)));
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        print!("{name:<14} in {:?}, first picture after {early:?}: ", start.elapsed());
+        match found {
+            Ok(View::File(p)) => println!("{} as it is, {} KB", p.mime, p.bytes.len() >> 10),
+            Ok(View::Pixels { image, whole }) => {
+                println!("{:?} of {whole:?}", image.dimensions());
+                let _ = image.save(file.with_extension("preview.png"));
             }
-            Err(e) => println!("{}: {e:#}", file.display()),
+            Err(e) => println!("{e:#}"),
         }
     }
 }

@@ -44,9 +44,9 @@ for (const folder of process.argv.slice(2)) {
               const start = performance.now()
               document.querySelector('[aria-label="Next"]').click()
               // Until the next photo is there, not only its name.
-              const photo = () => document.querySelector('.stage .picture img')?.src ?? ''
+              const photo = () => document.querySelector('.stage .picture')?.dataset.path ?? ''
               const look = () =>
-                name() !== before && photo().endsWith(encodeURIComponent(name()))
+                name() !== before && photo().endsWith(name())
                   ? done(performance.now() - start)
                   : requestAnimationFrame(look)
               requestAnimationFrame(look)

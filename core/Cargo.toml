@@ -8,13 +8,17 @@ description = "Folder index, tag files, safe file operations and previews. No us
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+fast_image_resize = { version = "5", features = ["image", "rayon"] }
 hayro-jpeg2000 = "0.6.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "png", "qoi", "rayon", "tga", "tiff", "webp"] }
+jpeg-decoder = "0.3"
 jxl-oxide = { version = "0.12.6", features = ["image"] }
+moxcms = "0.8"
 rayon = "1"
 rusqlite = { version = "0.44", features = ["bundled", "serialize"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tiff = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]

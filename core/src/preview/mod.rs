@@ -1,107 +1,184 @@
-//! Turns files the web view cannot show into pictures it can.
+//! Turns files into pictures for the interface.
 
+mod decode;
 mod embedded;
 mod psd;
 #[cfg(windows)]
 mod shell;
 
+use crate::formats;
 use crate::tagfile::split_name;
 use anyhow::{Context, Result};
+use decode::{is_large, Open, Packed, Size};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
-use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Seek};
+use image::{DynamicImage, ImageFormat, RgbaImage};
+use std::fs::{self, File};
+use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
-use std::sync::Once;
 
+/// A picture in a format the web view knows.
+#[derive(Debug)]
 pub struct Picture {
     pub mime: &'static str,
     pub bytes: Vec<u8>,
 }
 
-/// The largest picture that can be made from this file.
-pub fn view(path: &Path) -> Result<Picture> {
+/// What the interface shows.
+pub enum View {
+    /// The web view decodes this itself.
+    File(Picture),
+    /// Pixels to draw as they are, which is quickest. `whole` is the size of the full picture.
+    Pixels { image: RgbaImage, whole: Size },
+}
+
+/// What was found in a file.
+enum Source {
+    Packed(Picture),
+    /// The direction the picture has to be turned in is written elsewhere in the file.
+    Turned(Picture, Orientation),
+    Open(Open),
+}
+
+impl From<DynamicImage> for Source {
+    fn from(image: DynamicImage) -> Self {
+        Source::Open(image.into())
+    }
+}
+
+/// The picture for a screen of this size, or the largest one that can be made. Pictures with far more pixels than
+/// the screen would take the web view long to decode, and a lot of memory.
+pub fn view(path: &Path, screen: Option<Size>) -> Result<View> {
+    let pixels = |open: Open, limit| {
+        let (image, whole) = open.finish(limit);
+        View::Pixels { image: image.into_rgba8(), whole }
+    };
+    Ok(match (source(path)?, screen) {
+        (Source::Packed(picture), None) => View::File(picture),
+        (Source::Packed(picture), Some(screen)) => {
+            let small = Packed::new(&picture.bytes)
+                .ok()
+                .filter(|p| is_large(p.whole, screen))
+                .and_then(|p| p.open(Some(screen), Orientation::NoTransforms).ok());
+            match small {
+                Some(open) => pixels(open, Some(screen)),
+                None => View::File(picture),
+            }
+        }
+        (Source::Turned(picture, turn), None) => {
+            View::File(encode(Packed::new(&picture.bytes)?.open(None, turn)?.finish(None).0)?)
+        }
+        (Source::Turned(picture, turn), Some(screen)) => {
+            pixels(Packed::new(&picture.bytes)?.open(Some(screen), turn)?, Some(screen))
+        }
+        (Source::Open(open), None) => View::File(encode(open.finish(Some((LONGEST, LONGEST))).0)?),
+        (Source::Open(open), Some(screen)) => {
+            let limit = is_large(open.whole, screen).then_some(screen);
+            pixels(open, limit)
+        }
+    })
+}
+
+fn source(path: &Path) -> Result<Source> {
     let name = path.file_name().unwrap_or_default().as_encoded_bytes();
-    let found = match split_name(name).1.to_ascii_lowercase().as_slice() {
+    let extension = split_name(name).1.to_ascii_lowercase();
+    let found = match extension.as_slice() {
+        e if formats::mime(e).starts_with("image/") => {
+            return Ok(Source::Packed(Picture { mime: formats::mime(e), bytes: fs::read(path)? }))
+        }
         b"tif" | b"tiff" | b"tga" | b"exr" | b"hdr" | b"qoi" | b"dds" | b"jxl" | b"jp2" | b"j2k" | b"heic" | b"heif" => {
-            decode(path).or_else(|e| system_codec(path).map_err(|_| e)).and_then(encode)
+            decode::open(path).or_else(|e| system_codec(path).map_err(|_| e)).map(Source::Open)
         }
         b"psd" | b"psb" => psd::view(path),
-        b"clip" => embedded::clip_studio(path),
-        b"indd" => embedded::xmp(path),
-        b"blend" => embedded::blender(path),
+        b"clip" => embedded::clip_studio(path).map(Source::Packed),
+        b"indd" => embedded::xmp(path).map(Source::Packed),
+        b"blend" => embedded::blender(path).map(Source::from),
         b"dng" | b"nef" | b"nrw" | b"cr2" | b"arw" | b"sr2" | b"pef" | b"rw2" | b"orf" | b"raf" | b"srw" | b"cr3" => {
             embedded::raw_photo(path)
         }
-        _ => embedded::from_zip(path),
+        _ => embedded::from_zip(path).map(Source::Packed),
     };
-    found.or_else(|e| system(path, 1024).map_err(|_| e))
+    found.or_else(|e| system(path, 1024).map(Source::from).map_err(|_| e))
 }
 
 /// A small picture for the grid, or an error if there is none and the file's icon should do.
 pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
-    if let Ok(picture) = system(path, size) {
-        return Ok(picture);
+    let limit = Some((size, size));
+    if let Ok(image) = system(path, size) {
+        return encode(image);
     }
-    let image = decode(path).or_else(|_| {
-        let picture = view(path)?;
-        Ok::<_, anyhow::Error>(image::load_from_memory(&picture.bytes)?)
-    })?;
-    encode(if image.width().max(image.height()) > size { image.thumbnail(size, size) } else { image })
+    let open = match source(path)? {
+        Source::Packed(p) => match (Packed::new(&p.bytes), image::guess_format(&p.bytes)) {
+            (Ok(packed), _) => packed.open(limit, Orientation::NoTransforms)?,
+            // The first picture of an animation.
+            (_, Ok(ImageFormat::Gif | ImageFormat::Png | ImageFormat::WebP)) => image::load_from_memory(&p.bytes)?.into(),
+            // Only the web view knows these, such as SVG.
+            _ => return Ok(p),
+        },
+        Source::Turned(p, turn) => Packed::new(&p.bytes)?.open(limit, turn)?,
+        Source::Open(open) => open,
+    };
+    encode(open.finish(limit).0)
+}
+
+/// Something to look at within milliseconds, while the real picture is being made. `known` is a thumbnail made
+/// before. There is nothing for pictures that are quick anyway, and for files without a small picture inside.
+pub fn quick(path: &Path, screen: Size, known: Option<&Picture>) -> Option<View> {
+    let mut start = vec![];
+    File::open(path).ok()?.take(256 << 10).read_to_end(&mut start).ok()?;
+    let photo = Packed::new(&start).ok();
+    let whole = photo.as_ref().map(Packed::size).or_else(|| psd::size(&start));
+    if whole.is_some_and(|w| !is_large(w, screen)) {
+        return None;
+    }
+    let image = known
+        .and_then(|p| image::load_from_memory(&p.bytes).ok())
+        .or_else(|| system_cache(path))
+        .or_else(|| photo.and_then(|p| embedded::photo_thumbnail(&start, p.whole, p.turn).ok()))
+        .or_else(|| image::load_from_memory(&psd::thumbnail(path).ok()?.bytes).ok())?;
+    let whole = whole.unwrap_or((image.width(), image.height()));
+    Some(View::Pixels { image: image.into_rgba8(), whole })
 }
 
 /// Opens pictures with the codecs installed in Windows, which is how HEIC photos are read.
 #[cfg(windows)]
-fn system_codec(path: &Path) -> Result<DynamicImage> {
+fn system_codec(path: &Path) -> Result<Open> {
     shell::decode(path)
 }
 
 #[cfg(not(windows))]
-fn system_codec(_: &Path) -> Result<DynamicImage> {
+fn system_codec(_: &Path) -> Result<Open> {
     anyhow::bail!("This picture format cannot be shown on this system.")
 }
 
 /// The picture Windows Explorer shows, which covers every program that installs a preview.
 #[cfg(windows)]
-fn system(path: &Path, size: u32) -> Result<Picture> {
-    encode(shell::thumbnail(path, size)?)
+fn system(path: &Path, size: u32) -> Result<DynamicImage> {
+    shell::thumbnail(path, size, false)
 }
 
 #[cfg(not(windows))]
-fn system(_: &Path, _: u32) -> Result<Picture> {
+fn system(_: &Path, _: u32) -> Result<DynamicImage> {
     anyhow::bail!("There is no preview for this file.")
 }
 
-fn decode(path: &Path) -> Result<DynamicImage> {
-    static MORE_FORMATS: Once = Once::new();
-    MORE_FORMATS.call_once(|| {
-        jxl_oxide::integration::register_image_decoding_hook();
-        hayro_jpeg2000::integration::register_decoding_hook();
-    });
-    let mut reader = ImageReader::open(path)?;
-    if reader.format().is_none() {
-        reader = reader.with_guessed_format()?;
-    }
-    decode_with(reader)
+/// The same, but only if Explorer has made it before.
+#[cfg(windows)]
+fn system_cache(path: &Path) -> Option<DynamicImage> {
+    shell::thumbnail(path, 256, true).ok()
 }
 
-fn decode_with<R: Read + std::io::BufRead + Seek>(mut reader: ImageReader<R>) -> Result<DynamicImage> {
-    let mut limits = Limits::default();
-    limits.max_alloc = Some(2 << 30);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder()?;
-    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(turn);
-    Ok(image)
+#[cfg(not(windows))]
+fn system_cache(_: &Path) -> Option<DynamicImage> {
+    None
 }
+
+/// JPEG cannot hold more than 65535 pixels a side, and web views show less.
+const LONGEST: u32 = 16384;
 
 /// JPEG for speed, PNG when transparency would be lost.
 fn encode(image: DynamicImage) -> Result<Picture> {
-    // JPEG cannot hold more than 65535 pixels a side, and screens do not need them.
-    let image = if image.width().max(image.height()) > 16384 { image.thumbnail(16384, 16384) } else { image };
     let mut out = Cursor::new(vec![]);
     let transparent = image.color().has_alpha() && image.to_rgba8().pixels().any(|p| p[3] != 255);
     if transparent {

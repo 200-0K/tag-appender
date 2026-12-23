@@ -1,51 +1,103 @@
-/** Loads the pictures around the current file early, so that going to the next one shows it at once. */
+/** Gets pictures from the app and loads those around the current file early, so that they show at once. */
 
 import { url, type Row } from './api'
 
-const loaded = new Map<string, { image: HTMLImageElement; ready: Promise<HTMLImageElement> }>()
-/** Pictures that are no longer needed, but may still be on screen until the next one is ready. */
-const old = new Set<HTMLImageElement>()
-
-export function picture(file: Row): Promise<HTMLImageElement> {
-  const known = loaded.get(file.path)
-  if (known) return known.ready
-  const image = new Image()
-  image.alt = file.name
-  image.draggable = false
-  image.src = url(file.path, file.viewer === 'native' ? 'file' : 'view')
-  const ready = image.decode().then(() => image)
-  ready.catch(() => loaded.get(file.path)?.image === image && loaded.delete(file.path))
-  loaded.set(file.path, { image, ready })
-  return ready
+/** A picture that can be put on screen right away. */
+export interface Picture {
+  element: HTMLImageElement | HTMLCanvasElement
+  /** The size of the full picture. The element may hold a smaller version of it. */
+  width: number
+  height: number
 }
 
-/**
- * Prepares the files on either side and lets go of all others. A photo takes around 50 MB once it is decoded,
- * and more than one in each direction was measured to save no time that anyone would notice.
- */
+const loaded = new Map<string, Promise<Picture | null>>()
+/** Pictures that are no longer needed, but may still be on screen until the next one is ready. */
+const old = new Set<HTMLImageElement | HTMLCanvasElement>()
+
+const screenSize = () =>
+  [screen.width, screen.height].map((side) => Math.round(side * devicePixelRatio)).join('x')
+
+/** Gives nothing if there is no such picture or it is no longer needed. */
+async function load(file: Row, address: string): Promise<Picture | null> {
+  const answer = await fetch(address)
+  if (answer.status === 204 || answer.status === 410) return null
+  if (!answer.ok) throw new Error(await answer.text())
+  const numbers = (name: string) => answer.headers.get(name)?.split(',').map(Number)
+  const size = numbers('X-Size')
+  if (size) {
+    const pixels = new ImageData(new Uint8ClampedArray(await answer.arrayBuffer()), size[0]!, size[1]!)
+    const element = document.createElement('canvas')
+    element.width = pixels.width
+    element.height = pixels.height
+    element.getContext('2d')!.putImageData(pixels, 0, 0)
+    element.role = 'img'
+    element.ariaLabel = file.name
+    const [width, height] = numbers('X-Whole')!
+    return { element, width: width!, height: height! }
+  }
+  const element = new Image()
+  element.alt = file.name
+  element.draggable = false
+  element.src = URL.createObjectURL(await answer.blob())
+  await element.decode()
+  return { element, width: element.naturalWidth, height: element.naturalHeight }
+}
+
+/** The picture in the size of the screen, or the full one if it is not much larger. */
+export function picture(file: Row): Promise<Picture | null> {
+  const size = screenSize()
+  const key = `${size}/${file.path}`
+  const known = loaded.get(key)
+  if (known) return known
+  const loading = load(file, `${url(file.path, 'view')}?screen=${size}`)
+  loaded.set(key, loading)
+  const failed = () => loaded.get(key) === loading && loaded.delete(key)
+  loading.then((found) => found ?? failed(), failed)
+  return loading
+}
+
+/** Something to look at while the picture of a large file is being made, if there is anything. */
+export const quickPicture = (file: Row) =>
+  load(file, `${url(file.path, 'quick')}?screen=${screenSize()}`).catch(() => null)
+
+/** Every pixel, to look at closely. */
+export const fullPicture = (file: Row) => load(file, url(file.path, 'view'))
+
+/** Prepares the files around the current one and lets go of all others. */
 export function prepare(current: Row | null, near: readonly Row[]) {
-  const wanted = near.filter(
-    (f) => f.viewer === 'converted' || (f.viewer === 'native' && !/\.gif$/i.test(f.name))
-  )
-  forget(new Set([current, ...wanted].map((f) => f?.path)))
+  const wanted = near.filter((f) => f.viewer === 'picture' && !/\.gif$/i.test(f.name))
+  forget([current, ...wanted])
   for (const file of wanted) picture(file).catch(() => {})
 }
 
-/** Lets go of all pictures except these. */
-export function forget(except: ReadonlySet<string | undefined> = new Set()) {
-  for (const [path, { image }] of loaded) {
-    if (except.has(path)) continue
-    loaded.delete(path)
-    old.add(image)
+/** Lets go of all pictures except those of these files. */
+export function forget(except: readonly (Row | null)[] = []) {
+  const keep = new Set(except.map((f) => f && `${screenSize()}/${f.path}`))
+  for (const [key, loading] of loaded) {
+    if (keep.has(key)) continue
+    loaded.delete(key)
+    loading.then(
+      (found) => found && drop(found),
+      () => {}
+    )
   }
+  release()
+}
+
+/** Lets go of a picture as soon as it is off the screen. */
+export function drop({ element }: Picture) {
+  old.add(element)
   release()
 }
 
 /** Frees the memory of old pictures now. The web view would only do so some time later. */
 export function release() {
-  for (const image of old) {
-    if (image.isConnected) continue
-    image.removeAttribute('src')
-    old.delete(image)
+  for (const element of old) {
+    if (element.isConnected) continue
+    old.delete(element)
+    if (element instanceof HTMLImageElement) {
+      URL.revokeObjectURL(element.src)
+      element.removeAttribute('src')
+    } else element.width = element.height = 0
   }
 }

@@ -8,7 +8,7 @@
 </script>
 
 <div class="details">
-  <div class="picture"><Thumbnail file={{ ...file, viewer: 'details' }} icon={72} /></div>
+  <div class="picture"><Thumbnail {file} icon={72} /></div>
   {#if message}<p class="mute">{message}</p>{/if}
   <button class="button" onclick={() => app.openFile()}>Open in its own app</button>
 </div>

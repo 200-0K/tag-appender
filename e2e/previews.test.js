@@ -4,13 +4,14 @@ import { Key, openApp } from './app.js'
 import { pdf, png, psd, wav } from './samples.js'
 
 /** The size of the picture on screen, once it is there. */
-const picture = (app) =>
+const picture = (app, kind = 'img') =>
   app.until(
     () =>
-      app.run(() => {
-        const image = document.querySelector('.stage img')
-        return image?.complete && image.naturalWidth ? [image.naturalWidth, image.naturalHeight] : null
-      }),
+      app.run((kind) => {
+        const shown = document.querySelector(`.stage .picture:not([data-quick]) ${kind}`)
+        const size = shown && [shown.naturalWidth ?? shown.width, shown.naturalHeight ?? shown.height]
+        return size?.[0] ? size : null
+      }, kind),
     'a picture'
   )
 
@@ -28,7 +29,8 @@ describe('previews', () => {
         '7 drawing.svg':
           '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40"/></svg>',
         '8 broken.png': 'not a picture',
-        '9 unknown.xyz': 'data'
+        '9 unknown.xyz': 'data',
+        '91 large.png': png(6000, 4000)
       }
     })
     await app.waitForFile('1 photo.png')
@@ -108,11 +110,38 @@ describe('previews', () => {
     await app.until(loaded, 'the small pictures')
   })
 
-  it('enlarges a picture on a click', async () => {
-    await app.click('.row:nth-child(1) button[role=option]')
-    await app.waitForFile('1 photo.png')
-    await picture(app)
+  it('shows a large picture in the size of the screen, and every pixel after a click', async () => {
+    await next('91 large.png')
+    await app.waitForText('6000 × 4000', '.title')
+    const [width, height] = await picture(app, 'canvas')
+    assert.ok(width < 6000 && height < 4000 && Math.abs(width / height - 1.5) < 0.01, `${width} × ${height}`)
+    const colour = await app.run(() => [
+      ...document.querySelector('.stage canvas').getContext('2d').getImageData(9, 9, 1, 1).data
+    ])
+    assert.deepEqual(colour, [80, 140, 220, 255])
+
     await app.click('.stage .picture')
-    await app.until(() => app.has('.stage .picture.actual'), 'the full size')
+    assert.deepEqual(await picture(app), [6000, 4000])
+    const middle = await app.run(() => {
+      const { scrollLeft, scrollWidth, clientWidth } = document.querySelector('.stage .picture')
+      return (scrollLeft + clientWidth / 2) / scrollWidth
+    })
+    assert.ok(Math.abs(middle - 0.5) < 0.02, `the clicked spot stays where it is, ${middle}`)
+    await app.click('.stage .picture')
+    assert.deepEqual(await picture(app, 'canvas'), [width, height])
+  })
+
+  it('has something to show at once when a picture is large', async () => {
+    // Its small version is known from the list by now.
+    await app.until(
+      () =>
+        app.run(async () => {
+          const path = document.querySelector('.stage .picture').dataset.path
+          const base = document.querySelector('.row img').src.split('thumb')[0]
+          const answer = await fetch(`${base}quick%2F${encodeURIComponent(path)}?screen=1000x1000`)
+          return answer.headers.get('X-Whole') === '6000,4000'
+        }),
+      'a quick picture'
+    )
   })
 })

@@ -1,6 +1,6 @@
 /** Starts the real app with its own data and a folder of its own, and drives it like a user would. */
 
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -80,9 +80,35 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
     }
   }
   const app = new Driven(driver, driverProcess, home, root)
-  await app.until(() => app.has('header'), 'the window')
-  if (typed && !(await app.text('header')).includes(root)) await app.openFolder(root)
-  return app
+  try {
+    await app.until(() => app.has('header'), 'the window')
+    if (typed && !(await app.text('header')).includes(root)) await app.openFolder(root)
+    return app
+  } catch (e) {
+    if (windows) photograph(`failed-${path.basename(home)}`)
+    await app.close({ keep: true })
+    throw e
+  }
+}
+
+/** A picture of the real screen on Windows, for what is outside the web page. Tells how many strong colours it has. */
+export function photograph(name) {
+  const folder = path.join(import.meta.dirname, 'screens')
+  fs.mkdirSync(folder, { recursive: true })
+  const file = path.join(folder, `${name}.png`)
+  const script = `
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+    $picture.Save('${file}')
+    $colours = @{}
+    for ($x = 0; $x -lt $area.Width; $x += 8) { for ($y = 0; $y -lt $area.Height; $y += 8) {
+      $c = $picture.GetPixel($x, $y)
+      if ([Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B)) -gt 150) { $colours["$($c.R -shr 6)$($c.G -shr 6)$($c.B -shr 6)"] = 1 }
+    } }
+    $colours.Count`
+  return Number(execFileSync('powershell', ['-NoProfile', '-Command', script]).toString())
 }
 
 class Driven {

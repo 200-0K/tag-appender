@@ -1,0 +1,26 @@
+name: Measure large pictures
+on:
+  push:
+    branches: [claude/quirky-euler-48mo4w]
+    paths: ['compare/media.py']
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24 }
+      - name: Build and make the pictures at the same time
+        shell: pwsh
+        run: |
+          $files = Start-Job { Set-Location $using:PWD; pip install pillow numpy 2>&1 | Out-Null; python compare/media.py D:/media 2>&1 }
+          npm ci; npm run mpv; npx tauri build --no-bundle --features webdriver; cargo install tauri-driver --locked
+          Receive-Job $files -Wait; Get-ChildItem D:/media | Select-Object Name, Length
+      - name: Measure
+        shell: pwsh
+        run: |
+          $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1; $env:APP = "target/release/tag-appender.exe"
+          node scripts/measure-media.js D:/media | Out-Null
+          node scripts/measure-media.js D:/media
+          node compare/transfer.mjs D:/media

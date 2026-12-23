@@ -1,82 +1,108 @@
 //! Photoshop files. Photoshop saves the finished picture inside them, so no layers need drawing.
 
-use super::{encode, finished, Picture};
+use super::decode::{Open, Size};
+use super::{finished, Picture, Source};
 use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
 use rayon::prelude::*;
-use std::fs;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const THUMBNAIL: u16 = 1036;
+const COLOUR_PROFILE: u16 = 1039;
 const VERSION_INFO: u16 = 1057;
 const MAX_PIXELS: usize = 600_000_000;
+const CUT_SHORT: &str = "This Photoshop file is cut short.";
 
-pub fn view(path: &Path) -> Result<Picture> {
-    let bytes = fs::read(path)?;
-    let file = Psd::parse(&bytes)?;
+pub fn view(path: &Path) -> Result<Source> {
+    let mut file = Psd::open(path)?;
     match file.picture() {
-        Ok(image) => encode(image),
+        Ok(image) => {
+            let profile = file.resource(COLOUR_PROFILE).filter(|_| file.mode == 3).map(<[u8]>::to_vec);
+            Ok(Source::Open(Open { profile, ..image.into() }))
+        }
         // Saved without "Maximize Compatibility", or in a colour mode that is not supported.
-        Err(e) => file.thumbnail().map_err(|_| e),
+        Err(e) => file.thumbnail().map(Source::Packed).map_err(|_| e),
     }
 }
 
-struct Psd<'a> {
+/// Reads only the start of the file.
+pub fn size(start: &[u8]) -> Option<Size> {
+    let side = |at: usize| start.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes);
+    let found = Some((side(18)?, side(14)?));
+    found.filter(|(w, h)| start.starts_with(b"8BPS") && *w > 0 && *h > 0)
+}
+
+/// The small picture near the start of the file.
+pub fn thumbnail(path: &Path) -> Result<Picture> {
+    Psd::open(path)?.thumbnail()
+}
+
+struct Psd {
+    /// Stands where the finished picture starts, after the layers. They can take gigabytes and are never read.
+    file: BufReader<File>,
     big: bool,
     channels: usize,
     height: usize,
     width: usize,
     depth: usize,
     mode: u16,
-    palette: &'a [u8],
-    resources: &'a [u8],
+    palette: Vec<u8>,
+    resources: Vec<u8>,
     /// The first extra channel is transparency, which a negative layer count says.
     transparent: bool,
-    picture: &'a [u8],
 }
 
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        let (head, tail) = self.0.split_at_checked(n).context("This Photoshop file is cut short.")?;
-        self.0 = tail;
-        Ok(head)
-    }
-
-    fn number(&mut self, bytes: usize) -> Result<usize> {
-        Ok(self.take(bytes)?.iter().fold(0, |n, b| n << 8 | *b as usize))
-    }
+fn number(from: &mut impl Read, bytes: usize) -> Result<usize> {
+    let mut buffer = [0; 8];
+    from.read_exact(&mut buffer[8 - bytes..]).context(CUT_SHORT)?;
+    Ok(u64::from_be_bytes(buffer) as usize)
 }
 
-impl<'a> Psd<'a> {
-    fn parse(bytes: &'a [u8]) -> Result<Self> {
-        let mut r = Reader(bytes);
-        ensure!(r.take(4)? == b"8BPS", "This is not a Photoshop file.");
-        let big = r.number(2)? == 2;
-        r.take(6)?;
-        let (channels, height, width) = (r.number(2)?, r.number(4)?, r.number(4)?);
-        let (depth, mode) = (r.number(2)?, r.number(2)? as u16);
-        let mut section = |size| r.number(size).and_then(|n| r.take(n));
-        let size = if big { 8 } else { 4 };
-        let (palette, resources, layers) = (section(4)?, section(4)?, section(size)?);
-        let transparent = layers.get(size..size + 2).is_some_and(|n| n[0] & 0x80 != 0);
+fn take(from: &mut impl Read, len: usize) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    from.take(len as u64).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() == len, CUT_SHORT);
+    Ok(bytes)
+}
+
+impl Psd {
+    fn open(path: &Path) -> Result<Self> {
+        let mut file = BufReader::new(File::open(path)?);
+        let r = &mut file;
+        ensure!(take(r, 4)? == b"8BPS", "This is not a Photoshop file.");
+        let big = number(r, 2)? == 2;
+        take(r, 6)?;
+        let (channels, height, width) = (number(r, 2)?, number(r, 4)?, number(r, 4)?);
+        let (depth, mode) = (number(r, 2)?, number(r, 2)? as u16);
         ensure!(width > 0 && height > 0 && width.saturating_mul(height) <= MAX_PIXELS, "This picture is too large to show.");
-        Ok(Psd { big, channels, height, width, depth, mode, palette, resources, transparent, picture: r.0 })
+        let mut section = || number(r, 4).and_then(|len| take(r, len));
+        let (palette, resources) = (section()?, section()?);
+
+        let size = if big { 8 } else { 4 };
+        let layers = number(r, size)? as u64;
+        let start = r.stream_position()?;
+        let transparent = layers >= size as u64 + 2 && {
+            number(r, size)?;
+            number(r, 2)? & 0x8000 != 0
+        };
+        r.seek(SeekFrom::Start(start.checked_add(layers).context(CUT_SHORT)?))?;
+        Ok(Psd { file, big, channels, height, width, depth, mode, palette, resources, transparent })
     }
 
-    fn resource(&self, wanted: u16) -> Option<&'a [u8]> {
-        let mut r = Reader(self.resources);
-        while r.take(4).ok()? == b"8BIM" {
-            let id = r.number(2).ok()?;
-            let name = r.number(1).ok()?;
-            r.take(name + (name + 1) % 2).ok()?;
-            let size = r.number(4).ok()?;
-            let data = r.take(size).ok()?;
-            if id == wanted as usize {
+    fn resource(&self, wanted: u16) -> Option<&[u8]> {
+        let mut rest = self.resources.as_slice();
+        while let Some((head, tail)) = rest.split_at_checked(7).filter(|(head, _)| head.starts_with(b"8BIM")) {
+            let id = u16::from_be_bytes([head[4], head[5]]);
+            // The name and its length together take an even number of bytes, like the content after it.
+            let tail = tail.get((head[6] as usize) | 1..)?;
+            let (size, tail) = tail.split_first_chunk().map(|(n, tail)| (u32::from_be_bytes(*n) as usize, tail))?;
+            let data = tail.get(..size)?;
+            if id == wanted {
                 return Some(data);
             }
-            r.take(size % 2).ok()?;
+            rest = tail.get(size + size % 2..)?;
         }
         None
     }
@@ -86,93 +112,82 @@ impl<'a> Psd<'a> {
         finished(data.to_vec())
     }
 
-    fn picture(&self) -> Result<DynamicImage> {
+    fn picture(&mut self) -> Result<DynamicImage> {
         // Byte 4 says whether the finished picture is real or only a white placeholder.
         if self.resource(VERSION_INFO).and_then(|v| v.get(4)) == Some(&0) {
             bail!("This file was saved without a preview. In Photoshop, turn on Maximize Compatibility and save it again.");
         }
-        let (w, h) = (self.width, self.height);
-        let planes = self.planes()?;
-        let at = |c: usize, i: usize| planes[c][i];
-        let fill = |step: usize, pixel: &(dyn Fn(usize, &mut [u8]) + Sync)| {
-            let mut out = vec![0; w * h * step];
-            out.par_chunks_mut(step * w).enumerate().for_each(|(y, row)| {
-                row.chunks_exact_mut(step).enumerate().for_each(|(x, p)| pixel(y * w + x, p));
-            });
-            out
-        };
-        let (wide, high) = (w as u32, h as u32);
+        ensure!(self.depth == 8 || self.depth == 16, "Only 8 and 16 bit Photoshop files can be shown at full size.");
+        let (wide, high) = (self.width as u32, self.height as u32);
+        let transparent = self.transparent;
+        let palette = std::mem::take(&mut self.palette);
         let rgb = |data| RgbImage::from_raw(wide, high, data).map(DynamicImage::from);
-        match (self.mode, planes.len()) {
-            (1 | 8, 1..) => GrayImage::from_raw(wide, high, planes[0].clone()).map(DynamicImage::from),
-            (2, 1..) if self.palette.len() >= 768 => rgb(fill(3, &|i, p| {
-                for (c, v) in p.iter_mut().enumerate() {
-                    *v = self.palette[c * 256 + at(0, i) as usize];
-                }
-            })),
-            (3, 4..) if self.transparent => RgbaImage::from_raw(
-                wide,
-                high,
-                fill(4, &|i, p| {
-                    // The colours are stored blended with white. Take the white out again.
-                    let a = at(3, i);
-                    for (c, out) in p[..3].iter_mut().enumerate() {
-                        let v = at(c, i) as i32;
-                        *out = if a == 0 { 0 } else { (255 - (255 - v) * 255 / a as i32).clamp(0, 255) as u8 };
-                    }
-                    p[3] = a;
-                }),
-            )
-            .map(DynamicImage::from),
-            (3, 3..) => rgb(fill(3, &|i, p| p.iter_mut().enumerate().for_each(|(c, v)| *v = at(c, i)))),
+        match (self.mode, self.channels) {
+            (1 | 8, 1..) => GrayImage::from_raw(wide, high, self.pixels::<1, 1>(|gray| gray)?).map(DynamicImage::from),
+            (2, 1..) if palette.len() >= 768 => {
+                rgb(self.pixels::<1, 3>(|[at]| [0, 256, 512].map(|colour| palette[colour + at as usize]))?)
+            }
+            (3, 4..) if transparent => {
+                // The colours are stored blended with white. Take the white out again.
+                let clear = |v: u8, a: u8| (255 - (255 - v as i32) * 255 / a as i32).clamp(0, 255) as u8;
+                let data = self.pixels::<4, 4>(|[r, g, b, a]| match a {
+                    0 => [0; 4],
+                    a => [clear(r, a), clear(g, a), clear(b, a), a],
+                })?;
+                RgbaImage::from_raw(wide, high, data).map(DynamicImage::from)
+            }
+            (3, 3..) => rgb(self.pixels::<3, 3>(|colours| colours)?),
             // Ink is stored inverted, so this is the usual quick conversion.
-            (4, 4..) => rgb(fill(3, &|i, p| {
-                p.iter_mut().enumerate().for_each(|(c, v)| *v = (at(c, i) as u16 * at(3, i) as u16 / 255) as u8)
-            })),
+            (4, 4..) => rgb(self.pixels::<4, 3>(|[c, m, y, k]| [c, m, y].map(|ink| (ink as u16 * k as u16 / 255) as u8))?),
             _ => None,
         }
         .context("This Photoshop colour mode cannot be shown at full size.")
     }
 
-    fn planes(&self) -> Result<Vec<Vec<u8>>> {
-        ensure!(self.depth == 8 || self.depth == 16, "Only 8 and 16 bit Photoshop files can be shown at full size.");
-        let bytes = self.depth / 8;
-        let used = self.channels.min(match self.mode {
-            1 | 2 | 8 => 1,
-            _ => 4,
-        });
-        let row = self.width * bytes;
-        let mut r = Reader(self.picture);
-        let packed = match r.number(2)? {
+    /// Reads the first channels, which are stored one after another, and turns them into pixels.
+    fn pixels<const FROM: usize, const TO: usize>(&mut self, convert: impl Fn([u8; FROM]) -> [u8; TO] + Sync) -> Result<Vec<u8>> {
+        let (w, h, bytes) = (self.width, self.height, self.depth / 8);
+        let packed = match number(&mut self.file, 2)? {
             0 => false,
             1 => true,
             _ => bail!("This Photoshop compression is not supported."),
         };
-        let rows: Vec<&[u8]> = if packed {
+        // Where each row ends. Every row of every channel has a length of its own when it is packed.
+        let mut ends = Vec::with_capacity(FROM * h);
+        if packed {
             let size = if self.big { 4 } else { 2 };
-            let mut lengths = Reader(r.take(self.channels * self.height * size)?);
-            (0..used * self.height).map(|_| r.take(lengths.number(size)?)).collect::<Result<_>>()?
+            let lengths = take(&mut self.file, self.channels * h * size)?;
+            let mut end = 0;
+            ends.extend(lengths.chunks_exact(size).take(FROM * h).map(|n| {
+                end += n.iter().fold(0, |n, b| n << 8 | *b as usize);
+                end
+            }));
         } else {
-            (0..used * self.height).map(|_| r.take(row)).collect::<Result<_>>()?
-        };
-        Ok(rows
-            .par_chunks(self.height)
-            .map(|rows| {
-                let (mut plane, mut line) = (Vec::with_capacity(self.width * self.height), Vec::with_capacity(row));
-                for data in rows {
+            ends.extend((1..=FROM * h).map(|row| row * w * bytes));
+        }
+        let data = take(&mut self.file, ends.last().copied().unwrap_or(0))?;
+        let row = |at: usize| &data[if at == 0 { 0 } else { ends[at - 1] }..ends[at]];
+
+        let mut out = vec![0; w * h * TO];
+        out.par_chunks_mut(w * TO).enumerate().for_each_init(
+            || std::array::from_fn::<Vec<u8>, FROM, _>(|_| Vec::with_capacity(w * bytes)),
+            |lines, (y, out)| {
+                for (channel, line) in lines.iter_mut().enumerate() {
                     line.clear();
                     if packed {
-                        unpack(data, &mut line)
+                        unpack(row(channel * h + y), line);
                     } else {
-                        line.extend_from_slice(data)
+                        line.extend_from_slice(row(channel * h + y));
                     }
-                    line.resize(row, 0);
-                    // The high byte comes first, so 16 bit becomes 8 bit by skipping every other one.
-                    plane.extend(line.iter().step_by(bytes));
+                    line.resize(w * bytes, 0);
                 }
-                plane
-            })
-            .collect())
+                for (x, pixel) in out.as_chunks_mut::<TO>().0.iter_mut().enumerate() {
+                    // The high byte comes first, so 16 bit becomes 8 bit by skipping every other one.
+                    *pixel = convert(std::array::from_fn(|channel| lines[channel][x * bytes]));
+                }
+            },
+        );
+        Ok(out)
     }
 }
 

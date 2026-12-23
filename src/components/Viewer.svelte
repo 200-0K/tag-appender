@@ -82,7 +82,7 @@
     <div class="stage">
       {#if failed !== null}
         <Details {file} message={failed} />
-      {:else if file.viewer === 'native' || file.viewer === 'converted'}
+      {:else if file.viewer === 'picture'}
         <Picture
           {file}
           onsize={(s) => (measured = { path: file.path, ...s })}

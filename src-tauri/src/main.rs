@@ -162,7 +162,6 @@ fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Res
     let light = settings.get("theme").is_some_and(|t| t == "light");
     let (width, height) = (size("width", 1360.0), size("height", 860.0));
 
-    app.manage(media::Media::start());
     app.manage(player::Player::new(app.clone()));
     #[cfg(target_os = "linux")]
     app.manage(stream::start(app.clone())?);

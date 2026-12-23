@@ -4,7 +4,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
-export type Viewer = 'native' | 'converted' | 'player' | 'pdf' | 'text' | 'details'
+export type Viewer = 'picture' | 'player' | 'pdf' | 'text' | 'details'
 
 export interface Workspace {
   id: number
@@ -235,5 +235,6 @@ interface Events {
 export const on = <K extends keyof Events>(name: K, handler: (value: Events[K]) => void) =>
   listen<Events[K]>(name, (event) => handler(event.payload))
 
-/** The address of a file (`file`), of a picture made from it (`view`) or of a small one (`thumb`). */
-export const url = (path: string, as: 'file' | 'view' | 'thumb') => convertFileSrc(`${as}/${path}`, 'media')
+/** The address of a file (`file`) or of a picture of it. `src-tauri/src/media.rs` answers. */
+export const url = (path: string, as: 'file' | 'view' | 'quick' | 'thumb') =>
+  convertFileSrc(`${as}/${path}`, 'media')

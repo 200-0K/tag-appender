@@ -1,5 +1,6 @@
 //! What the app knows while it runs. The interface asks for it and never keeps its own copy.
 
+use crate::media::Media;
 use anyhow::{anyhow, Result};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ pub struct App {
     cancel_scan: Mutex<Arc<AtomicBool>>,
     /// Counts selections, so that reading the tags of an outdated one stops early.
     pub selection: AtomicU64,
+    pub media: Arc<Media>,
 }
 
 /// The opened folder as it is being looked at.
@@ -73,6 +75,7 @@ impl App {
             cancel_work: Mutex::default(),
             cancel_scan: Mutex::default(),
             selection: AtomicU64::new(0),
+            media: Media::start(),
         }
     }
 

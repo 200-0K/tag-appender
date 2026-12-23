@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp } from './app.js'
+import { Key, openApp, photograph } from './app.js'
 import { png } from './samples.js'
 
 const media = (name) => fs.readFileSync(path.join(import.meta.dirname, 'media', name))
@@ -12,26 +12,6 @@ const seconds = (app) =>
     const [m, s] = (document.querySelector('.controls span')?.innerText ?? '0:00').split(':')
     return m * 60 + Number(s)
   })
-
-/** A picture of the real screen, because the player draws outside the web page. */
-function photograph(name) {
-  const folder = path.join(import.meta.dirname, 'screens')
-  fs.mkdirSync(folder, { recursive: true })
-  const file = path.join(folder, `${name}.png`)
-  const script = `
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
-    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
-    $picture.Save('${file}')
-    $colours = @{}
-    for ($x = 0; $x -lt $area.Width; $x += 8) { for ($y = 0; $y -lt $area.Height; $y += 8) {
-      $c = $picture.GetPixel($x, $y)
-      if ([Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B)) -gt 150) { $colours["$($c.R -shr 6)$($c.G -shr 6)$($c.B -shr 6)"] = 1 }
-    } }
-    $colours.Count`
-  return Number(execFileSync('powershell', ['-NoProfile', '-Command', script]).toString())
-}
 
 /** The players that are running, each with the app it belongs to. */
 function players() {

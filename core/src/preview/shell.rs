@@ -1,5 +1,6 @@
 //! Thumbnails and picture codecs from Windows itself, including those of installed programs.
 
+use super::decode::Open;
 use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, RgbaImage};
 use std::path::Path;
@@ -9,13 +10,16 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, WICConvertBitmapSource,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode, IWICImagingFactory, WICConvertBitmapSource,
     WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
-use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_INCACHEONLY, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
+};
 
-pub fn thumbnail(path: &Path, size: u32) -> Result<DynamicImage> {
+/// With `known`, only a thumbnail that Windows made before.
+pub fn thumbnail(path: &Path, size: u32, known: bool) -> Result<DynamicImage> {
     let path = std::path::absolute(path)?;
     // SAFETY: plain calls into Windows. The bitmap is owned here and always released.
     unsafe {
@@ -23,14 +27,18 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<DynamicImage> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
         let side = size as i32;
-        let bitmap = item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT)?;
+        let mut wanted = SIIGBF_THUMBNAILONLY | SIIGBF_RESIZETOFIT;
+        if known {
+            wanted |= SIIGBF_INCACHEONLY;
+        }
+        let bitmap = item.GetImage(SIZE { cx: side, cy: side }, wanted)?;
         let image = pixels(bitmap);
         let _ = DeleteObject(bitmap.into());
         image
     }
 }
 
-pub fn decode(path: &Path) -> Result<DynamicImage> {
+pub fn decode(path: &Path) -> Result<Open> {
     // SAFETY: plain calls into Windows, with a buffer of the size it asks for.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -41,14 +49,30 @@ pub fn decode(path: &Path) -> Result<DynamicImage> {
             GENERIC_READ,
             WICDecodeMetadataCacheOnDemand,
         )?;
-        let picture = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &file.GetFrame(0)?)?;
+        let frame = file.GetFrame(0)?;
+        let picture = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &frame)?;
         let (mut w, mut h) = (0, 0);
         picture.GetSize(&mut w, &mut h)?;
         ensure!((w as u64 * h as u64) < 600_000_000, "This picture is too large to show.");
         let mut data = vec![0u8; w as usize * h as usize * 4];
         picture.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
-        Ok(DynamicImage::from(RgbaImage::from_raw(w, h, data).context("Windows returned no picture.")?))
+        let image = DynamicImage::from(RgbaImage::from_raw(w, h, data).context("Windows returned no picture.")?);
+        Ok(Open { profile: profile(&factory, &frame).ok(), ..image.into() })
     }
+}
+
+/// The description of the picture's colours. Photos from phones usually have one.
+unsafe fn profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Result<Vec<u8>> {
+    let mut contexts = [Some(factory.CreateColorContext()?)];
+    let mut count = 0;
+    frame.GetColorContexts(&mut contexts, &mut count)?;
+    let context = contexts[0].take().filter(|_| count > 0).context("no colour profile")?;
+    let mut size = 0;
+    // Asking without room returns the size.
+    let _ = context.GetProfileBytes(&mut [], &mut size);
+    let mut bytes = vec![0; size as usize];
+    context.GetProfileBytes(&mut bytes, &mut size)?;
+    Ok(bytes)
 }
 
 unsafe fn pixels(bitmap: HBITMAP) -> Result<DynamicImage> {
