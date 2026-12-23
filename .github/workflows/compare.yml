@@ -17,7 +17,7 @@ jobs:
         run: |
           $old = Start-Job { Set-Location $using:PWD; git worktree add ../old 7f8cade 2>&1; Set-Location ../old; npm ci --no-audit --no-fund 2>&1; npx electron-vite build 2>&1; npm i --no-save --no-audit --no-fund playwright 2>&1; Test-Path node_modules/electron/dist/electron.exe }
           $folders = Start-Job { Set-Location $using:PWD; node compare/folders.js D:/many 10000 100000 1000000 2>&1 }
-          npm ci; npm run mpv; npx tauri build --no-bundle; cargo install tauri-driver --locked
+          npm ci; npm run mpv; npx tauri build --no-bundle --features webdriver; cargo install tauri-driver --locked
           Receive-Job $old -Wait | Select-Object -Last 12
           Receive-Job $folders -Wait
       - name: Measure

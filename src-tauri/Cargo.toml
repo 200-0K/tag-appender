@@ -5,6 +5,10 @@ edition = "2021"
 license = "GPL-3.0-only"
 description = "Tag files quickly, from folders of any size"
 
+[features]
+# Lets a WebDriver control a release build on Windows. Debug builds always allow it.
+webdriver = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

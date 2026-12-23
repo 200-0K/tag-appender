@@ -14,14 +14,9 @@ $setup = Get-ChildItem built -Recurse -Filter *.exe | Select-Object -First 1
 Start-Process $setup.FullName -ArgumentList '/S' -Wait
 $exe = Get-ChildItem "$env:LOCALAPPDATA/Tag Appender" -Filter *.exe | Where-Object Name -notmatch 'uninstall' | Select-Object -First 1
 "installed: $($exe.FullName)"; Get-ChildItem "$env:LOCALAPPDATA/Tag Appender" -Recurse | ForEach-Object { "$($_.Length) $($_.Name)" }
-magick -size 1600x1000 plasma: D:/pics/z.png
-"--- thumbnails"
-& target/debug/examples/thumbs.exe D:/pics/p1.jpg D:/pics/p2.jpg D:/pics/p3.jpg D:/pics/p4.jpg D:/pics/z.png
-"--- started with the browser option in the environment"
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9333'
+"--- the app is the first program to ask for thumbnails"
 $p = Start-Process $exe.FullName -ArgumentList '--current', 'D:/pics' -WorkingDirectory D:/data1 -PassThru
-Start-Sleep 6
-Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'webview2' -and $_.CommandLine -notmatch '--type' } | ForEach-Object { $_.CommandLine }
-try { (Invoke-WebRequest http://127.0.0.1:9333/json -TimeoutSec 5).Content } catch { "port 9333: $_" }
-foreach ($n in 10, 20, 30) { Start-Sleep 10; Shot "after-$n" }
+foreach ($n in 3, 6, 10, 20, 40) { while (((Get-Date) - $p.StartTime).TotalSeconds -lt $n) { Start-Sleep -Milliseconds 100 }; Shot "at-$n" }
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+"--- thumbnails"
+& target/debug/examples/thumbs.exe D:/pics/p1.jpg D:/pics/p2.jpg D:/pics/p3.jpg D:/pics/p4.jpg

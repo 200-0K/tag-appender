@@ -56,7 +56,12 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
     { cwd: own, stdio: process.env.SHOW_LOG ? 'inherit' : 'ignore' }
   )
   const capabilities = new Capabilities()
-  capabilities.set('tauri:options', { application: binary, args: ['--current', ...(args ?? [root])] })
+  // The driver for Windows takes arguments for switches of the browser, which ruins paths.
+  const typed = windows && !args
+  capabilities.set('tauri:options', {
+    application: binary,
+    args: ['--current', ...(typed ? [] : (args ?? [root]))]
+  })
   capabilities.setBrowserName('wry')
 
   let driver
@@ -76,6 +81,7 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
   }
   const app = new Driven(driver, driverProcess, home, root)
   await app.until(() => app.has('header'), 'the window')
+  if (typed && !(await app.text('header')).includes(root)) await app.openFolder(root)
   return app
 }
 
@@ -234,6 +240,15 @@ class Driven {
   }
 
   // The folder
+
+  /** Opens a folder like someone who pastes its path. */
+  async openFolder(folder) {
+    await this.click('[title="Workspace and folder"]')
+    const field = await this.driver.findElement(By.css('[aria-label="Folder path"]'))
+    await field.clear()
+    await field.sendKeys(folder, Key.ENTER)
+    await this.waitForText(folder, 'header')
+  }
 
   /** Turns moving on. The folder chooser belongs to the system, so this sets it the way the app does. */
   async moveTo(folder) {

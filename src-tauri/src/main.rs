@@ -99,6 +99,18 @@ fn main() {
         .expect("the window could not be opened");
 }
 
+/// The Edge driver hands its switches to the web view through this variable, which is ignored as soon as an app sets
+/// switches of its own. Tauri does, so both are passed on together here. The second half is what Tauri sets.
+#[cfg(all(windows, any(debug_assertions, feature = "webdriver")))]
+fn allow_webdriver(window: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
+    match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+        Ok(switches) => window.additional_browser_args(&format!(
+            "{switches} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
+        )),
+        Err(_) => window,
+    }
+}
+
 fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
     let here = std::env::current_dir()?;
     let data = if portable { here.clone() } else { app.path().app_data_dir()? };
@@ -160,12 +172,15 @@ fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
         .title("Tag Appender")
         .inner_size(width, height)
         .min_inner_size(880.0, 560.0)
+        .prevent_overflow()
         .maximized(maximized)
         // The colour of the interface, so that nothing flashes before it is drawn.
         .background_color(if light { Color(250, 250, 251, 255) } else { Color(20, 21, 23, 255) })
         // The web view has to see dragged tags itself.
-        .disable_drag_drop_handler()
-        .build()?;
+        .disable_drag_drop_handler();
+    #[cfg(all(windows, any(debug_assertions, feature = "webdriver")))]
+    let window = allow_webdriver(window);
+    let window = window.build()?;
     let app = app.clone();
     window.clone().on_window_event(move |event| {
         if let WindowEvent::CloseRequested { .. } = event {
