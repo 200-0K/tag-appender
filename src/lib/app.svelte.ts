@@ -9,6 +9,7 @@ import {
   type Changed,
   type Filter,
   type Focus,
+  type History,
   type Job,
   type Library,
   type ListEdit,
@@ -38,6 +39,7 @@ export interface Toast {
 export type Dialog =
   | { kind: 'questions'; questions: Questions; change: Change }
   | { kind: 'settings' }
+  | { kind: 'history' }
   | { kind: 'autoTag' }
   | { kind: 'errors'; title: string; errors: string[] }
   | {
@@ -203,7 +205,7 @@ class App {
     if (!this.#untouched || this.focus.position === null) this.go({ to: 'stay' })
     else {
       this.#settling = true
-      this.go({ to: 'at', position: 0 }).finally(() => (this.#settling = false))
+      this.go({ to: 'first' }).finally(() => (this.#settling = false))
     }
     if (!info.scanning) this.#untouched = false
   }
@@ -302,6 +304,12 @@ class App {
 
   bookmark = async (file: Row) => {
     await api.setBookmark(file.id, !file.bookmarked).catch(this.fail)
+  }
+
+  async clearHistory(what: History<boolean>, minutes: number | null) {
+    await api.clearHistory(what, minutes)
+    this.undoable = await api.undoable()
+    this.say({ text: 'History cleared.' })
   }
 
   openFile = (inFolder = false) => {

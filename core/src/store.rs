@@ -1,12 +1,15 @@
-//! The app's one database file: workspaces, tag lists, settings, bookmarks and undo history.
+//! The app's one database file: workspaces, tag lists, settings, bookmarks, viewed files and undo history.
 //! Tags themselves live in the `.txt` files, so losing this file never loses a tag.
 
-use crate::ops::{Step, Unit};
+use crate::library::{mark, Library};
+use crate::ops::{Journey, Step, Unit};
 use anyhow::{Context, Result};
+use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::time::SystemTime;
 
 const HISTORY_KEPT: i64 = 200;
 
@@ -31,8 +34,16 @@ CREATE TABLE step (
   operation_id INTEGER NOT NULL REFERENCES operation ON DELETE CASCADE, unit INTEGER NOT NULL, seq INTEGER NOT NULL,
   kind TEXT NOT NULL, a TEXT NOT NULL, b TEXT, PRIMARY KEY (operation_id, unit, seq)) WITHOUT ROWID;
 CREATE INDEX step_by_target ON step (b) WHERE kind = 'move';
-PRAGMA user_version = 1;
 ";
+
+/// What later versions added, in order. Things from before have no time, so only clearing everything clears them.
+const CHANGES: [&str; 1] = ["
+CREATE TABLE viewed (path TEXT PRIMARY KEY, time INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE moved (path TEXT PRIMARY KEY, origin TEXT NOT NULL, time INTEGER NOT NULL) WITHOUT ROWID;
+DROP INDEX step_by_target;
+ALTER TABLE bookmark ADD COLUMN time INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE operation ADD COLUMN time INTEGER NOT NULL DEFAULT 0;
+"];
 
 pub struct Store {
     db: Connection,
@@ -108,9 +119,11 @@ impl Store {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;",
         )?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        anyhow::ensure!(version <= 1, "This database was made by a newer version of Tag Appender.");
-        if version == 0 {
-            db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
+        let newest = CHANGES.len() as i64 + 1;
+        anyhow::ensure!(version <= newest, "This database was made by a newer version of Tag Appender.");
+        if version < newest {
+            let missing = [SCHEMA].iter().chain(&CHANGES).skip(version as usize).copied().collect::<String>();
+            db.execute_batch(&format!("BEGIN; {missing} PRAGMA user_version = {newest}; COMMIT;"))?;
         }
         Ok(Store { db, created: version == 0 })
     }
@@ -341,22 +354,112 @@ impl Store {
 
     // Bookmarks
 
-    pub fn bookmarks(&self) -> Result<HashSet<String>> {
+    pub fn bookmarks(&self) -> Result<Vec<String>> {
         let mut query = self.db.prepare("SELECT path FROM bookmark")?;
         let rows = query.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_bookmark(&self, path: &str, on: bool) -> Result<()> {
-        self.db.execute(
-            if on { "INSERT OR IGNORE INTO bookmark VALUES (?)" } else { "DELETE FROM bookmark WHERE path = ?" },
-            [path],
-        )?;
+        match on {
+            true => self.db.execute("INSERT OR IGNORE INTO bookmark VALUES (?, ?)", params![path, now()])?,
+            false => self.db.execute("DELETE FROM bookmark WHERE path = ?", [path])?,
+        };
         Ok(())
     }
 
-    pub fn move_bookmark(&self, from: &str, to: &str) -> Result<()> {
-        self.db.execute("UPDATE OR REPLACE bookmark SET path = ? WHERE path = ?", [to, from])?;
+    // What was viewed, and clearing the history
+
+    pub fn add_viewed(&self, path: &str) -> Result<()> {
+        self.db.prepare_cached("INSERT OR REPLACE INTO viewed VALUES (?, ?)")?.execute(params![path, now()])?;
+        Ok(())
+    }
+
+    /// Marks the bookmarked, viewed and moved files in a list.
+    pub fn mark(&self, library: &mut Library) -> Result<()> {
+        for (table, mark) in [("bookmark", mark::BOOKMARKED), ("viewed", mark::SEEN), ("moved", mark::MOVED)] {
+            library.clear(mark);
+            for folder in library.folders() {
+                let paths = self.inside(&folder, table)?;
+                let ids: Vec<_> = paths.par_iter().filter_map(|p| library.find(p.as_ref())).collect();
+                ids.into_iter().for_each(|id| library.set(id, mark, true));
+            }
+        }
+        Ok(())
+    }
+
+    /// Updates the marks of files that went somewhere.
+    pub fn mark_moved(&self, library: &mut Library, journeys: &[Journey]) -> Result<()> {
+        for to in journeys.iter().map(|j| &j.to) {
+            if let Some(id) = library.find(to) {
+                library.set(id, mark::MOVED, self.moved_from(&to.to_string_lossy())?.is_some());
+            }
+        }
+        Ok(())
+    }
+
+    /// Where a file was before it was last moved.
+    pub fn moved_from(&self, path: &str) -> Result<Option<String>> {
+        let mut query = self.db.prepare_cached("SELECT origin FROM moved WHERE path = ?")?;
+        Ok(query.query_row([path], |r| r.get(0)).optional()?)
+    }
+
+    /// What a table has about a folder and the folders in it.
+    fn inside(&self, folder: &Path, table: &str) -> Result<Vec<String>> {
+        // An empty name adds the separator, unless there is one already.
+        let start = folder.join("").to_string_lossy().into_owned();
+        let mut query =
+            self.db.prepare_cached(&format!("SELECT path FROM {table} WHERE path >= ?1 AND path < ?1 || char(0x10ffff)"))?;
+        let rows = query.query_map([start], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Bookmarks and history stay with their files.
+    pub fn follow(&mut self, journeys: &[Journey]) -> Result<()> {
+        self.in_transaction(|tx| {
+            let tables = ["bookmark", "viewed", "moved"];
+            let prepare = |sql: &str| tables.map(|t| tx.prepare(&sql.replace("TABLE", t)));
+            let mut vacate = prepare("DELETE FROM TABLE WHERE path = ?").into_iter().collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut follow =
+                prepare("UPDATE TABLE SET path = ? WHERE path = ?").into_iter().collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut moved = tx.prepare("INSERT OR REPLACE INTO moved VALUES (?, ?, ?)")?;
+            let mut home = tx.prepare("DELETE FROM moved WHERE path = ?1 AND origin = ?1")?;
+            for j in journeys.iter().filter(|j| j.from != j.to) {
+                let (from, to) = (j.from.to_string_lossy(), j.to.to_string_lossy());
+                // Nothing is ever overwritten, so what was known about this place is about a file that is gone.
+                for table in &mut vacate {
+                    table.execute([&to])?;
+                }
+                for table in &mut follow {
+                    table.execute([&to, &from])?;
+                }
+                match j.moved {
+                    true => moved.execute(params![to, from, now()])?,
+                    false => home.execute([&to])?,
+                };
+            }
+            Ok(())
+        })
+    }
+
+    /// How much there is from the last `minutes`, or from all time.
+    pub fn history(&self, minutes: Option<u32>) -> Result<History<u32>> {
+        let count =
+            |kind: &str| self.db.query_row(&format!("SELECT count(*) FROM {kind}"), [since(minutes)], |r| r.get::<_, u32>(0));
+        let [viewed, moved, changes, bookmarks] = KINDS;
+        Ok(History { viewed: count(viewed)?, moved: count(moved)?, changes: count(changes)?, bookmarks: count(bookmarks)? })
+    }
+
+    pub fn clear_history(&mut self, what: &History<bool>, minutes: Option<u32>) -> Result<()> {
+        let wanted = [what.viewed, what.moved, what.changes, what.bookmarks];
+        self.in_transaction(|tx| {
+            for (kind, _) in KINDS.iter().zip(wanted).filter(|(_, wanted)| *wanted) {
+                tx.execute(&format!("DELETE FROM {kind}"), [since(minutes)])?;
+            }
+            Ok(())
+        })?;
+        // Deleted rows would otherwise stay readable in the file until their place is needed.
+        self.db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
 
@@ -365,7 +468,10 @@ impl Store {
     pub fn begin_operation(&mut self, label: &str, units: &[Unit]) -> Result<i64> {
         self.in_transaction(|tx| {
             let process = std::process::id();
-            tx.execute("INSERT INTO operation (label, state, process) VALUES (?, 'running', ?)", params![label, process])?;
+            tx.execute(
+                "INSERT INTO operation (label, state, process, time) VALUES (?, 'running', ?, ?)",
+                params![label, process, now()],
+            )?;
             let id = tx.last_insert_rowid();
             let mut insert = tx.prepare("INSERT INTO step VALUES (?, ?, ?, ?, ?, ?)")?;
             for (unit, steps) in units.iter().map(|u| &u.steps).enumerate() {
@@ -459,18 +565,34 @@ impl Store {
         })?;
         self.finish_operation(id, &[])
     }
+}
 
-    /// Where a file was before it was last moved, if that is still in the history.
-    pub fn moved_from(&self, path: &str) -> Result<Option<String>> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT a FROM step JOIN operation o ON o.id = operation_id WHERE kind = 'move' AND b = ? AND state <> 'running' ORDER BY operation_id DESC, seq DESC LIMIT 1",
-                [path],
-                |r| r.get(0),
-            )
-            .optional()?)
-    }
+/// One value for each kind of history.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct History<T> {
+    pub viewed: T,
+    /// Where moved files came from.
+    pub moved: T,
+    /// What can be undone.
+    pub changes: T,
+    pub bookmarks: T,
+}
+
+/// What each kind of history consists of. Whatever was cut short stays, to tidy up at the next start.
+const KINDS: [&str; 4] = [
+    "viewed WHERE time >= ?",
+    "moved WHERE time >= ?",
+    "operation WHERE time >= ? AND state <> 'running'",
+    "bookmark WHERE time >= ?",
+];
+
+/// In seconds.
+fn now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+fn since(minutes: Option<u32>) -> i64 {
+    minutes.map_or(0, |m| now() - 60 * m as i64)
 }
 
 fn required(name: &str) -> Result<&str> {
@@ -500,6 +622,8 @@ fn write_order(tx: &Transaction, table: &str, order: &[i64]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EVERYTHING: History<bool> = History { viewed: true, moved: true, changes: true, bookmarks: true };
 
     fn names(l: &TagList) -> Vec<&str> {
         l.tags.iter().map(|t| t.name.as_str()).collect()
@@ -556,6 +680,92 @@ mod tests {
         s.delete_group(two).unwrap();
         assert!(s.list(list).unwrap().tags.iter().all(|t| t.group.is_none()));
         assert!(s.rename_tag(id[0], "b").is_err() && s.rename_tag(id[0], "x,y").is_err());
+    }
+
+    #[test]
+    fn brings_older_databases_up_to_date() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "{SCHEMA} INSERT INTO bookmark VALUES ('/a.png'); INSERT INTO operation VALUES (3, 'Tagged a.png', 'done', 1);
+             INSERT INTO step VALUES (3, 0, 0, 'move', '/a.png', '/done/a.png'); PRAGMA user_version = 1;"
+        ))
+        .unwrap();
+        let mut s = Store::prepare(db).unwrap();
+        assert!(!s.created);
+        assert_eq!(s.last_operation().unwrap().unwrap().label, "Tagged a.png");
+        s.add_viewed("/a.png").unwrap();
+        // It is not known when these were made.
+        assert_eq!(s.history(Some(60)).unwrap(), History { viewed: 1, ..Default::default() });
+        assert_eq!(s.history(None).unwrap(), History { viewed: 1, moved: 0, changes: 1, bookmarks: 1 });
+        s.clear_history(&EVERYTHING, None).unwrap();
+        assert_eq!(s.history(None).unwrap(), History::default());
+    }
+
+    #[test]
+    fn clears_the_history_of_the_chosen_time_and_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("test.db");
+        let mut s = Store::open(&file).unwrap();
+        for name in ["/x/new.png", "/x/secret name.png", "/x/sub/c.png", "/xy.png"] {
+            s.follow(&[Journey { from: Path::new("/from").join(&name[1..]), to: name.into(), moved: true }]).unwrap();
+            s.add_viewed(name).unwrap();
+            s.set_bookmark(name, true).unwrap();
+        }
+        let write = |path: &str| Unit {
+            steps: vec![Step::Write { path: path.into(), before: None, after: "secret tag".into() }],
+            ..Default::default()
+        };
+        for path in ["/x/new.txt", "/x/secret name.txt", "/x/running.txt"] {
+            let id = s.begin_operation(path, &[write(path)]).unwrap();
+            if !path.contains("running") {
+                s.finish_operation(id, &[]).unwrap();
+            }
+        }
+        for (table, column) in [("viewed", "path"), ("moved", "path"), ("bookmark", "path"), ("operation", "label")] {
+            s.db.execute(&format!("UPDATE {table} SET time = time - 7200 WHERE {column} NOT LIKE '%new%'"), []).unwrap();
+        }
+        let mut inside = s.inside(Path::new("/x"), "viewed").unwrap();
+        inside.sort();
+        assert_eq!(inside, ["/x/new.png", "/x/secret name.png", "/x/sub/c.png"]);
+        assert_eq!(s.inside(Path::new("/"), "viewed").unwrap().len(), 4);
+
+        assert_eq!(s.history(Some(60)).unwrap(), History { viewed: 1, moved: 1, changes: 1, bookmarks: 1 });
+        s.clear_history(&History { bookmarks: false, ..EVERYTHING }, Some(60)).unwrap();
+        assert_eq!(s.history(None).unwrap(), History { viewed: 3, moved: 3, changes: 1, bookmarks: 4 });
+        assert_eq!(s.last_operation().unwrap().unwrap().label, "/x/secret name.txt");
+
+        let stored = || {
+            let files = std::fs::read_dir(dir.path()).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap());
+            files.flat_map(|bytes| String::from_utf8_lossy(&bytes).into_owned().into_bytes()).collect::<Vec<u8>>()
+        };
+        let has = |all: &[u8], text: &str| all.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(has(&stored(), "secret name"));
+        s.clear_history(&EVERYTHING, None).unwrap();
+        assert_eq!(s.history(None).unwrap(), History::default());
+        assert!(!has(&stored(), "secret name"), "nothing is left in the files either");
+        assert_eq!(s.interrupted().unwrap().len(), 1, "needed at the next start");
+    }
+
+    #[test]
+    fn bookmarks_and_history_follow_their_files() {
+        let mut s = Store::in_memory().unwrap();
+        let go = |from: &str, to: &str, moved| Journey { from: from.into(), to: to.into(), moved };
+        for path in ["/a.png", "/done/a 2.png", "/b.png"] {
+            s.add_viewed(path).unwrap();
+        }
+        s.set_bookmark("/a.png", true).unwrap();
+        s.set_bookmark("/old/b.png", true).unwrap();
+        // Renamed and moved at once, to where another file was. Then something else takes its place.
+        s.follow(&[go("/a.png", "/a 2.png", false), go("/a 2.png", "/done/a 2.png", true), go("/old/b.png", "/a.png", false)])
+            .unwrap();
+        assert_eq!(s.inside(Path::new("/"), "viewed").unwrap(), ["/b.png", "/done/a 2.png"]);
+        assert_eq!(s.bookmarks().unwrap(), ["/a.png", "/done/a 2.png"]);
+        assert_eq!(s.inside(Path::new("/"), "moved").unwrap(), ["/done/a 2.png"]);
+
+        s.follow(&[go("/done/a 2.png", "/done/c.png", false)]).unwrap();
+        assert_eq!(s.moved_from("/done/c.png").unwrap().unwrap(), "/a 2.png", "a new name does not change that");
+        s.follow(&[go("/done/c.png", "/a 2.png", false)]).unwrap();
+        assert_eq!(s.inside(Path::new("/"), "moved").unwrap(), [""; 0], "it is back");
     }
 
     #[test]

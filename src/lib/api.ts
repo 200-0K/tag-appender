@@ -51,7 +51,8 @@ export interface FileInfo extends Row {
   size: number | null
   created: number | null
   modified: number | null
-  canReturn: boolean
+  /** Where the file was before it was moved. */
+  movedFrom: string | null
 }
 
 export interface TagCounts {
@@ -89,10 +90,13 @@ export interface Filter {
 }
 
 export type Target =
-  | { to: 'stay' | 'next' | 'all' | 'none' }
+  | { to: 'stay' | 'first' | 'next' | 'all' | 'none' }
   | { to: 'step'; by: number }
   | { to: 'at' | 'toggle' | 'range'; position: number }
   | { to: 'bookmark'; forward: boolean }
+
+/** One value for each kind of history. */
+export type History<T> = Record<'viewed' | 'moved' | 'changes' | 'bookmarks', T>
 
 export type Shared = 'rename' | 'share'
 export type Clash = 'keepBoth' | 'replace' | 'skip'
@@ -199,6 +203,10 @@ export const api = {
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
   setBookmark: (id: number, on: boolean) => invoke<void>('set_bookmark', { id, on }),
+  /** How much there is from the last `minutes`, or from all time. */
+  history: (minutes: number | null) => invoke<History<number>>('history', { minutes }),
+  clearHistory: (what: History<boolean>, minutes: number | null) =>
+    invoke<void>('clear_history', { what, minutes }),
   readText: (id: number) => invoke<[string, boolean]>('read_text', { id }),
   openFile: (id: number, inFolder: boolean) => invoke<void>('open_file', { id, inFolder }),
 

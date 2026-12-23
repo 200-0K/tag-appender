@@ -1,7 +1,7 @@
 <script lang="ts">
-  import type { Clash, Shared } from '../lib/api'
+  import { api, type Clash, type History, type Shared } from '../lib/api'
   import { app, type Dialog as Kind } from '../lib/app.svelte'
-  import { number } from '../lib/format'
+  import { number, plural } from '../lib/format'
   import Dialog from './Dialog.svelte'
   import Settings from './Settings.svelte'
 
@@ -11,6 +11,27 @@
   let value = $state('')
   let error = $state('')
 
+  const times: [number | null, string][] = [
+    [60, 'Last hour'],
+    [24 * 60, 'Last 24 hours'],
+    [7 * 24 * 60, 'Last 7 days'],
+    [28 * 24 * 60, 'Last 4 weeks'],
+    [null, 'All time']
+  ]
+  const kinds: [keyof History<unknown>, string, (count: number) => string][] = [
+    ['viewed', 'Viewed files', (n) => `${plural(n, 'file')} will count as not viewed.`],
+    ['moved', 'Moved files', (n) => `It will no longer be known where ${plural(n, 'file')} came from.`],
+    ['changes', 'Undo history', (n) => `${plural(n, 'change')} can no longer be undone.`],
+    ['bookmarks', 'Bookmarks', (n) => `${plural(n, 'bookmark')} will be removed.`]
+  ]
+  let minutes = $state<number | null>(60)
+  let clear = $state<History<boolean>>({ viewed: true, moved: false, changes: false, bookmarks: false })
+  let found = $state.raw<History<number>>({ viewed: 0, moved: 0, changes: 0, bookmarks: 0 })
+
+  $effect(() => {
+    if (app.dialog?.kind === 'history') api.history(minutes).then((counts) => (found = counts), app.fail)
+  })
+
   // Every dialog starts fresh.
   $effect(() => {
     const dialog = app.dialog
@@ -18,6 +39,8 @@
     error = ''
     shared = 'rename'
     clash = 'keepBoth'
+    minutes = 60
+    clear = { viewed: true, moved: false, changes: false, bookmarks: false }
     value = dialog?.kind === 'name' ? dialog.value : dialog?.kind === 'autoTag' ? app.workspace.autoTag : ''
   })
 
@@ -188,6 +211,28 @@
     {#snippet buttons()}
       {@render cancel()}
       <button class="button primary" type="submit">{dialog.button}</button>
+    {/snippet}
+  </Dialog>
+{:else if app.dialog?.kind === 'history'}
+  <Dialog title="Clear history" submit={() => run(() => app.clearHistory(clear, minutes))}>
+    <select aria-label="Time" bind:value={minutes}>
+      {#each times as [value, name] (name)}<option {value}>{name}</option>{/each}
+    </select>
+    <fieldset>
+      {#each kinds as [kind, name, effect] (kind)}
+        <label class={{ off: !found[kind] }}>
+          <input type="checkbox" bind:checked={clear[kind]} disabled={!found[kind]} />
+          <span>{name}<small>{found[kind] ? effect(found[kind]) : 'Nothing from this time.'}</small></span>
+        </label>
+      {/each}
+    </fieldset>
+    <p class="mute">Your files and their tags stay as they are.</p>
+    {#if error}<p class="error">{error}</p>{/if}
+    {#snippet buttons()}
+      {@render cancel()}
+      <button class="button primary" type="submit" disabled={!kinds.some(([k]) => clear[k] && found[k])}>
+        Clear
+      </button>
     {/snippet}
   </Dialog>
 {:else if app.dialog?.kind === 'errors'}

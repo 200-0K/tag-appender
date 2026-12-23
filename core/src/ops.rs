@@ -542,22 +542,46 @@ pub fn undo(units: &[Vec<Step>], progress: impl Fn(usize)) -> Undone {
 }
 
 impl Undone {
+    pub fn journeys(&self) -> Vec<Journey> {
+        self.returned.iter().map(|(from, to)| Journey { from: from.clone(), to: to.clone(), moved: false }).collect()
+    }
+
     pub fn update_library(&self, library: &mut Library) {
         let home: Vec<_> = self.returned.iter().filter_map(|(last, first)| Some((library.find(last)?, first.clone()))).collect();
-        library.relocate(&home, Some(false));
+        library.relocate(&home);
         self.touched.iter().for_each(|p| library.refresh_tagged(p));
     }
+}
+
+/// Where a file went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Journey {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// It was moved to the chosen folder, not renamed or taken back.
+    pub moved: bool,
+}
+
+/// A file that was renamed and moved made two journeys. Has to be asked before the list is brought up to date.
+pub fn journeys(library: &Library, units: &[Unit], failed: &[(usize, String)]) -> Vec<Journey> {
+    let failed: HashSet<usize> = failed.iter().map(|f| f.0).collect();
+    let mut now: HashMap<Id, PathBuf> = HashMap::new();
+    let mut journeys = vec![];
+    for (_, unit) in units.iter().enumerate().filter(|(at, _)| !failed.contains(at)) {
+        for (id, to, moved) in &unit.relocated {
+            let from = now.insert(*id, to.clone()).or_else(|| library.path(*id));
+            journeys.extend(from.map(|from| Journey { from, to: to.clone(), moved: *moved }));
+        }
+    }
+    journeys
 }
 
 /// Brings the list up to date with the units that went through.
 pub fn update_library(library: &mut Library, units: &[Unit], failed: &[(usize, String)]) {
     let failed: HashSet<usize> = failed.iter().map(|f| f.0).collect();
     let done = || units.iter().enumerate().filter(|(at, _)| !failed.contains(at)).map(|(_, u)| u);
-    for sent in [false, true] {
-        let changes: Vec<_> =
-            done().flat_map(|u| &u.relocated).filter(|r| r.2 == sent).map(|(id, path, _)| (*id, path.clone())).collect();
-        library.relocate(&changes, sent.then_some(true));
-    }
+    let changes: Vec<_> = done().flat_map(|u| &u.relocated).map(|(id, path, _)| (*id, path.clone())).collect();
+    library.relocate(&changes);
     done().flat_map(|u| &u.touched).for_each(|p| library.refresh_tagged(p));
 }
 

@@ -32,6 +32,7 @@
     if (!app.ready || app.overlays > 0 || target.matches('input:not([type=range]), textarea, select')) return
     const ctrl = e.ctrlKey || e.metaKey
     const step = (by: number) => app.go({ to: 'step', by })
+    const clearHistory = () => e.shiftKey && (app.dialog = { kind: 'history' })
     const plain: Record<string, () => unknown> = {
       ArrowRight: () => step(ctrl ? 5 : 1),
       ArrowLeft: () => step(ctrl ? -5 : -1),
@@ -49,6 +50,9 @@
     }
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),
+      Delete: clearHistory,
+      // The delete key of a Mac.
+      Backspace: clearHistory,
       f: () => field('filter')?.focus(),
       r: app.refresh,
       z: app.undo

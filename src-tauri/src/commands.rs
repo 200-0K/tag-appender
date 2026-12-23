@@ -13,7 +13,7 @@ use tag_core::edit::Edit;
 use tag_core::formats::Viewer;
 use tag_core::library::{mark, Filter, Id, Row};
 use tag_core::ops::{self, Clash, Questions, Request, Shared, Step, TagCounts, Unit};
-use tag_core::store::{Group, Tag, TagList, Workspace};
+use tag_core::store::{Group, History, Tag, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -166,13 +166,16 @@ struct FileInfo {
     size: Option<u64>,
     created: Option<u64>,
     modified: Option<u64>,
-    can_return: bool,
+    /// Where the file was before it was moved.
+    moved_from: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "to", rename_all = "camelCase")]
 pub enum Target {
     Stay,
+    /// The first file, which may be another one while the folder is still being read.
+    First,
     Step {
         by: i64,
     },
@@ -207,12 +210,12 @@ fn focus(app: &App) -> Focus {
         |t: std::io::Result<SystemTime>| t.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
     let file = cursor.and_then(|id| library.row(id)).map(|row| {
         let about = Path::new(&row.path).metadata().ok();
-        let can_return = row.moved && app.store().moved_from(&row.path).is_ok_and(|p| p.is_some());
+        let moved_from = row.moved.then(|| app.store().moved_from(&row.path).ok().flatten()).flatten();
         FileInfo {
             size: about.as_ref().map(|a| a.len()),
             created: about.as_ref().and_then(|a| millis(a.created())),
             modified: about.as_ref().and_then(|a| millis(a.modified())),
-            can_return,
+            moved_from,
             row,
         }
     });
@@ -243,9 +246,11 @@ pub async fn go(app: AppHandle, target: Target) -> Reply<Focus> {
         let mut view = app.view();
         let len = view.library.view_len();
         let here = view.cursor.and_then(|id| view.library.view_position(id));
+        let settling = matches!(target, Target::First);
         let mut only = None;
         match target {
             Target::Stay => {}
+            Target::First => only = Some(0),
             Target::Step { by } => only = Some(here.unwrap_or(0).saturating_add_signed(by as isize)),
             Target::At { position } => only = Some(position),
             Target::Next => {
@@ -281,6 +286,9 @@ pub async fn go(app: AppHandle, target: Target) -> Reply<Focus> {
         }
         if let Some(id) = only.filter(|_| len > 0).and_then(|at| view.library.view_id(at.min(len - 1))) {
             view.look_at(id);
+            if !(settling && view.scanning) {
+                app.saw(&mut view, id);
+            }
         }
         drop(view);
         Ok(focus(app))
@@ -327,7 +335,10 @@ pub async fn set_filter(app: AppHandle, request: FilterRequest) -> Reply<Focus> 
         let visible = view.cursor.is_some_and(|id| view.library.view_position(id).is_some());
         if !visible {
             match view.library.view_id(0) {
-                Some(id) => view.look_at(id),
+                Some(id) => {
+                    view.look_at(id);
+                    app.saw(&mut view, id);
+                }
                 None => {
                     view.library_mut().select(0..0);
                     view.cursor = None;
@@ -371,6 +382,17 @@ pub async fn set_bookmark(app: AppHandle, id: Id, on: bool) -> Reply<()> {
         Ok(())
     })
     .await
+}
+
+/// How much there is to clear.
+#[tauri::command]
+pub async fn history(app: AppHandle, minutes: Option<u32>) -> Reply<History<u32>> {
+    run(app, move |app| app.store().history(minutes)).await
+}
+
+#[tauri::command]
+pub async fn clear_history(app: AppHandle, what: History<bool>, minutes: Option<u32>) -> Reply<()> {
+    run(app, move |app| app.clear_history(&what, minutes)).await
 }
 
 #[tauri::command]
@@ -523,17 +545,10 @@ fn perform(app: &App, what: &str, done: impl Fn(&str) -> String, units: &[Unit],
     app.store().finish_operation(id, &failed)?;
 
     let mut view = app.view();
-    let missed: HashSet<usize> = failed.iter().copied().collect();
-    let mut journeys = vec![];
-    for (_, unit) in units.iter().enumerate().filter(|(at, _)| !missed.contains(at)) {
-        for (id, to, moved) in &unit.relocated {
-            journeys.extend(view.library.path(*id).map(|from| (from, to.clone(), *moved)));
-        }
-    }
+    let journeys = ops::journeys(&view.library, units, &outcome.failed);
     ops::update_library(view.library_mut(), units, &outcome.failed);
-    follow(app, &journeys)?;
-    view.remember_relocated(journeys.into_iter());
     drop(view);
+    app.follow(journeys)?;
     app.tell_library();
 
     let errors: Vec<String> = outcome.failed.into_iter().map(|f| f.1).filter(|e| e != "cancelled").collect();
@@ -545,19 +560,6 @@ fn perform(app: &App, what: &str, done: impl Fn(&str) -> String, units: &[Unit],
         cancelled: outcome.cancelled,
         ..Default::default()
     })
-}
-
-/// Bookmarks stay with their files.
-fn follow(app: &App, journeys: &[(PathBuf, PathBuf, bool)]) -> Result<()> {
-    let store = app.store();
-    let marked = store.bookmarks()?;
-    for (from, to, _) in journeys {
-        let from = from.to_string_lossy();
-        if marked.contains(from.as_ref()) {
-            store.move_bookmark(&from, &to.to_string_lossy())?;
-        }
-    }
-    Ok(())
 }
 
 #[derive(Serialize)]
@@ -584,12 +586,8 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
             let undone = ops::undo(&units, |done| job.progress(done, units.len()));
             app.store().finish_undo(&last, units.len(), &undone.left)?;
 
-            let mut view = app.view();
-            undone.update_library(view.library_mut());
-            let journeys: Vec<_> = undone.returned.into_iter().map(|(from, to)| (from, to, false)).collect();
-            follow(app, &journeys)?;
-            view.remember_relocated(journeys.into_iter());
-            drop(view);
+            undone.update_library(app.view().library_mut());
+            app.follow(undone.journeys())?;
             app.tell_library();
             Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect() })
         })
@@ -606,10 +604,7 @@ pub async fn return_file(app: AppHandle, id: Id) -> Reply<Summary> {
             app.store().moved_from(&path.to_string_lossy())?.context("It is no longer known where this file came from.")?;
         let unit = ops::plan_return(&app.view().library, id, Path::new(&from))?;
         let name = file_name(&path);
-        let summary = app
-            .work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &[unit], job))?;
-        app.view().library_mut().set(id, mark::MOVED, false);
-        Ok(summary)
+        app.work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &[unit], job))
     })
     .await
 }

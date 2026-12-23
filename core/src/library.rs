@@ -24,7 +24,7 @@ pub mod mark {
     /// Sent to the destination folder.
     pub const MOVED: u8 = 2;
     pub const BOOKMARKED: u8 = 4;
-    /// Looked at since the app was started.
+    /// Looked at, now or earlier. Like the marks above except for tags, this comes from the store.
     pub const SEEN: u8 = 8;
     pub const SELECTED: u8 = 16;
 }
@@ -116,6 +116,17 @@ impl Library {
         }
     }
 
+    /// Takes marks off all files.
+    pub fn clear(&mut self, marks: u8) {
+        self.entries.par_iter_mut().for_each(|e| e.flags &= !marks);
+    }
+
+    /// The opened folder, and those that listed files were moved to.
+    pub fn folders(&self) -> Vec<PathBuf> {
+        let elsewhere = self.dirs.iter().filter(|d| !d.starts_with(&self.root));
+        std::iter::once(&self.root).chain(elsewhere).cloned().collect()
+    }
+
     pub fn marked(&self, mark: u8) -> Vec<Id> {
         (0..self.entries.len() as Id).into_par_iter().filter(|id| self.entries[*id as usize].flags & mark != 0).collect()
     }
@@ -129,12 +140,11 @@ impl Library {
         }
     }
 
-    /// Takes over what an earlier, less complete version of this list knew.
+    /// Takes over the selection of an earlier, less complete version of this list.
     pub fn adopt(&mut self, earlier: &Library) {
-        const KEPT: u8 = SEEN | SELECTED | MOVED;
-        for (id, e) in earlier.entries.iter().enumerate().filter(|(_, e)| e.flags & KEPT != 0) {
-            if let Some(here) = earlier.path(id as Id).and_then(|p| self.find(&p)) {
-                self.entries[here as usize].flags |= e.flags & KEPT;
+        for id in earlier.marked(SELECTED) {
+            if let Some(here) = earlier.path(id).and_then(|p| self.find(&p)) {
+                self.set(here, SELECTED, true);
             }
         }
     }
@@ -244,7 +254,7 @@ impl Library {
     }
 
     /// Records files that now have another path. They keep their place in the list.
-    pub fn relocate(&mut self, changes: &[(Id, PathBuf)], moved: Option<bool>) {
+    pub fn relocate(&mut self, changes: &[(Id, PathBuf)]) {
         for (id, path) in changes {
             let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { continue };
             if *id as usize >= self.entries.len() {
@@ -256,11 +266,6 @@ impl Library {
             self.names.extend_from_slice(bytes);
             let e = &mut self.entries[*id as usize];
             (e.name_at, e.name_len, e.dir, e.stem) = (name_at, bytes.len() as u16, dir, stem_key(bytes));
-            match moved {
-                Some(true) => e.flags |= MOVED,
-                Some(false) => e.flags &= !MOVED,
-                None => {}
-            }
         }
         if !changes.is_empty() {
             self.index_stems();
@@ -580,7 +585,7 @@ mod tests {
         assert_eq!(names(&l), ["c.jpg"]);
         assert_eq!((l.view_id(0), l.view_position(2), l.view_position(0)), (Some(2), Some(0), None));
         l.set_filter(&Filter::default());
-        l.relocate(&[(0, dir.path().join("done/zebra.jpg"))], Some(true));
+        l.relocate(&[(0, dir.path().join("done/zebra.jpg"))]);
         assert_eq!(names(&l), ["zebra.jpg", "b.mp4", "c.jpg"]);
         assert_eq!(l.path(0).unwrap(), dir.path().join("done/zebra.jpg"));
         assert_eq!(l.find(&dir.path().join("done/zebra.jpg")), Some(0));
@@ -596,12 +601,11 @@ mod tests {
         assert_eq!(l.marked(SELECTED), [1, 2]);
         l.set_filter(&Filter::default());
         l.select(3..4);
-        l.set(0, SEEN, true);
         assert_eq!(l.marked(SELECTED), [3]);
 
         fs::write(dir.path().join("a.jpg"), "").unwrap();
         let mut fuller = open(dir.path(), false);
         fuller.adopt(&l);
-        assert_eq!((fuller.marked(SELECTED), fuller.marked(SEEN)), (vec![4], vec![1]));
+        assert_eq!(fuller.marked(SELECTED), [4]);
     }
 }

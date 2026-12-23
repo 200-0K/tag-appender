@@ -80,6 +80,8 @@ fn main() {
             commands::set_filter,
             commands::count_with_tag,
             commands::set_bookmark,
+            commands::history,
+            commands::clear_history,
             commands::read_text,
             commands::open_file,
             commands::apply,

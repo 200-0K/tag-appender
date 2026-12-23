@@ -5,8 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use tag_core::edit::Edit;
-use tag_core::library::{mark::TAGGED, scan, Id, Library};
-use tag_core::ops::{self, Clash, Plan, Request, Shared, Step};
+use tag_core::library::{
+    mark::{self, TAGGED},
+    scan, Id, Library,
+};
+use tag_core::ops::{self, Clash, Plan, Request, Shared, Step, Unit};
 use tag_core::store::Store;
 use tag_core::tagfile::split;
 
@@ -62,8 +65,15 @@ impl World {
         let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
         assert_eq!(outcome.failed, []);
         self.store.finish_operation(id, &[]).unwrap();
-        ops::update_library(&mut self.library, &plan.units, &outcome.failed);
+        self.done(&plan.units);
         id
+    }
+
+    fn done(&mut self, units: &[Unit]) {
+        let journeys = ops::journeys(&self.library, units, &[]);
+        ops::update_library(&mut self.library, units, &[]);
+        self.store.follow(&journeys).unwrap();
+        self.store.mark_moved(&mut self.library, &journeys).unwrap();
     }
 
     fn undo(&mut self, operation: i64) {
@@ -71,6 +81,9 @@ impl World {
         let undone = ops::undo(&steps, |_| {});
         assert_eq!(undone.failed, Vec::<String>::new());
         undone.update_library(&mut self.library);
+        let journeys = undone.journeys();
+        self.store.follow(&journeys).unwrap();
+        self.store.mark_moved(&mut self.library, &journeys).unwrap();
     }
 
     /// Every file with its content, folders included.
@@ -187,6 +200,29 @@ fn notes_are_never_touched() {
     request.shared = Some(Shared::Share);
     let plan = w.plan(&request);
     assert_eq!((plan.units.len(), plan.untaggable), (0, 1));
+}
+
+#[test]
+fn bookmarks_and_marks_stay_with_files_that_are_renamed_and_moved_at_once() {
+    let mut w = World::new(&["cat.jpg", "cat.mp4", "dog.jpg"]);
+    let path = |w: &World, id| w.library.path(id).unwrap().to_string_lossy().into_owned();
+    for id in [0, 1] {
+        w.store.set_bookmark(&path(&w, id), true).unwrap();
+        w.store.add_viewed(&path(&w, id)).unwrap();
+    }
+    let request = Request { shared: Some(Shared::Rename), ..w.request(&["cat.jpg", "cat.mp4"], Some("a"), true) };
+    let op = w.run(&request);
+    let state = |w: &mut World| {
+        // As after a restart.
+        w.store.mark(&mut w.library).unwrap();
+        w.library.rows(0, 3).iter().map(|r| (r.bookmarked, r.moved)).collect::<Vec<_>>()
+    };
+    assert!(path(&w, 0).contains("done"));
+    assert_eq!(state(&mut w), [(true, true), (true, true), (false, false)]);
+    assert_eq!(w.library.count(mark::SEEN), 2);
+    w.undo(op);
+    assert_eq!(state(&mut w), [(true, false), (true, false), (false, false)]);
+    assert_eq!(w.library.count(mark::SEEN), 2);
 }
 
 #[test]
@@ -348,7 +384,9 @@ fn undoing_a_move_keeps_the_tags() {
     let from = w.store.moved_from(now.to_str().unwrap()).unwrap().unwrap();
     let unit = ops::plan_return(&w.library, id, Path::new(&from)).unwrap();
     assert_eq!(ops::run(std::slice::from_ref(&unit), &AtomicBool::new(false), |_| {}).failed, []);
-    ops::update_library(&mut w.library, &[unit], &[]);
+    assert!(w.library.row(id).unwrap().moved);
+    w.done(&[unit]);
+    assert!(!w.library.row(id).unwrap().moved);
     w.expect(&["cat.jpg", "cat.txt=b"]);
     assert_eq!(w.library.find(&w.root.join("cat.jpg")), Some(0));
 }

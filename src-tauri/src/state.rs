@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use tag_core::library::{self, mark, Filter, Id, Library};
-use tag_core::store::{Store, Workspace};
+use tag_core::ops::Journey;
+use tag_core::store::{History, Store, Workspace};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub struct App {
@@ -39,9 +40,9 @@ pub struct View {
     pub anchor: usize,
     /// The file the workspace was left at, until the scan finds it.
     wanted: Option<PathBuf>,
-    scanning: bool,
+    pub scanning: bool,
     /// Files renamed or moved during the scan, which later results of the scan do not know about.
-    relocated: Vec<(PathBuf, PathBuf, bool)>,
+    relocated: Vec<Journey>,
     unreadable: Vec<String>,
 }
 
@@ -140,23 +141,19 @@ impl App {
     }
 
     fn show(&self, mut found: Library, complete: bool, cancel: &AtomicBool) {
-        for path in self.store().bookmarks().unwrap_or_default() {
-            if let Some(id) = found.find(path.as_ref()) {
-                found.set(id, mark::BOOKMARKED, true);
-            }
-        }
         // Positions change with every result, so wait for a running job that uses them.
         let _idle = self.work.lock().unwrap();
         let mut view = self.view();
         if cancel.load(Relaxed) {
             return;
         }
-        for (from, to, moved) in &view.relocated {
+        for Journey { from, to, .. } in &view.relocated {
             if let Some(id) = found.find(from) {
-                found.relocate(&[(id, to.clone())], Some(*moved));
+                found.relocate(&[(id, to.clone())]);
                 found.refresh_tagged(to);
             }
         }
+        let _ = self.store().mark(&mut found);
         found.adopt(&view.library);
         let cursor = view.cursor.and_then(|id| view.library.path(id)).and_then(|p| found.find(&p));
         found.set_filter(&view.filter);
@@ -168,11 +165,44 @@ impl App {
             if wanted.is_some() || view.wanted.is_none() || complete {
                 if let Some(id) = wanted.or_else(|| view.library.view_id(0)) {
                     view.look_at(id);
+                    if wanted.is_some() || complete {
+                        self.saw(&mut view, id);
+                    }
                 }
             }
         }
         drop(view);
         self.tell_library();
+    }
+
+    /// Notes that a file was really shown. While a folder is being read, others may be for a moment.
+    pub fn saw(&self, view: &mut View, id: Id) {
+        view.library_mut().set(id, mark::SEEN, true);
+        if let Some(path) = view.library.path(id) {
+            // Without this note, the file only counts as new again after a restart.
+            let _ = self.store().add_viewed(&path.to_string_lossy());
+        }
+    }
+
+    /// Lets bookmarks and history go along with files that went somewhere.
+    pub fn follow(&self, journeys: Vec<Journey>) -> Result<()> {
+        self.store().follow(&journeys)?;
+        let mut view = self.view();
+        self.store().mark_moved(view.library_mut(), &journeys)?;
+        if view.scanning {
+            view.relocated.extend(journeys);
+        }
+        Ok(())
+    }
+
+    pub fn clear_history(&self, what: &History<bool>, minutes: Option<u32>) -> Result<()> {
+        let _idle = self.idle()?;
+        self.store().clear_history(what, minutes)?;
+        let mut view = self.view();
+        self.store().mark(view.library_mut())?;
+        drop(view);
+        self.tell_library();
+        Ok(())
     }
 
     pub fn tell_library(&self) {
@@ -239,7 +269,6 @@ impl View {
             library.select(0..0);
         }
         library.set(id, mark::SELECTED, true);
-        library.set(id, mark::SEEN, true);
         self.cursor = Some(id);
         self.anchor = position.unwrap_or(self.anchor);
     }
@@ -251,12 +280,6 @@ impl View {
             self.cursor.into_iter().collect()
         } else {
             ids
-        }
-    }
-
-    pub fn remember_relocated(&mut self, changes: impl Iterator<Item = (PathBuf, PathBuf, bool)>) {
-        if self.scanning {
-            self.relocated.extend(changes);
         }
     }
 }

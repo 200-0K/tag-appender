@@ -32,7 +32,8 @@
     ['B', 'Bookmark'],
     ['O', 'Open in its own app'],
     ['Ctrl+A, Esc', 'Select all, select nothing (grid)'],
-    ['F5', 'Read the folder again']
+    ['F5', 'Read the folder again'],
+    ['Ctrl+Shift+Del', 'Clear history']
   ]
 </script>
 
@@ -58,6 +59,8 @@
     <button class="button" type="button" onclick={() => (app.dialog = { kind: 'autoTag' })}>
       {app.workspace.autoTag ? 'Change' : 'Set up'}
     </button>
+    <span>History of viewed files, moves and changes</span>
+    <button class="button" type="button" onclick={() => (app.dialog = { kind: 'history' })}>Clear</button>
   </section>
 
   <section>
@@ -76,7 +79,7 @@
         Check for updates
       </button>
     {/if}
-    <span>Lists, settings and undo history are kept in<small class="path">{app.boot.dataFile}</small></span>
+    <span>Lists, settings and history are kept in<small class="path">{app.boot.dataFile}</small></span>
   </section>
 
   <section class="keys">

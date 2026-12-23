@@ -52,10 +52,8 @@
             </span>{/if}
         </p>
       </div>
-      {#if file.moved}<span class="moved" title="In {app.workspace.moveTo}">
-          <Icon name="moved" size={14} /> Moved
-        </span>{/if}
-      {#if file.canReturn}
+      {#if file.movedFrom}
+        <span class="moved" title="From {file.movedFrom}"><Icon name="moved" size={14} /> Moved</span>
         <button class="text-button" onclick={() => app.returnFile(file.id)}>
           <Icon name="back" /> Undo move
         </button>
