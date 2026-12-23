@@ -28,7 +28,7 @@
       {#if toast.undo}
         <button class="text-button undo" onclick={undo}>Undo</button>
       {/if}
-      <button class="icon-button" title="Close" onclick={close}><Icon name="close" size={14} /></button>
+      <button class="icon-button" title="Hide this message" onclick={close}><Icon name="close" size={14} /></button>
     </div>
   {/if}
 </div>

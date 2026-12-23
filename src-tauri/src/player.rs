@@ -15,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, watch};
 
-/// Where the picture goes, in real pixels.
+/// A part of the window, in real pixels.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Bounds {
@@ -47,6 +47,8 @@ pub struct Player {
     link: Mutex<Option<Link>>,
     playing: Arc<Mutex<Playing>>,
     surface: Mutex<Option<surface::Surface>>,
+    /// Where the interface wants the picture, or `None` while something else is there.
+    bounds: Arc<Mutex<Option<Bounds>>>,
 }
 
 /// A running mpv and the way to talk to it.
@@ -68,6 +70,7 @@ impl Player {
             link: Default::default(),
             playing: Default::default(),
             surface: Default::default(),
+            bounds: Default::default(),
         }
     }
 
@@ -75,22 +78,34 @@ impl Player {
         surface::SUPPORTED && program(app).is_ok()
     }
 
-    pub async fn open(&self, path: &Path, bounds: Bounds, volume: f64, muted: bool) -> Result<()> {
+    /// Starts mpv ahead of time, so that a video begins at once.
+    pub async fn prepare(&self) -> Result<()> {
         let _one_at_a_time = self.starting.lock().await;
-        let running = self.link.lock().unwrap().as_ref().is_some_and(|l| !l.commands.is_closed());
-        if !running {
-            let surface = surface::create(&self.app).await?;
-            *self.surface.lock().unwrap() = Some(surface);
-            let link = connect(&program(&self.app)?, Some(surface.id()), self.playing.clone(), {
-                let app = self.app.clone();
-                move |playing| drop(app.emit("player", playing))
-            })
-            .await?;
-            *self.link.lock().unwrap() = Some(link);
+        self.start().await
+    }
+
+    async fn start(&self) -> Result<()> {
+        if self.link.lock().unwrap().as_ref().is_some_and(|l| !l.commands.is_closed()) {
+            return Ok(());
         }
+        let surface = surface::create(&self.app).await?;
+        *self.surface.lock().unwrap() = Some(surface);
+        self.follow();
+        let link = connect(&program(&self.app)?, Some(surface.id()), self.playing.clone(), {
+            let app = self.app.clone();
+            move |playing| drop(app.emit("player", playing))
+        })
+        .await?;
+        *self.link.lock().unwrap() = Some(link);
+        Ok(())
+    }
+
+    pub async fn open(&self, path: &Path, volume: f64, muted: bool) -> Result<()> {
+        // Kept until the end, so that files asked for while mpv starts are opened in the same order.
+        let _one_at_a_time = self.starting.lock().await;
+        self.start().await?;
         let path = path.to_string_lossy().into_owned();
         *self.playing.lock().unwrap() = Playing { path: path.clone(), volume, muted, ..Default::default() };
-        self.place(Some(bounds));
         self.send(&["set_property".into(), "volume".into(), volume.into()]);
         self.send(&["set_property".into(), "mute".into(), muted.into()]);
         self.send(&["set_property".into(), "pause".into(), false.into()]);
@@ -106,16 +121,27 @@ impl Player {
 
     /// Moves the picture, or hides it so that dialogs and menus are not covered.
     pub fn place(&self, bounds: Option<Bounds>) {
+        *self.bounds.lock().unwrap() = bounds;
+        self.follow();
+    }
+
+    /// Puts the picture where it is wanted by the time this runs, whatever was asked for before.
+    fn follow(&self) {
         if let Some(surface) = *self.surface.lock().unwrap() {
-            let _ = self.app.run_on_main_thread(move || surface.place(bounds));
+            let bounds = self.bounds.clone();
+            let _ = self.app.run_on_main_thread(move || surface.place(*bounds.lock().unwrap()));
         }
+    }
+
+    pub fn stop(&self) {
+        self.place(None);
+        self.send(&["stop".into()]);
     }
 
     /// Stops and waits until the file is closed, so that it can be moved. Not for async code.
     pub fn release(&self) {
         let Some(mut idle) = self.link.lock().unwrap().as_ref().map(|l| l.idle.clone()) else { return };
-        self.place(None);
-        self.send(&["stop".into()]);
+        self.stop();
         let closed = async { tokio::time::timeout(Duration::from_secs(2), idle.wait_for(|idle| *idle)).await.is_ok() };
         if !tauri::async_runtime::block_on(closed) {
             // It does not answer. Ending it closes its files, and the next video starts a new one.

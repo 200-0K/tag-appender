@@ -1,6 +1,6 @@
 <!-- Controls for the bundled player, which draws its picture over the empty area above them. -->
 <script lang="ts">
-  import { api, type Bounds, type FileInfo } from '../../lib/api'
+  import { api, boundsOf, type FileInfo } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
   import { clock } from '../../lib/format'
   import Icon from '../Icon.svelte'
@@ -15,33 +15,30 @@
   let screen: HTMLElement
   const path = $derived(file.path)
   const now = $derived(app.playing?.path === path ? app.playing : null)
-  const covered = $derived(app.overlays > 0)
+  /** The video lies above everything else in the window. Sound may come with a cover picture. */
+  const visible = $derived(app.overlays === 0 && (file.kind === 'video' || !!now?.width))
   const volume = $derived(now?.muted ? 0 : (now?.volume ?? 100))
 
-  function bounds(): Bounds {
-    const box = screen.getBoundingClientRect()
-    const real = (n: number) => Math.round(n * devicePixelRatio)
-    return { x: real(box.x), y: real(box.y), width: real(box.width), height: real(box.height) }
-  }
+  const place = () => api.playerBounds(visible ? boundsOf(screen) : null)
 
   $effect(() => {
     const [id, wanted] = [file.id, path]
-    api.play(id, bounds()).catch((e) => onproblem(wanted, String(e)))
+    api.play(id).catch((e) => onproblem(wanted, String(e)))
   })
 
-  // Files with sound only, and errors, have no picture that could cover something.
   $effect(() => {
     if (now?.error) onproblem(now.path, now.error)
     else if (now?.width) onsize({ width: now.width, height: now.height })
   })
 
+  // Moving a file hides the video, so the next one has to be placed again.
   $effect(() => {
-    api.playerBounds(covered ? null : bounds())
+    void path
+    place()
   })
 
   function follow(node: HTMLElement) {
     screen = node
-    const place = () => app.overlays === 0 && api.playerBounds(bounds())
     const sized = new ResizeObserver(place)
     sized.observe(node)
     addEventListener('resize', place)

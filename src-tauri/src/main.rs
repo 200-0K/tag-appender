@@ -3,6 +3,8 @@
 mod commands;
 mod media;
 mod player;
+#[cfg(windows)]
+mod snap;
 mod state;
 #[cfg(target_os = "linux")]
 mod stream;
@@ -96,6 +98,7 @@ fn main() {
             commands::player_bounds,
             commands::player_set,
             commands::stop_player,
+            commands::maximize_button,
             updates::check_update,
             updates::install_update,
         ])
@@ -178,14 +181,25 @@ fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Res
         .inner_size(width, height)
         .min_inner_size(880.0, 560.0)
         .prevent_overflow()
+        .center()
         .maximized(maximized)
         // The colour of the interface, so that nothing flashes before it is drawn.
         .background_color(if light { Color(250, 250, 251, 255) } else { Color(20, 21, 23, 255) })
         // The web view has to see dragged tags itself.
         .disable_drag_drop_handler();
+    // The header of the interface is the title bar.
+    #[cfg(not(target_os = "macos"))]
+    let window = window.decorations(false).shadow(true);
+    #[cfg(target_os = "macos")]
+    let window = window
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(18.0, 24.0));
     #[cfg(all(windows, any(debug_assertions, feature = "webdriver")))]
     let window = allow_webdriver(window);
     let window = window.build()?;
+    #[cfg(windows)]
+    snap::create(app)?;
     let app = app.clone();
     window.clone().on_window_event(move |event| {
         if let WindowEvent::CloseRequested { .. } = event {

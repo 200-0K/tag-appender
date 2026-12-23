@@ -18,6 +18,8 @@
   --red: #e0655f;
   --mark: #101113;
   --shadow: 0 8px 28px #0008;
+  /** The height of the title bar. */
+  --bar: 48px;
 }
 
 :root[data-theme='light'] {
@@ -104,6 +106,15 @@ textarea:focus-visible {
 ::placeholder {
   color: var(--mute);
   opacity: 1;
+}
+
+/* WebView2 lets Windows move the window here, with everything that a title bar can do. */
+.moves-window {
+  app-region: drag;
+}
+
+button {
+  app-region: no-drag;
 }
 
 .icon-button {

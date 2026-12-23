@@ -111,6 +111,36 @@ export function photograph(name) {
   return Number(execFileSync('powershell', ['-NoProfile', '-Command', script]).toString())
 }
 
+/**
+ * Moves the real mouse on Windows to a spot in the window and rests there, clicks, or drags by some pixels. The web
+ * driver only simulates a mouse inside of the page.
+ */
+export function mouse([x, y], action) {
+  const down = '[Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)'
+  const up = '[Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)'
+  const wait = (ms) => `Start-Sleep -Milliseconds ${ms}`
+  const move = (dx, dy) => `[void][Mouse]::SetCursorPos($p.X + ${dx}, $p.Y + ${dy}); ${wait(40)}`
+  const steps = {
+    click: [down, wait(30), up],
+    double: [down, up, wait(60), down, up]
+  }
+  const drag = Array.isArray(action)
+    ? [down, ...[0.2, 0.4, 0.6, 0.8, 1].map((part) => move(action[0] * part, action[1] * part)), up]
+    : [wait(1500)]
+  const script = `
+    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition 'using System; using System.Runtime.InteropServices;
+      public static class Mouse {
+        [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+        [DllImport("user32.dll")] public static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
+        [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref System.Drawing.Point point);
+      }'
+    $window = (Get-Process tag-appender | Where-Object MainWindowHandle -ne 0).MainWindowHandle
+    $p = New-Object System.Drawing.Point ${Math.round(x)}, ${Math.round(y)}
+    [void][Mouse]::ClientToScreen($window, [ref]$p)
+    ${[move(-3, 0), move(0, 0), ...(steps[action] ?? drag)].join('\n    ')}`
+  execFileSync('powershell', ['-NoProfile', '-Command', script])
+}
+
 class Driven {
   constructor(driver, driverProcess, home, root) {
     Object.assign(this, { driver, driverProcess, home, root })
@@ -128,6 +158,14 @@ class Driven {
   /** Runs a function inside the window. */
   run(fn, ...args) {
     return this.driver.executeScript(`return (${fn})(...arguments)`, ...args)
+  }
+
+  /** The middle of an element in real pixels, for `mouse`. */
+  middle(selector) {
+    return this.run((selector) => {
+      const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect()
+      return [(x + width / 2) * devicePixelRatio, (y + height / 2) * devicePixelRatio]
+    }, selector)
   }
 
   async until(check, what, timeout = 8000) {

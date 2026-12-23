@@ -1,4 +1,7 @@
-<!-- The frame of every dialog. Escape and the cancel button close it. -->
+<!--
+  The frame of every dialog. Escape and the cancel button close it. The rest of the interface is switched off
+  meanwhile (`inert`), except for the title bar, so that the window can still be moved and closed.
+-->
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { app } from '../lib/app.svelte'
@@ -14,44 +17,55 @@
 
   function show(node: HTMLDialogElement) {
     app.overlays++
-    node.showModal()
+    node.show()
     return () => void app.overlays--
   }
-  const close = () => (app.dialog = null)
 </script>
 
-<dialog {@attach show} onclose={close} style:width="{width}px" aria-label={title}>
-  <form
-    onsubmit={(e) => {
-      e.preventDefault()
-      submit?.()
-    }}
-  >
-    <h1>{title}</h1>
-    <div class="body">{@render children()}</div>
-    {#if buttons}<footer>{@render buttons()}</footer>{/if}
-  </form>
-</dialog>
+<svelte:window onkeydown={(e) => e.key === 'Escape' && (app.dialog = null)} />
+
+<div class="cover">
+  <dialog {@attach show} aria-modal="true" style:width="{width}px" aria-label={title}>
+    <form
+      onsubmit={(e) => {
+        e.preventDefault()
+        submit?.()
+      }}
+    >
+      <h1>{title}</h1>
+      <div class="body">{@render children()}</div>
+      {#if buttons}<footer>{@render buttons()}</footer>{/if}
+    </form>
+  </dialog>
+</div>
 
 <style>
+  .cover {
+    position: fixed;
+    z-index: 30;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: var(--bar) 16px;
+    background: #0007;
+    pointer-events: none;
+  }
   dialog {
-    max-width: calc(100vw - 32px);
-    max-height: calc(100vh - 32px);
-    margin: auto;
+    position: static;
+    max-width: 100%;
+    max-height: calc(100vh - 2 * var(--bar));
     padding: 0;
     border: 1px solid var(--line);
     border-radius: 12px;
     background: var(--panel);
     color: var(--text);
     box-shadow: var(--shadow);
-  }
-  dialog::backdrop {
-    background: #0007;
+    pointer-events: auto;
   }
   form {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
-    max-height: calc(100vh - 34px);
+    max-height: calc(100vh - 2 * var(--bar) - 2px);
   }
   h1 {
     padding: 18px 20px 10px;

@@ -21,9 +21,11 @@
   import project from '@tabler/icons/outline/palette.svg?raw'
   import edit from '@tabler/icons/outline/pencil.svg?raw'
   import image from '@tabler/icons/outline/photo.svg?raw'
+  import maximize from '@tabler/icons/outline/square.svg?raw'
   import pause from '@tabler/icons/outline/player-pause.svg?raw'
   import play from '@tabler/icons/outline/player-play.svg?raw'
   import plus from '@tabler/icons/outline/plus.svg?raw'
+  import restore from '@tabler/icons/outline/squares.svg?raw'
   import reset from '@tabler/icons/outline/restore.svg?raw'
   import search from '@tabler/icons/outline/search.svg?raw'
   import single from '@tabler/icons/outline/rectangle.svg?raw'
@@ -53,6 +55,7 @@
     image,
     left,
     lock,
+    maximize,
     minus,
     moved,
     muted,
@@ -63,6 +66,7 @@
     plus,
     project,
     reset,
+    restore,
     right,
     search,
     settings,

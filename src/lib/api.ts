@@ -215,11 +215,12 @@ export const api = {
   deleteList: (id: number) => invoke<void>('delete_list', { id }),
   importLists: () => invoke<number | null>('import_lists'),
 
-  play: (id: number, bounds: Bounds) => invoke<void>('play', { id, bounds }),
+  play: (id: number) => invoke<void>('play', { id }),
   playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
   playerSet: (name: 'pause' | 'volume' | 'mute' | 'time-pos', value: number | boolean) =>
     invoke<void>('player_set', { name, value }),
   stopPlayer: () => invoke<void>('stop_player'),
+  maximizeButton: (bounds: Bounds) => invoke<void>('maximize_button', { bounds }),
 
   checkUpdate: () => invoke<{ version: string; notes: string | null } | null>('check_update'),
   installUpdate: () => invoke<void>('install_update')
@@ -230,10 +231,19 @@ interface Events {
   job: Job | null
   player: Playing
   update: number
+  /** What the mouse does on the maximize button, where only Windows can see it. */
+  maximize: 'over' | 'out' | 'click'
 }
 
 export const on = <K extends keyof Events>(name: K, handler: (value: Events[K]) => void) =>
   listen<Events[K]>(name, (event) => handler(event.payload))
+
+/** Where an element is in the window, in real pixels. */
+export function boundsOf(node: Element): Bounds {
+  const { x, y, width, height } = node.getBoundingClientRect()
+  const real = (n: number) => Math.round(n * devicePixelRatio)
+  return { x: real(x), y: real(y), width: real(width), height: real(height) }
+}
 
 /** The address of a file (`file`) or of a picture of it. `src-tauri/src/media.rs` answers. */
 export const url = (path: string, as: 'file' | 'view' | 'quick' | 'thumb') =>

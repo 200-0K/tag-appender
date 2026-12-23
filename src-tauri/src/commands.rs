@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::SystemTime;
 use tag_core::edit::Edit;
+use tag_core::formats::Viewer;
 use tag_core::library::{mark, Filter, Id, Row};
 use tag_core::ops::{self, Clash, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::store::{Group, Tag, TagList, Workspace};
@@ -226,6 +227,11 @@ fn focus(app: &App) -> Focus {
     let near: Vec<Row> = position.map_or(vec![], |at| {
         [1, 2, -1].iter().filter_map(|d| library.view_id(at.checked_add_signed(*d)?)).filter_map(|id| library.row(id)).collect()
     });
+    if file.iter().map(|f| &f.row).chain(&near).any(|r| r.viewer == Viewer::Player) && Player::is_available(&app.handle) {
+        let handle = app.handle.clone();
+        // Problems are shown when a file is really played.
+        tauri::async_runtime::spawn(async move { handle.state::<Player>().prepare().await });
+    }
     app.media.expect(file.iter().map(|f| &f.row).chain(&near).map(|r| PathBuf::from(&r.path)).collect());
     let (selected, seen) = (library.count(mark::SELECTED), library.count(mark::SEEN));
     Focus { position, shown: library.view_len(), selected, seen, file, tags, near }
@@ -785,16 +791,17 @@ pub async fn import_lists(app: AppHandle) -> Reply<Option<i64>> {
 // Player
 
 #[tauri::command]
-pub async fn play(app: AppHandle, id: Id, bounds: Bounds) -> Reply<()> {
+pub async fn play(app: AppHandle, id: Id) -> Reply<()> {
     let path = path_of(&app.state::<App>(), id).map_err(|e| e.to_string())?;
     let settings = app.state::<App>().store().settings().unwrap_or_default();
     let volume = settings.get("volume").and_then(Value::as_f64).unwrap_or(100.0);
     let muted = settings.get("muted").and_then(Value::as_bool).unwrap_or(false);
-    app.state::<Player>().open(&path, bounds, volume, muted).await.map_err(|e| format!("{e:#}"))
+    app.state::<Player>().open(&path, volume, muted).await.map_err(|e| format!("{e:#}"))
 }
 
+/// This and `stop_player` are not async, so they take effect in the order they were sent.
 #[tauri::command]
-pub async fn player_bounds(app: AppHandle, bounds: Option<Bounds>) {
+pub fn player_bounds(app: AppHandle, bounds: Option<Bounds>) {
     app.state::<Player>().place(bounds);
 }
 
@@ -809,12 +816,17 @@ pub async fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()>
 }
 
 #[tauri::command]
-pub async fn stop_player(app: AppHandle) -> Reply<()> {
-    run(app, |app| {
-        app.handle.state::<Player>().release();
-        Ok(())
-    })
-    .await
+pub fn stop_player(app: AppHandle) {
+    app.state::<Player>().stop();
+}
+
+/// Says where the interface draws the maximize button. Only Windows wants to know.
+#[tauri::command]
+pub fn maximize_button(app: AppHandle, bounds: Bounds) {
+    #[cfg(windows)]
+    app.state::<crate::snap::MaximizeButton>().place(bounds);
+    #[cfg(not(windows))]
+    let _ = (app, bounds);
 }
 
 pub fn startup_folder(app: &App, folder: &Path) -> Result<()> {

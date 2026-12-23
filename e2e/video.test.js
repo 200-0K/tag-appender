@@ -48,7 +48,7 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   it('makes room for menus and dialogs', async () => {
     await app.click('[title="Settings"]')
     await app.waitForText('Auto tagging program', 'dialog')
-    photograph('dialog')
+    await app.until(() => photograph('dialog') < 4, 'the video to make room')
     await app.key(Key.ESCAPE)
     await app.until(async () => !(await app.has('dialog')), 'the dialog to close')
   })

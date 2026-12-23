@@ -5,8 +5,11 @@
   import Header from './components/Header.svelte'
   import TagPanel from './components/TagPanel.svelte'
   import Viewer from './components/Viewer.svelte'
+  import WindowButtons from './components/WindowButtons.svelte'
   import { app } from './lib/app.svelte'
 
+  /** There the system draws its own buttons over the header. */
+  const mac = navigator.userAgent.includes('Mac')
   let columns = $state(1)
   let broken = $state('')
 
@@ -75,12 +78,14 @@
   oncontextmenu={(e) => (e.target as HTMLElement).matches('input, textarea, pre') || e.preventDefault()}
 />
 
+{#if !mac}<WindowButtons />{/if}
 {#if broken}
+  <div class="bar" data-tauri-drag-region></div>
   <p class="broken">{broken}</p>
 {:else if app.ready}
-  <div class="app">
+  <div class={['app', { mac }]}>
     <Header />
-    <main class={{ wide: app.grid || !app.showList }}>
+    <main class={{ wide: app.grid || !app.showList }} inert={app.dialog !== null}>
       {#if app.grid}
         <Grid bind:columns />
       {:else}
@@ -96,8 +101,18 @@
 <style>
   .app {
     display: grid;
-    grid-template-rows: 48px minmax(0, 1fr);
+    grid-template-rows: var(--bar) minmax(0, 1fr);
     height: 100vh;
+    /* Room for the buttons of the window. */
+    --left: 6px;
+    --right: 148px;
+  }
+  .mac {
+    --left: 80px;
+    --right: 12px;
+  }
+  .bar {
+    height: var(--bar);
   }
   main {
     display: grid;

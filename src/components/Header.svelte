@@ -16,8 +16,9 @@
   }
 </script>
 
-<header>
-  <div class="where">
+<!-- Also the title bar: the window is moved with it. Windows does that itself, unless a menu waits for a click. -->
+<header data-tauri-drag-region="deep" class={{ 'moves-window': app.overlays === 0 }}>
+  <div class="where" inert={app.dialog !== null}>
     <button class="text-button name" onclick={openMenu} title="Workspace and folder" aria-haspopup="menu">
       <Icon name="folder" />
       <b>{app.workspace.name}</b>
@@ -32,7 +33,7 @@
     </button>
   </div>
 
-  <div class="progress numbers" aria-live="polite">
+  <div class="progress numbers" aria-live="polite" inert={app.dialog !== null}>
     {#if app.job}
       <span class="ellipsis job">{app.job.label}</span>
       <div class="bar">
@@ -51,7 +52,7 @@
     {/if}
   </div>
 
-  <div class="tools">
+  <div class="tools" inert={app.dialog !== null}>
     <button
       class="icon-button"
       onclick={app.undo}
@@ -94,10 +95,10 @@
 <style>
   header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
     align-items: center;
     gap: 16px;
-    padding: 0 12px 0 6px;
+    padding: 0 var(--right) 0 var(--left);
     border-bottom: 1px solid var(--line);
   }
   .where {
@@ -135,7 +136,7 @@
     max-width: 260px;
   }
   .bar {
-    width: 200px;
+    width: clamp(64px, 14vw, 200px);
     height: 4px;
     overflow: hidden;
     border-radius: 2px;
