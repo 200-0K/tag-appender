@@ -130,13 +130,14 @@ impl Player {
         let _one_at_a_time = self.starting.lock().await;
         self.start().await?;
         let path = path.to_string_lossy().into_owned();
-        *self.playing.lock().unwrap() = Playing { path: path.clone(), ..Default::default() };
+        let file = if cfg!(windows) { reachable(&path) } else { path.clone() };
+        *self.playing.lock().unwrap() = Playing { path, ..Default::default() };
         let usual = [("volume", json!(100)), ("muted", json!(false)), ("loop", json!(false)), ("speed", json!(1))];
         for (name, usual) in usual {
             self.set(name, settings.get(name).cloned().unwrap_or(usual))?;
         }
         self.set("pause", false.into())?;
-        self.send(&["loadfile".into(), path.into(), "replace".into()]);
+        self.send(&["loadfile".into(), file.into(), "replace".into()]);
         Ok(())
     }
 
@@ -520,9 +521,27 @@ mod surface {
     }
 }
 
+/// Programs can open a path of 260 characters and more only in this form, unless Windows was set up otherwise.
+fn reachable(path: &str) -> String {
+    match path.strip_prefix(r"\\") {
+        _ if path.encode_utf16().count() < 260 || path.starts_with(r"\\?\") => path.to_owned(),
+        Some(share) => format!(r"\\?\UNC\{share}"),
+        None => format!(r"\\?\{path}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_paths_get_the_form_that_windows_needs() {
+        let deep = r"\とても長いフォルダ".repeat(30);
+        assert_eq!(reachable(r"C:\短い\動画.mp4"), r"C:\短い\動画.mp4");
+        assert_eq!(reachable(&format!("C:{deep}")), format!(r"\\?\C:{deep}"));
+        assert_eq!(reachable(&format!(r"\\server\share{deep}")), format!(r"\\?\UNC\server\share{deep}"));
+        assert_eq!(reachable(&format!(r"\\?\C:{deep}")), format!(r"\\?\C:{deep}"));
+    }
 
     /// Runs against a real mpv when one is given: MPV=/usr/bin/mpv MPV_FILE=some.avi cargo test
     #[test]
