@@ -6,7 +6,7 @@ mod player;
 #[cfg(windows)]
 mod snap;
 mod state;
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 mod stream;
 mod updates;
 
@@ -184,7 +184,7 @@ fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Res
     let (width, height) = (size("width", 1360.0), size("height", 860.0));
 
     app.manage(player::Player::new(app.clone()));
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     app.manage(stream::start(app.clone())?);
     app.manage(App::new(app.clone(), store, data_file, messages));
     let state = app.state::<App>();
