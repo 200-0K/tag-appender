@@ -52,6 +52,15 @@
   </div>
 
   <div class="tools">
+    <button
+      class="icon-button"
+      onclick={app.undo}
+      disabled={!app.undoable || app.job !== null}
+      title={app.undoable ? `Undo: ${app.undoable} (Ctrl+Z)` : 'Nothing to undo'}
+    >
+      <Icon name="back" />
+    </button>
+    <span class="gap"></span>
     {#if app.update}
       <button class="text-button" onclick={() => (app.dialog = { kind: 'settings' })}>
         Update to {app.update.version}

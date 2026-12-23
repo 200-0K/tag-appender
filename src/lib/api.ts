@@ -142,9 +142,10 @@ export interface Boot {
   workspace: Workspace
   workspaces: Workspace[]
   lists: Named[]
-  undo: string | null
   messages: string[]
   player: boolean
+  /** Where the web view has to get video and sound from, if not from `media:`. */
+  stream: string | null
   updates: boolean
   canReplace: boolean
 }
@@ -201,7 +202,8 @@ export const api = {
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
-  undo: () => invoke<{ label: string; errors: string[]; next: string | null }>('undo'),
+  undoable: () => invoke<string | null>('undoable'),
+  undo: () => invoke<{ label: string; errors: string[] }>('undo'),
   returnFile: (id: number) => invoke<Summary>('return_file', { id }),
   autoTag: () => invoke<Summary>('auto_tag'),
   cancel: () => invoke<void>('cancel'),

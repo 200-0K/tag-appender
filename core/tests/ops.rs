@@ -266,6 +266,34 @@ fn undo_leaves_files_alone_that_changed_since() {
 }
 
 #[test]
+fn what_could_not_be_undone_can_be_tried_again() {
+    let mut w = World::new(&["cat.jpg", "dog.jpg"]);
+    let tag = w.dir.path().join("cat.txt");
+    let undo = |w: &mut World| {
+        let last = w.store.last_operation().unwrap().expect("something to undo");
+        let units = w.store.operation(last.id).unwrap();
+        w.store.finish_undo(&last, units.len(), &ops::undo(&units, |_| {}).left).unwrap();
+    };
+    w.run(&w.request(&["cat.jpg", "dog.jpg"], Some("a"), false));
+    fs::write(&tag, "edited elsewhere").unwrap();
+    undo(&mut w);
+    w.expect(&["cat.jpg", "cat.txt=edited elsewhere", "dog.jpg"]);
+    fs::write(&tag, "a").unwrap();
+    undo(&mut w);
+    w.expect(&["cat.jpg", "dog.jpg"]);
+    assert!(w.store.last_operation().unwrap().is_none());
+
+    // Something that can never be undone does not stand in the way of older changes for good.
+    w.run(&w.request(&["dog.jpg"], Some("old"), false));
+    w.run(&w.request(&["cat.jpg"], Some("a"), false));
+    fs::write(&tag, "edited elsewhere").unwrap();
+    undo(&mut w);
+    undo(&mut w);
+    undo(&mut w);
+    w.expect(&["cat.jpg", "cat.txt=edited elsewhere", "dog.jpg"]);
+}
+
+#[test]
 fn a_crash_at_any_step_can_be_undone() {
     let start = ["cat.jpg", "cat.mp4", "cat.txt=dog"];
     for crash_after in 0..=6 {

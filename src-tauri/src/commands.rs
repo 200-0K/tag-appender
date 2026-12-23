@@ -37,10 +37,11 @@ pub struct Boot {
     workspace: Workspace,
     workspaces: Vec<Workspace>,
     lists: Vec<Group>,
-    undo: Option<String>,
     messages: Vec<String>,
     /// Whether the bundled player is there. Without it the web view plays what it can.
     player: bool,
+    /// Where the web view gets video and sound from on systems where it cannot use `media:`.
+    stream: Option<String>,
     updates: bool,
     can_replace: bool,
 }
@@ -49,6 +50,10 @@ pub struct Boot {
 pub async fn boot(app: AppHandle) -> Reply<Boot> {
     let version = app.package_info().version.to_string();
     let (player, updates) = (Player::is_available(&app), crate::updates::are_available(&app));
+    #[cfg(target_os = "linux")]
+    let stream = Some(app.state::<crate::stream::Stream>().0.clone());
+    #[cfg(not(target_os = "linux"))]
+    let stream = None;
     run(app, move |app| {
         let workspace = app.workspace()?;
         let store = app.store();
@@ -59,9 +64,9 @@ pub async fn boot(app: AppHandle) -> Reply<Boot> {
             workspace,
             workspaces: store.workspaces()?,
             lists: store.lists()?,
-            undo: store.last_operation()?.map(|o| o.label),
             messages: std::mem::take(&mut *app.messages.lock().unwrap()),
             player,
+            stream,
             updates,
             can_replace: !cfg!(target_os = "macos"),
         })
@@ -544,8 +549,12 @@ fn follow(app: &App, journeys: &[(PathBuf, PathBuf, bool)]) -> Result<()> {
 pub struct Undone {
     label: String,
     errors: Vec<String>,
-    /// What undoing again would take back.
-    next: Option<String>,
+}
+
+/// What undo would take back.
+#[tauri::command]
+pub async fn undoable(app: AppHandle) -> Reply<Option<String>> {
+    run(app, |app| Ok(app.store().last_operation()?.map(|o| o.label))).await
 }
 
 #[tauri::command]
@@ -557,7 +566,7 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
             let units = app.store().operation(last.id)?;
             app.store().reopen_operation(last.id)?;
             let undone = ops::undo(&units, |done| job.progress(done, units.len()));
-            app.store().forget_operation(last.id)?;
+            app.store().finish_undo(&last, units.len(), &undone.left)?;
 
             let mut view = app.view();
             undone.update_library(view.library_mut());
@@ -566,8 +575,7 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
             view.remember_relocated(journeys.into_iter());
             drop(view);
             app.tell_library();
-            let next = app.store().last_operation()?.map(|o| o.label);
-            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect(), next })
+            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect() })
         })
     })
     .await

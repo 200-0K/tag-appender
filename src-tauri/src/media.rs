@@ -141,22 +141,23 @@ fn file(path: &Path, range: Option<&str>) -> io::Result<Response<Vec<u8>>> {
         file.read_to_end(&mut bytes)?;
         return Ok(response.body(bytes).unwrap());
     };
+    let end = end.min(start + PART);
     let mut bytes = Vec::with_capacity((end - start) as usize);
     file.seek(SeekFrom::Start(start))?;
     file.take(end - start).read_to_end(&mut bytes)?;
-    let range = format!("bytes {start}-{}/{len}", start + bytes.len() as u64 - 1);
+    let range = format!("bytes {start}-{}/{len}", (start + bytes.len() as u64).saturating_sub(1));
     Ok(response.status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_RANGE, range).body(bytes).unwrap())
 }
 
 /// Turns `bytes=a-b` into the part to send, or `None` for anything that needs the whole file.
-fn parse_range(range: &str, len: u64) -> Option<(u64, u64)> {
+pub fn parse_range(range: &str, len: u64) -> Option<(u64, u64)> {
     let (from, to) = range.strip_prefix("bytes=")?.split_once('-')?;
     let (start, end) = match (from.parse::<u64>().ok(), to.parse::<u64>().ok()) {
         (Some(from), to) => (from, to.map_or(len, |t| t.saturating_add(1)).min(len)),
         (None, Some(last)) => (len.saturating_sub(last), len),
         _ => return None,
     };
-    (start < end).then(|| (start, end.min(start + PART)))
+    (start < end).then_some((start, end))
 }
 
 fn reply(status: StatusCode) -> tauri::http::response::Builder {
@@ -182,7 +183,6 @@ mod tests {
     #[test]
     fn ranges() {
         assert_eq!(parse_range("bytes=0-", 100), Some((0, 100)));
-        assert_eq!(parse_range("bytes=0-", PART * 3), Some((0, PART)));
         assert_eq!(parse_range("bytes=10-19", 100), Some((10, 20)));
         assert_eq!(parse_range("bytes=-10", 100), Some((90, 100)));
         assert_eq!(parse_range("bytes=100-", 100), None);

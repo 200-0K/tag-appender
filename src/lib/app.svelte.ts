@@ -80,6 +80,8 @@ class App {
   choice = $state.raw<Choice>(NOTHING)
 
   job = $state.raw<Job | null>(null)
+  /** What undo would take back. */
+  undoable = $state<string | null>(null)
   toast = $state.raw<Toast | null>(null)
   dialog = $state.raw<Dialog | null>(null)
   playing = $state.raw<Playing | null>(null)
@@ -118,6 +120,7 @@ class App {
     this.lists = boot.lists
     this.grid = boot.settings.view === 'grid'
     await this.#loadList()
+    this.undoable = await api.undoable()
     this.ready = true
     await this.#open(boot.workspace)
     if (boot.messages.length) this.say({ text: boot.messages.join('\n') })
@@ -149,6 +152,7 @@ class App {
       } finally {
         this.#busy = false
         this.job = null
+        this.undoable = await api.undoable().catch(() => null)
       }
     })
     return this.#last
@@ -469,7 +473,9 @@ class App {
     this.#work(async () => {
       const { label, errors } = await api.undo()
       this.say({
-        text: errors.length ? `Not everything could be undone: ${label}` : `Undone: ${label}`,
+        text: errors.length
+          ? `Not everything could be undone: ${label}. If a file is open in another program, close it and undo again.`
+          : `Undone: ${label}`,
         errors: errors.length ? errors : undefined
       })
       await this.go({ to: 'stay' })

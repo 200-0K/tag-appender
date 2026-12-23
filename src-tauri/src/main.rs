@@ -4,6 +4,8 @@ mod commands;
 mod media;
 mod player;
 mod state;
+#[cfg(target_os = "linux")]
+mod stream;
 mod updates;
 
 use anyhow::{ensure, Context, Result};
@@ -76,6 +78,7 @@ fn main() {
             commands::open_file,
             commands::apply,
             commands::change_tag,
+            commands::undoable,
             commands::undo,
             commands::return_file,
             commands::auto_tag,
@@ -143,6 +146,8 @@ fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
 
     app.manage(media::Media::start());
     app.manage(player::Player::new(app.clone()));
+    #[cfg(target_os = "linux")]
+    app.manage(stream::start(app.clone())?);
     app.manage(App::new(app.clone(), store, data_file, messages));
     let state = app.state::<App>();
     if let Some(folder) = folder {

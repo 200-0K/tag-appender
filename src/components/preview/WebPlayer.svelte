@@ -29,7 +29,12 @@
 </script>
 
 <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
-<video src={url(file.path, 'file')} controls autoplay {@attach setUp}></video>
+<video
+  src={app.boot.stream ? app.boot.stream + encodeURIComponent(file.path) : url(file.path, 'file')}
+  controls
+  autoplay
+  {@attach setUp}
+></video>
 
 <style>
   video {

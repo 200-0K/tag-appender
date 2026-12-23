@@ -79,6 +79,8 @@ pub struct Tag {
 pub struct HistoryItem {
     pub id: i64,
     pub label: String,
+    /// Whether undoing this failed in part before.
+    pub tried: bool,
 }
 
 impl Store {
@@ -371,18 +373,28 @@ impl Store {
         Ok(())
     }
 
-    pub fn forget_operation(&self, id: i64) -> Result<()> {
+    fn forget_operation(&self, id: i64) -> Result<()> {
         self.db.execute("DELETE FROM operation WHERE id = ?", [id])?;
         Ok(())
     }
 
+    /// Forgets an operation after undoing it. What could not be undone, perhaps because a file was in use,
+    /// can be tried again. If that changes nothing, it is dropped too, so that it does not block older ones.
+    pub fn finish_undo(&mut self, item: &HistoryItem, all: usize, left: &[Vec<Step>]) -> Result<()> {
+        if left.is_empty() || (item.tried && left.len() == all) {
+            return self.forget_operation(item.id);
+        }
+        self.replace_steps(item.id, left)?;
+        self.db.execute("UPDATE operation SET state = 'tried' WHERE id = ?", [item.id])?;
+        Ok(())
+    }
+
     pub fn last_operation(&self) -> Result<Option<HistoryItem>> {
-        Ok(self
-            .db
-            .query_row("SELECT id, label FROM operation WHERE state = 'done' ORDER BY id DESC LIMIT 1", [], |r| {
-                Ok(HistoryItem { id: r.get(0)?, label: r.get(1)? })
-            })
-            .optional()?)
+        let mut query = self.db.prepare_cached(
+            "SELECT id, label, state = 'tried' FROM operation WHERE state IN ('done', 'tried') ORDER BY id DESC LIMIT 1",
+        )?;
+        let item = |r: &rusqlite::Row| Ok(HistoryItem { id: r.get(0)?, label: r.get(1)?, tried: r.get(2)? });
+        Ok(query.query_row([], item).optional()?)
     }
 
     pub fn operation(&self, id: i64) -> Result<Vec<Vec<Step>>> {
@@ -398,7 +410,7 @@ impl Store {
     /// Operations cut short by a crash or power loss.
     pub fn interrupted(&self) -> Result<Vec<HistoryItem>> {
         let mut query = self.db.prepare("SELECT id, label FROM operation WHERE state = 'running' ORDER BY id")?;
-        let rows = query.query_map([], |r| Ok(HistoryItem { id: r.get(0)?, label: r.get(1)? }))?;
+        let rows = query.query_map([], |r| Ok(HistoryItem { id: r.get(0)?, label: r.get(1)?, tried: false }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -421,7 +433,7 @@ impl Store {
         Ok(self
             .db
             .query_row(
-                "SELECT a FROM step JOIN operation o ON o.id = operation_id WHERE kind = 'move' AND b = ? AND state = 'done' ORDER BY operation_id DESC, seq DESC LIMIT 1",
+                "SELECT a FROM step JOIN operation o ON o.id = operation_id WHERE kind = 'move' AND b = ? AND state <> 'running' ORDER BY operation_id DESC, seq DESC LIMIT 1",
                 [path],
                 |r| r.get(0),
             )
