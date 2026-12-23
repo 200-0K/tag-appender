@@ -26,6 +26,7 @@
   import pause from '@tabler/icons/outline/player-pause.svg?raw'
   import play from '@tabler/icons/outline/player-play.svg?raw'
   import plus from '@tabler/icons/outline/plus.svg?raw'
+  import loop from '@tabler/icons/outline/repeat.svg?raw'
   import restore from '@tabler/icons/outline/squares.svg?raw'
   import reset from '@tabler/icons/outline/restore.svg?raw'
   import search from '@tabler/icons/outline/search.svg?raw'
@@ -56,6 +57,7 @@
     image,
     left,
     lock,
+    loop,
     maximize,
     minus,
     more,

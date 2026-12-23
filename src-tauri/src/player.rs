@@ -6,6 +6,7 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -34,8 +35,8 @@ pub struct Playing {
     duration: f64,
     paused: bool,
     ended: bool,
-    volume: f64,
-    muted: bool,
+    /// Nothing is open, because the file is being moved or was let go of.
+    idle: bool,
     width: u32,
     height: u32,
     error: Option<String>,
@@ -52,8 +53,10 @@ pub struct Player {
 }
 
 /// What mpv tells about.
-const OBSERVED: [&str; 9] =
-    ["time-pos", "duration", "pause", "eof-reached", "volume", "mute", "dwidth", "dheight", "idle-active"];
+const OBSERVED: [&str; 7] = ["time-pos", "duration", "pause", "eof-reached", "dwidth", "dheight", "idle-active"];
+
+/// How often the interface hears about the time, which is often enough for a smooth timeline.
+const TICK: Duration = Duration::from_millis(33);
 
 /// A running mpv and the way to talk to it.
 struct Link {
@@ -104,20 +107,35 @@ impl Player {
         Ok(())
     }
 
-    pub async fn open(&self, path: &Path, volume: f64, muted: bool) -> Result<()> {
+    pub async fn open(&self, path: &Path, settings: &BTreeMap<String, Value>) -> Result<()> {
         // Kept until the end, so that files asked for while mpv starts are opened in the same order.
         let _one_at_a_time = self.starting.lock().await;
         self.start().await?;
         let path = path.to_string_lossy().into_owned();
-        *self.playing.lock().unwrap() = Playing { path: path.clone(), volume, muted, ..Default::default() };
-        self.send(&["set_property".into(), "volume".into(), volume.into()]);
-        self.send(&["set_property".into(), "mute".into(), muted.into()]);
-        self.send(&["set_property".into(), "pause".into(), false.into()]);
+        *self.playing.lock().unwrap() = Playing { path: path.clone(), ..Default::default() };
+        let usual = [("volume", json!(100)), ("muted", json!(false)), ("loop", json!(false)), ("speed", json!(1))];
+        for (name, usual) in usual {
+            self.set(name, settings.get(name).cloned().unwrap_or(usual))?;
+        }
+        self.set("pause", false.into())?;
         self.send(&["loadfile".into(), path.into(), "replace".into()]);
         Ok(())
     }
 
-    pub fn send(&self, command: &[Value]) {
+    /// Changes how the file plays, or where.
+    pub fn set(&self, name: &str, value: Value) -> Result<()> {
+        let (property, value) = match name {
+            "pause" | "volume" | "speed" => (name, value),
+            "time" => ("time-pos", value),
+            "muted" => ("mute", value),
+            "loop" => ("loop-file", if value == true { "inf" } else { "no" }.into()),
+            _ => bail!("Unknown player setting {name}"),
+        };
+        self.send(&["set_property".into(), property.into(), value]);
+        Ok(())
+    }
+
+    fn send(&self, command: &[Value]) {
         if let Some(link) = &*self.link.lock().unwrap() {
             let _ = link.commands.send(json!({ "command": command }));
         }
@@ -142,8 +160,13 @@ impl Player {
         self.send(&["stop".into()]);
     }
 
-    /// Stops and waits until the file is closed, so that it can be moved. Not for async code.
-    pub fn release(&self) {
+    /// Closes the file if it is one of these, and waits until that is done, because Windows cannot move a file that is
+    /// being played. Not for async code.
+    pub fn release<'a>(&self, mut paths: impl Iterator<Item = &'a Path>) {
+        let open = self.playing.lock().unwrap().path.clone();
+        if !paths.any(|p| p == Path::new(&open)) {
+            return;
+        }
         let Some(mut idle) = self.link.lock().unwrap().as_ref().map(|l| l.idle.clone()) else { return };
         self.stop();
         let closed = async { tokio::time::timeout(Duration::from_secs(2), idle.wait_for(|idle| *idle)).await.is_ok() };
@@ -186,7 +209,9 @@ async fn connect(
             "--no-terminal",
             "--idle=yes",
             "--force-window=yes",
+            // Stays at the last picture. Pausing there as well could hit the next file, which then would not start.
             "--keep-open=yes",
+            "--keep-open-pause=no",
             "--no-osc",
             "--osd-level=0",
         ])
@@ -258,8 +283,7 @@ async fn connect(
                 playing.update(&news);
                 (*playing != before).then(|| playing.clone())
             };
-            // mpv reports the time with every frame, which is far more often than a clock needs.
-            if let Some(playing) = changed.filter(|_| !only_time || told.elapsed() > Duration::from_millis(200)) {
+            if let Some(playing) = changed.filter(|_| !only_time || told.elapsed() >= TICK) {
                 told = Instant::now();
                 tell(playing);
             }
@@ -304,8 +328,7 @@ impl Playing {
                 "duration" => self.duration = data.as_f64().unwrap_or(0.0),
                 "pause" => self.paused = data == true,
                 "eof-reached" => self.ended = data == true,
-                "volume" => self.volume = data.as_f64().unwrap_or(self.volume),
-                "mute" => self.muted = data == true,
+                "idle-active" => self.idle = data == true,
                 "dwidth" => self.width = data.as_u64().unwrap_or(0) as u32,
                 "dheight" => self.height = data.as_u64().unwrap_or(0) as u32,
                 _ => {}
@@ -353,17 +376,19 @@ fn stamp() -> u64 {
 mod surface {
     use super::Bounds;
     use anyhow::{Context, Result};
-    use tauri::{AppHandle, Manager};
+    use tauri::{AppHandle, Emitter, Manager};
     use windows::core::w;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_CHILD, WS_CLIPCHILDREN,
-        WS_CLIPSIBLINGS, WS_DISABLED, WS_EX_NOPARENTNOTIFY,
-    };
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+    use windows::Win32::UI::WindowsAndMessaging::*;
 
     pub const SUPPORTED: bool = true;
 
-    /// A plain child window that mpv draws into. Disabled, so the keyboard stays with the interface.
+    /// The same as `--background-color` above, with blue first.
+    const BACKGROUND: COLORREF = COLORREF(0x171514);
+
+    /// A plain child window that mpv draws into. It never takes the keyboard from the interface, and tells it about
+    /// clicks. mpv's own window in it does not take part in any of this.
     #[derive(Clone, Copy)]
     pub struct Surface(isize);
 
@@ -399,28 +424,47 @@ mod surface {
     pub async fn create(app: &AppHandle) -> Result<Surface> {
         let parent = app.get_webview_window("main").context("no window")?.hwnd()?.0 as isize;
         let (send, made) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
         app.run_on_main_thread(move || {
-            let style = WS_CHILD | WS_DISABLED | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
-            // SAFETY: STATIC is a class built into Windows, and the parent is our own main window.
+            // SAFETY: the parent is our own main window, and `answer` frees the handle together with the window.
             let window = unsafe {
-                CreateWindowExW(
-                    WS_EX_NOPARENTNOTIFY,
-                    w!("STATIC"),
-                    w!(""),
-                    style,
-                    0,
-                    0,
-                    1,
-                    1,
-                    Some(HWND(parent as *mut _)),
-                    None,
-                    None,
-                    None,
-                )
+                let class = WNDCLASSW {
+                    lpfnWndProc: Some(answer),
+                    lpszClassName: w!("TagAppenderVideo"),
+                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                    hbrBackground: CreateSolidBrush(BACKGROUND),
+                    ..Default::default()
+                };
+                // Does nothing if a player was there before.
+                RegisterClassW(&class);
+                let style = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+                let parent = Some(HWND(parent as *mut _));
+                CreateWindowExW(WS_EX_NOPARENTNOTIFY, class.lpszClassName, w!(""), style, 0, 0, 1, 1, parent, None, None, None)
+                    .inspect(|window| {
+                        SetWindowLongPtrW(*window, GWLP_USERDATA, Box::into_raw(Box::new(handle)) as isize);
+                    })
             };
             let _ = send.send(window.map(|w| Surface(w.0 as isize)));
         })?;
         Ok(made.await??)
+    }
+
+    unsafe extern "system" fn answer(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let app = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut AppHandle;
+        match message {
+            WM_LBUTTONDOWN => {
+                if let Some(app) = app.as_ref() {
+                    let _ = app.emit("tap", ());
+                }
+                return LRESULT(0);
+            }
+            WM_NCDESTROY if !app.is_null() => {
+                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                drop(Box::from_raw(app));
+            }
+            _ => {}
+        }
+        DefWindowProcW(window, message, wparam, lparam)
     }
 }
 
@@ -470,6 +514,15 @@ mod tests {
             }
             let shape = |p: &Playing| (p.duration > 0.0, p.width > 0, p.height > 0);
             assert_eq!(shape(&playing.lock().unwrap()), (true, true, true));
+            // Ending does not pause. That could hit the next file, which then would not start.
+            link.commands.send(json!({ "command": ["seek", 99, "absolute-percent"] })).unwrap();
+            let start = Instant::now();
+            while !playing.lock().unwrap().ended {
+                assert!(start.elapsed() < wait, "{:?}", playing.lock().unwrap());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!playing.lock().unwrap().paused);
             // The next file has the same length and size.
             *playing.lock().unwrap() = Playing::default();
             link.commands.send(json!({ "command": ["loadfile", file, "replace"] })).unwrap();

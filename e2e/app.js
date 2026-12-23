@@ -73,7 +73,8 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
         .usingServer(`http://127.0.0.1:${port}/`)
         .build()
     } catch (e) {
-      if (tries > 40 || !/ECONNREFUSED/.test(String(e))) {
+      // The driver starts another one, and hangs up until that one answers.
+      if (tries > 40 || !/ECONNREFUSED|ECONNRESET/.test(String(e))) {
         driverProcess.kill()
         throw e
       }

@@ -530,10 +530,7 @@ fn perform(app: &App, what: &str, done: impl Fn(&str) -> String, units: &[Unit],
     if units.is_empty() {
         return Ok(Summary::default());
     }
-    if units.iter().any(|u| !u.relocated.is_empty()) {
-        // Windows cannot move a file that is being played.
-        app.handle.state::<Player>().release();
-    }
+    app.handle.state::<Player>().release(units.iter().flat_map(|u| &u.steps).flat_map(Step::paths));
     let mut label = done(what);
     let id = app.store().begin_operation(&label, units)?;
     let outcome = ops::run(units, &job.cancel, |done| job.progress(done, units.len()));
@@ -580,8 +577,8 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
     run(app, |app| {
         let last = app.store().last_operation()?.context("There is nothing to undo.")?;
         app.work(&format!("Undoing: {}", last.label), |job| {
-            app.handle.state::<Player>().release();
             let units = app.store().operation(last.id)?;
+            app.handle.state::<Player>().release(units.iter().flatten().flat_map(Step::paths));
             app.store().reopen_operation(last.id)?;
             let undone = ops::undo(&units, |done| job.progress(done, units.len()));
             app.store().finish_undo(&last, units.len(), &undone.left)?;
@@ -791,9 +788,7 @@ pub async fn import_lists(app: AppHandle) -> Reply<Option<i64>> {
 pub async fn play(app: AppHandle, id: Id) -> Reply<()> {
     let path = path_of(&app.state::<App>(), id).map_err(|e| e.to_string())?;
     let settings = app.state::<App>().store().settings().unwrap_or_default();
-    let volume = settings.get("volume").and_then(Value::as_f64).unwrap_or(100.0);
-    let muted = settings.get("muted").and_then(Value::as_bool).unwrap_or(false);
-    app.state::<Player>().open(&path, volume, muted).await.map_err(|e| format!("{e:#}"))
+    app.state::<Player>().open(&path, &settings).await.map_err(|e| format!("{e:#}"))
 }
 
 /// This and `stop_player` are not async, so they take effect in the order they were sent.
@@ -804,12 +799,7 @@ pub fn player_bounds(app: AppHandle, bounds: Option<Bounds>) {
 
 #[tauri::command]
 pub async fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()> {
-    let set = |name: &str| app.state::<Player>().send(&["set_property".into(), name.into(), value.clone()]);
-    match name.as_str() {
-        "pause" | "volume" | "mute" | "time-pos" | "speed" => set(&name),
-        _ => return Err(format!("unknown player setting {name}")),
-    }
-    Ok(())
+    app.state::<Player>().set(&name, value).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

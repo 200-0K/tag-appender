@@ -63,7 +63,8 @@
     // Range inputs use the arrow keys themselves, and a focused button uses Enter.
     if (target.matches('input') || (name === 'Enter' && target.matches('button'))) return
     const action = ctrl && !name.startsWith('Arrow') ? withCtrl[name] : plain[name]
-    if (!action || e.altKey) return
+    // With Shift, the arrow keys belong to the player.
+    if (!action || e.altKey || (e.shiftKey && name.startsWith('Arrow'))) return
     e.preventDefault()
     action()
   }

@@ -180,12 +180,15 @@ export interface Playing {
   duration: number
   paused: boolean
   ended: boolean
-  volume: number
-  muted: boolean
+  /** Nothing is open, because the file is being moved or was let go of. */
+  idle: boolean
   width: number
   height: number
   error: string | null
 }
+
+/** All but the first two stay as they are for the next file. */
+export type PlayerSetting = 'pause' | 'time' | 'volume' | 'muted' | 'loop' | 'speed'
 
 export const api = {
   boot: () => invoke<Boot>('boot'),
@@ -226,8 +229,7 @@ export const api = {
 
   play: (id: number) => invoke<void>('play', { id }),
   playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
-  playerSet: (name: 'pause' | 'volume' | 'mute' | 'time-pos', value: number | boolean) =>
-    invoke<void>('player_set', { name, value }),
+  playerSet: (name: PlayerSetting, value: number | boolean) => invoke<void>('player_set', { name, value }),
   stopPlayer: () => invoke<void>('stop_player'),
   maximizeButton: (bounds: Bounds) => invoke<void>('maximize_button', { bounds }),
 
@@ -239,6 +241,8 @@ interface Events {
   library: Library
   job: Job | null
   player: Playing
+  /** A click on the video, which is a window of its own above the interface. */
+  tap: null
   update: number
   /** What the mouse does on the maximize button, where only Windows can see it. */
   maximize: 'over' | 'out' | 'click'

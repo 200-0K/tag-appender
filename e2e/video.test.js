@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp, photograph } from './app.js'
+import { Key, mouse, openApp, photograph } from './app.js'
 import { png } from './samples.js'
 
 const media = (name) => fs.readFileSync(path.join(import.meta.dirname, 'media', name))
@@ -48,6 +48,16 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   it('pauses with the space bar', async () => {
     await app.key(' ')
     await app.until(() => app.has('.controls [title^="Play"]'), 'the pause')
+  })
+
+  it('plays and pauses with a click on the picture', async () => {
+    mouse(await app.middle('.screen'), 'click')
+    await app.until(() => app.has('.controls [title^="Pause"]'), 'the video to play')
+    mouse(await app.middle('.screen'), 'click')
+    await app.until(() => app.has('.controls [title^="Play"]'), 'the second click to pause it')
+    // The keyboard still belongs to the interface.
+    await app.key(' ')
+    await app.until(() => app.has('.controls [title^="Pause"]'), 'the space bar to work')
   })
 
   it('makes room for menus and dialogs', async () => {

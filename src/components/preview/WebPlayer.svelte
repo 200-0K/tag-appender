@@ -1,7 +1,8 @@
 <!-- Video and sound by the web view, for systems without the bundled player. -->
 <script lang="ts">
-  import { url, type FileInfo } from '../../lib/api'
+  import { url, type FileInfo, type PlayerSetting, type Playing } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
+  import Controls from './Controls.svelte'
 
   interface Props {
     file: FileInfo
@@ -10,36 +11,74 @@
   }
   const { file, onsize, onproblem }: Props = $props()
 
-  function setUp(media: HTMLVideoElement) {
-    media.volume = Number(app.settings.volume ?? 100) / 100
-    media.muted = app.settings.muted === true
-    media.onvolumechange = () => {
-      if (media.volume * 100 !== app.settings.volume) app.set('volume', media.volume * 100)
-      if (media.muted !== app.settings.muted) app.set('muted', media.muted)
+  let media: HTMLVideoElement
+  let now = $state.raw<Playing | null>(null)
+  /** Done here, because the web view of Linux stops after the first round of its own. */
+  let loop = false
+
+  function set(name: PlayerSetting, value: number | boolean) {
+    if (name === 'pause') value ? media.pause() : media.play().catch(() => {})
+    else if (name === 'time') media.currentTime = Number(value)
+    else if (name === 'volume') media.volume = Number(value) / 100
+    else if (name === 'muted') media.muted = value === true
+    else if (name === 'loop') loop = value === true
+    else media.playbackRate = media.defaultPlaybackRate = Number(value)
+  }
+
+  function tell() {
+    const { currentTime: time, duration, paused, ended, videoWidth: width, videoHeight: height } = media
+    const known = Number.isFinite(duration) ? duration : 0
+    now = { path: file.path, time, duration: known, paused, ended, idle: false, width, height, error: null }
+  }
+
+  function setUp(node: HTMLVideoElement) {
+    media = node
+    const usual = { volume: 100, muted: false, loop: false, speed: 1 }
+    for (const name of ['volume', 'muted', 'loop', 'speed'] as const) {
+      set(name, (app.settings[name] as number | boolean | undefined) ?? usual[name])
     }
-    media.onloadedmetadata = () => onsize({ width: media.videoWidth, height: media.videoHeight })
-    media.onerror = () => onproblem(file.path, 'This file cannot be played here.')
+    node.onloadedmetadata = () => {
+      tell()
+      onsize({ width: node.videoWidth, height: node.videoHeight })
+    }
+    node.ondurationchange = node.onpause = node.onseeked = tell
+    node.onended = () => {
+      if (!loop) return tell()
+      set('time', 0)
+      set('pause', false)
+    }
+    let frame = 0
+    const tick = () => {
+      tell()
+      if (!node.paused) frame = requestAnimationFrame(tick)
+    }
+    node.onplay = () => {
+      cancelAnimationFrame(frame)
+      tick()
+    }
+    node.onerror = () => onproblem(file.path, 'This file cannot be played here.')
     // Lets go of the file, so that it can be moved.
     return () => {
-      media.onerror = null
-      media.removeAttribute('src')
-      media.load()
+      cancelAnimationFrame(frame)
+      node.onerror = null
+      node.removeAttribute('src')
+      node.load()
     }
   }
 </script>
 
-<!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
-<video
-  src={app.boot.stream ? app.boot.stream + encodeURIComponent(file.path) : url(file.path, 'file')}
-  controls
-  autoplay
-  {@attach setUp}
-></video>
+<Controls {file} {now} {set}>
+  <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
+  <video
+    src={app.boot.stream ? app.boot.stream + encodeURIComponent(file.path) : url(file.path, 'file')}
+    autoplay
+    {@attach setUp}
+  ></video>
+</Controls>
 
 <style>
   video {
     width: 100%;
     height: 100%;
-    outline: 0;
   }
 </style>
