@@ -6,7 +6,7 @@
     theme: [
       ['dark', 'Dark'],
       ['light', 'Light'],
-      ['system', 'Same as Windows']
+      ['system', 'Same as the system']
     ],
     clash: [
       [null, 'Ask every time'],
@@ -25,6 +25,7 @@
     ['← →', 'Previous and next, with Ctrl 5 at a time'],
     ['Enter', 'Tag and go to the next file'],
     ['Ctrl+Z', 'Undo the last change'],
+    ['Space', 'Play or pause'],
     ['G', 'Switch between one file and the grid'],
     ['L', 'Show or hide the file list'],
     ['T, F', 'Find a tag, filter files'],

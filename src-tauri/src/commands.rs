@@ -149,6 +149,7 @@ pub struct Focus {
     position: Option<usize>,
     shown: usize,
     selected: usize,
+    seen: usize,
     file: Option<FileInfo>,
     /// Left out when many files are selected, because reading their tags takes a moment.
     tags: Option<TagCounts>,
@@ -227,7 +228,8 @@ fn focus(app: &App) -> Focus {
         let around = [1, 2, -1, 3];
         around.iter().filter_map(|d| library.view_id(at.checked_add_signed(*d)?)).filter_map(|id| library.row(id)).collect()
     });
-    Focus { position, shown: library.view_len(), selected: library.count(mark::SELECTED), file, tags, near }
+    let (selected, seen) = (library.count(mark::SELECTED), library.count(mark::SEEN));
+    Focus { position, shown: library.view_len(), selected, seen, file, tags, near }
 }
 
 #[tauri::command]

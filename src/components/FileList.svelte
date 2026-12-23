@@ -48,7 +48,7 @@
     {/snippet}
   </Files>
   <footer class="mute numbers">
-    <span>{plural(app.library.seen, 'file')} viewed</span>
+    <span>{plural(app.focus.seen, 'file')} viewed</span>
     <button
       class="icon-button"
       disabled={!app.library.bookmarked}

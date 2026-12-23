@@ -18,10 +18,13 @@ function memory(app) {
   if (windows) {
     const script =
       'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $($_.PrivatePageCount) $($_.Name)" }'
-    const all = execFileSync('powershell', ['-NoProfile', '-Command', script]).toString().trim().split(/\r?\n/)
+    const all = execFileSync('powershell', ['-NoProfile', '-Command', script])
+      .toString()
+      .trim()
+      .split(/\r?\n/)
     const list = all.map((l) => l.match(/^(\d+) (\d+) (\d+) (\d+) (.*)$/).slice(1))
     const mine = new Set(list.filter((p) => p[4] === 'tag-appender.exe').map((p) => p[0]))
-    for (let grown = true; grown; ) {
+    for (let grown = true; grown;) {
       grown = false
       for (const [id, parent] of list) if (mine.has(parent) && !mine.has(id)) grown = !!mine.add(id)
     }
@@ -68,7 +71,8 @@ for (const folder of process.argv.slice(2)) {
               const before = name()
               const start = performance.now()
               document.querySelector('[aria-label="Next"]').click()
-              const look = () => (name() !== before ? done(performance.now() - start) : requestAnimationFrame(look))
+              const look = () =>
+                name() !== before ? done(performance.now() - start) : requestAnimationFrame(look)
               requestAnimationFrame(look)
             })
         )
@@ -87,7 +91,9 @@ for (const folder of process.argv.slice(2)) {
             const first = document.querySelector('.row')?.textContent
             list.scrollTop = list.scrollHeight
             const look = () =>
-              document.querySelector('.row')?.textContent !== first ? done(performance.now() - start) : requestAnimationFrame(look)
+              document.querySelector('.row')?.textContent !== first
+                ? done(performance.now() - start)
+                : requestAnimationFrame(look)
             requestAnimationFrame(look)
           })
       )

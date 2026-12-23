@@ -64,6 +64,8 @@ export interface Focus {
   position: number | null
   shown: number
   selected: number
+  /** Files looked at since the folder was opened. */
+  seen: number
   file: FileInfo | null
   tags: TagCounts | null
   near: Row[]
@@ -73,7 +75,6 @@ export interface Library {
   total: number
   shown: number
   tagged: number
-  seen: number
   bookmarked: number
   scanning: boolean
   unreadable: string[]

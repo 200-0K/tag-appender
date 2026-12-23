@@ -184,7 +184,7 @@ fn tiff(file: &mut (impl Read + Seek), head: &[u8], found: &mut Previews) -> Res
         let count = u16_at(&count, 0);
         let Ok(table) = read_at(file, at + 2, count * 12 + 4) else { continue };
         let (mut start, mut len, mut compression) = ((0, 0), (0, 0), 0);
-        for entry in table[..count as usize * 12].chunks_exact(12) {
+        for entry in table[..count as usize * 12].as_chunks::<12>().0 {
             let (tag, kind, count) = (u16_at(entry, 0), u16_at(entry, 2), u32_at(entry, 4));
             let value = if kind == 3 { u16_at(entry, 8) } else { u32_at(entry, 8) };
             match tag {

@@ -75,8 +75,8 @@ unsafe fn pixels(bitmap: HBITMAP) -> Result<DynamicImage> {
     ReleaseDC(None, screen);
     ensure!(rows == h, "Windows returned no picture.");
     // Pictures without transparency leave the fourth byte empty.
-    let opaque = about.bmBitsPixel < 32 || data.chunks_exact(4).all(|p| p[3] == 0);
-    for p in data.chunks_exact_mut(4) {
+    let opaque = about.bmBitsPixel < 32 || data.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+    for p in data.as_chunks_mut::<4>().0 {
         p.swap(0, 2);
         if opaque {
             p[3] = 255;

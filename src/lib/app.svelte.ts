@@ -62,12 +62,19 @@ class App {
     total: 0,
     shown: 0,
     tagged: 0,
-    seen: 0,
     bookmarked: 0,
     scanning: false,
     unreadable: []
   })
-  focus = $state.raw<Focus>({ position: null, shown: 0, selected: 0, file: null, tags: null, near: [] })
+  focus = $state.raw<Focus>({
+    position: null,
+    shown: 0,
+    selected: 0,
+    seen: 0,
+    file: null,
+    tags: null,
+    near: []
+  })
   filter = $state.raw<Filter>(NO_FILTER)
   /** Goes up whenever the visible rows have to be read again. */
   version = $state(0)
