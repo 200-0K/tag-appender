@@ -129,6 +129,8 @@ describe('any language', () => {
     fs.writeFileSync(path.join(app.root, mac.replace('png', 'txt')), `${mac.slice(0, -4)},猫`)
     await app.clickText(mac, '.row')
     await app.waitForFile(mac)
+    // The file may be open already. Then its tags follow a moment after the click.
+    await app.until(async () => Object.keys(await app.marks()).length === 2, 'its tags')
     assert.deepEqual(await app.marks(), { 猫: 'all', ガギグ: 'all' })
   })
 
