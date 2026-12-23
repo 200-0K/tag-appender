@@ -10,7 +10,7 @@
     "build:ui": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "vitest run src",
-    "test:app": "node --test --test-concurrency=1 e2e/*.test.js",
+    "test:app": "node --test --test-concurrency=1 --test-timeout=60000 e2e/*.test.js",
     "format": "prettier --write src e2e scripts && cargo fmt",
     "mpv": "node scripts/mpv.js"
   },
