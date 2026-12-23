@@ -6,7 +6,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: [claude/quirky-euler-48mo4w]
 
 permissions:
   contents: read

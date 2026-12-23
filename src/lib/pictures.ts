@@ -20,12 +20,12 @@ export function picture(file: Row): Promise<HTMLImageElement> {
 }
 
 /**
- * Prepares the files that probably come next and lets go of all others. A photo takes around 50 MB once
- * it is decoded, so only a few are kept. Converting takes real work, so that is done for the closest ones.
+ * Prepares the files on either side and lets go of all others. A photo takes around 50 MB once it is decoded,
+ * and more than one in each direction was measured to save no time that anyone would notice.
  */
 export function prepare(current: Row | null, near: readonly Row[]) {
-  const wanted = near.filter((f, i) =>
-    f.viewer === 'converted' ? i < 2 : f.viewer === 'native' && !/\.gif$/i.test(f.name)
+  const wanted = near.filter(
+    (f) => f.viewer === 'converted' || (f.viewer === 'native' && !/\.gif$/i.test(f.name))
   )
   forget(new Set([current, ...wanted].map((f) => f?.path)))
   for (const file of wanted) picture(file).catch(() => {})

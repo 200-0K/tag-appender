@@ -49,7 +49,7 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
         let picture = view(path)?;
         Ok::<_, anyhow::Error>(image::load_from_memory(&picture.bytes)?)
     })?;
-    encode(image.thumbnail(size, size))
+    encode(if image.width().max(image.height()) > size { image.thumbnail(size, size) } else { image })
 }
 
 /// Opens pictures with the codecs installed in Windows, which is how HEIC photos are read.

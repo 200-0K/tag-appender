@@ -223,10 +223,8 @@ fn focus(app: &App) -> Focus {
         });
     }
     let tags = if ids.len() <= TAGS_READ_AT_ONCE { ops::count_tags(&library, &ids, || false) } else { None };
-    // More of the files that usually come next than of the previous ones.
     let near = position.map_or(vec![], |at| {
-        let around = [1, 2, -1, 3];
-        around.iter().filter_map(|d| library.view_id(at.checked_add_signed(*d)?)).filter_map(|id| library.row(id)).collect()
+        [1, -1].iter().filter_map(|d| library.view_id(at.checked_add_signed(*d)?)).filter_map(|id| library.row(id)).collect()
     });
     let (selected, seen) = (library.count(mark::SELECTED), library.count(mark::SEEN));
     Focus { position, shown: library.view_len(), selected, seen, file, tags, near }

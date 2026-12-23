@@ -2,7 +2,7 @@ name: Compare with the old version
 on:
   push:
     branches: [claude/quirky-euler-48mo4w]
-    paths: ['compare/**', '.github/workflows/compare.yml']
+    paths: ['compare/run']
 jobs:
   windows:
     runs-on: windows-latest
@@ -29,6 +29,6 @@ jobs:
           foreach ($round in 1..2) {
             foreach ($n in 10000, 100000, 1000000) {
               node scripts/measure.js D:/many/$n
-              Push-Location ../old; node old.cjs (Resolve-Path .).Path D:/many/$n 100; Pop-Location
+              Push-Location ../old; node old.cjs (Resolve-Path .).Path D:/many/$n 100 "$env:GITHUB_WORKSPACE/scripts"; Pop-Location
             }
           }
