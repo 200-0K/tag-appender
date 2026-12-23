@@ -32,11 +32,13 @@ export async function play(file: Row, length: number, type: string) {
 
   const element = document.createElement('canvas')
   const context = element.getContext('2d')!
+  /** Tells when the next picture is due. */
   function draw(image: VideoFrame) {
+    const next = performance.now() + pause(image.duration)
     context.clearRect(0, 0, element.width, element.height)
     context.drawImage(image, 0, 0)
     image.close()
-    return performance.now() + pause(image.duration)
+    return next
   }
 
   async function run(next: number) {

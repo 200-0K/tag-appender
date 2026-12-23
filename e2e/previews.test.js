@@ -195,7 +195,9 @@ describe('previews', () => {
       assert.deepEqual(await app.run(() => window.seen), [red, green, blue, red])
     } else {
       assert.deepEqual(await picture(app), [1600, 1200])
-      assert.deepEqual(await app.run(() => window.seen), [red, 'img'])
+      // On a quick machine, the whole file can be there before its first picture is.
+      const seen = await app.run(() => window.seen)
+      assert.ok(['img', `${red} img`].includes(seen.join(' ')), seen.join(' '))
       assert.equal(await app.run(() => window.size), moving.length, 'the whole file')
     }
   })

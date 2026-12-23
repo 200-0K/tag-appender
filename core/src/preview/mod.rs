@@ -5,11 +5,12 @@ mod embedded;
 mod psd;
 #[cfg(windows)]
 mod shell;
+mod svg;
 
 use crate::formats;
 use crate::tagfile::split_name;
-use anyhow::{Context, Result};
-use decode::{is_large, Open, Packed, Size};
+use anyhow::{ensure, Context, Result};
+use decode::{is_large, within, Open, Packed, Size};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
@@ -17,6 +18,7 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
+use svg::Drawing;
 
 /// A picture in a format the web view knows.
 #[derive(Debug)]
@@ -39,6 +41,7 @@ pub enum View {
 enum Source {
     Packed(Picture),
     Moving(ImageFormat),
+    Drawing(Drawing),
     /// The direction the picture has to be turned in is written elsewhere in the file.
     Turned(Picture, Orientation),
     Open(Open),
@@ -65,6 +68,11 @@ pub fn view(path: &Path, screen: Size) -> Result<View> {
             }
         }
         Source::Moving(format) => return Ok(View::Moving { mime: format.to_mime_type(), bytes: path.metadata()?.len() }),
+        Source::Drawing(drawing) => {
+            let whole = drawing.size();
+            let size = if is_large(whole, screen) { within(whole, screen) } else { whole };
+            return Ok(View::Pixels { image: drawing.whole(size)?, whole });
+        }
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(Some(screen), turn)?,
         Source::Open(open) => open,
     };
@@ -78,10 +86,14 @@ fn pixels(open: Open, screen: Size) -> View {
 }
 
 /// Every pixel of a picture, to look at parts of it closely.
-pub struct Whole(Open);
+pub enum Whole {
+    Pixels(Open),
+    Drawing(Drawing),
+}
 
 pub fn whole(path: &Path) -> Result<Whole> {
-    Ok(Whole(match source(path)? {
+    Ok(Whole::Pixels(match source(path)? {
+        Source::Drawing(drawing) => return Ok(Whole::Drawing(drawing)),
         Source::Packed(picture) => Packed::new(&picture.bytes)?.open(None, Orientation::NoTransforms)?,
         Source::Moving(_) => decode::first(path)?,
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(None, turn)?,
@@ -92,7 +104,14 @@ pub fn whole(path: &Path) -> Result<Whole> {
 impl Whole {
     /// The part that starts at `at`. It is smaller at the edge of the picture.
     pub fn part(&self, at: Size, size: Size) -> Result<RgbaImage> {
-        Ok(self.0.part(at, size)?.into_rgba8())
+        match self {
+            Whole::Pixels(open) => Ok(open.part(at, size)?.into_rgba8()),
+            Whole::Drawing(drawing) => {
+                let (w, h) = drawing.size();
+                ensure!(at.0 < w && at.1 < h && size.0 > 0 && size.1 > 0, "This is outside of the picture.");
+                drawing.draw(1.0, at, (size.0.min(w - at.0), size.1.min(h - at.1)))
+            }
+        }
     }
 }
 
@@ -100,6 +119,11 @@ fn source(path: &Path) -> Result<Source> {
     let name = path.file_name().unwrap_or_default().as_encoded_bytes();
     let extension = split_name(name).1.to_ascii_lowercase();
     let found = match extension.as_slice() {
+        b"svg" => {
+            let bytes = fs::read(path)?;
+            let drawing = (bytes.len() > svg::LARGE).then(|| Drawing::open(&bytes).ok()).flatten();
+            return Ok(drawing.map_or_else(|| Source::Packed(Picture { mime: formats::mime(b"svg"), bytes }), Source::Drawing));
+        }
         e if formats::mime(e).starts_with("image/") => {
             return Ok(match decode::animation(path)? {
                 Some(format) => Source::Moving(format),
@@ -135,6 +159,7 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
             (Err(e), _) => return Err(e),
         },
         Source::Moving(_) => decode::first(path)?,
+        Source::Drawing(drawing) => return encode(drawing.whole(within(drawing.size(), (size, size)))?.into()),
         Source::Turned(p, turn) => Packed::new(&p.bytes)?.open(limit, turn)?,
         Source::Open(open) => open,
     };

@@ -505,3 +505,47 @@ fn animations_are_left_to_the_web_view() {
     }
     assert_eq!(image::load_from_memory(&thumbnail(&path, 10).unwrap().bytes).unwrap().dimensions(), (10, 5));
 }
+
+#[test]
+fn large_drawings_do_not_burden_the_web_view() {
+    let dir = Dir::new();
+    let drawing = |inside: &str, more: usize| {
+        format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 2000">{inside}<!--{}--></svg>"##, " ".repeat(more))
+    };
+    // Red on the left and half see-through blue on the right, with a green line across all of it.
+    let inside = r##"<path d="M0 0h1500v2000h-1500z" fill="#f00"/><path d="M1500 0h1500v2000h-1500z" fill="#00f" opacity=".5"/>
+        <path d="M0 0L3000 2000" stroke="#0f0" stroke-width="40"/><image href="/etc/hostname" width="50" height="50"/>"##;
+    let small = dir.file("small.svg", drawing(inside, 0).as_bytes());
+    assert!(matches!(view(&small, (600, 600)), Ok(View::File(p)) if p.mime == "image/svg+xml"));
+
+    let large = dir.file("large.svg", drawing(inside, 600 << 10).as_bytes());
+    let (image, size) = seen(&large, (600, 600));
+    let image = image.into_rgba8();
+    assert_eq!((image.dimensions(), size), ((600, 400), (3000, 2000)));
+    for y in 0..400 {
+        let far = |x: u32| (x as f32 / 1.5 - y as f32).abs() > 8.0;
+        assert!(!far(100) || image[(100, y)].0 == [255, 0, 0, 255], "{y}: {:?}", image[(100, y)]);
+        assert!(!far(500) || matches!(image[(500, y)].0, [0, 0, 255, 127..=128]), "{y}: {:?}", image[(500, y)]);
+    }
+    assert_eq!(image[(300, 200)].0, [0, 255, 0, 255]);
+
+    let whole = whole(&large).unwrap();
+    let part = whole.part((1400, 900), (512, 512)).unwrap();
+    assert_eq!((part[(0, 300)].0, part[(100, 100)].0, part.dimensions()), ([255, 0, 0, 255], [0, 255, 0, 255], (512, 512)));
+    assert_eq!(whole.part((2900, 1900), (512, 512)).unwrap().dimensions(), (100, 100));
+    assert!(whole.part((3000, 0), (512, 512)).is_err());
+    assert_eq!(image::load_from_memory(&thumbnail(&large, 90).unwrap().bytes).unwrap().dimensions(), (90, 60));
+
+    // The web view knows best which font has these letters.
+    let letters = dir.file("letters.svg", drawing("<text x='9' y='99' font-size='80'>Tag \u{e000}</text>", 600 << 10).as_bytes());
+    assert!(matches!(view(&letters, (600, 600)), Ok(View::File(_))));
+
+    // What cannot be read here is left to the web view, which says so if it cannot either.
+    let cut = dir.file("cut.svg", &drawing(inside, 600 << 10).as_bytes()[..590 << 10]);
+    let deep = dir.file("deep.svg", drawing(&"<g>".repeat(300_000), 0).as_bytes());
+    let nested = dir.file("nested.svg", drawing(&("<g>".repeat(90_000) + &"</g>".repeat(90_000)), 0).as_bytes());
+    for path in [&cut, &deep, &nested] {
+        let _ = (view(path, (600, 600)), thumbnail(path, 90));
+    }
+    assert!(matches!(view(&cut, (600, 600)), Ok(View::File(_))));
+}

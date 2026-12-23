@@ -24,7 +24,7 @@ pub fn room(bytes: usize) -> Result<Vec<u8>> {
     bytemuck::allocation::try_zeroed_vec(bytes).ok().context("There is not enough memory for this picture.")
 }
 
-fn check_size((w, h): Size) -> Result<()> {
+pub fn check_size((w, h): Size) -> Result<()> {
     ensure!(w > 0 && h > 0 && w as u64 * h as u64 <= MAX_PIXELS, "This picture is too large to show.");
     Ok(())
 }
