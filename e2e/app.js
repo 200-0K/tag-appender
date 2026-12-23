@@ -159,7 +159,9 @@ class Driven {
   /** Also makes the test fail if something went wrong in the page without being seen. */
   async close({ keep = false } = {}) {
     const errors = await this.run(() => window.errors ?? []).catch(() => [])
-    await this.driver.quit().catch(() => {})
+    // Like a user. The driver alone can leave the app running, and the next one would wait for its data.
+    await this.click('.buttons [title="Close"]').catch(() => {})
+    await this.untilEnded().finally(() => this.driver.quit().catch(() => {}))
     this.driverProcess.kill()
     await sleep(windows ? 500 : 100)
     if (!keep) fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5 })
@@ -192,6 +194,15 @@ class Driven {
       }
       await sleep(20)
     }
+  }
+
+  untilEnded() {
+    const ended = () =>
+      this.run(() => true).then(
+        () => false,
+        () => true
+      )
+    return this.until(ended, 'the app to end')
   }
 
   has(selector) {

@@ -15,14 +15,7 @@ describe('the window', () => {
       assert.ok(await app.run(() => document.querySelector('main').inert))
       // The app may be gone before it answers.
       await app.click('.buttons [title="Close"]').catch(() => {})
-      const ended = () =>
-        app
-          .run(() => true)
-          .then(
-            () => false,
-            () => true
-          )
-      await app.until(ended, 'the app to end')
+      await app.untilEnded()
     } finally {
       await app.close()
     }
