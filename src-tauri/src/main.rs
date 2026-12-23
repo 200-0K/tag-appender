@@ -140,7 +140,7 @@ fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
         messages.extend(found.problems.into_iter().map(|p| format!("Could not bring over {p}")));
     }
     for cut_short in store.interrupted()? {
-        let steps = ops::recover(store.operation(cut_short.id)?);
+        let steps = ops::recover(store.operation(cut_short.id)?, cut_short.process);
         store.replace_steps(cut_short.id, &steps)?;
         if !steps.is_empty() {
             messages.push(format!(

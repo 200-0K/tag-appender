@@ -26,7 +26,7 @@ CREATE TABLE workspace (
   move_to TEXT, move_on INTEGER NOT NULL DEFAULT 0, list_id INTEGER REFERENCES tag_list ON DELETE SET NULL,
   auto_tag TEXT NOT NULL DEFAULT '');
 CREATE TABLE bookmark (path TEXT PRIMARY KEY) WITHOUT ROWID;
-CREATE TABLE operation (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, state TEXT NOT NULL);
+CREATE TABLE operation (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, state TEXT NOT NULL, process INTEGER NOT NULL);
 CREATE TABLE step (
   operation_id INTEGER NOT NULL REFERENCES operation ON DELETE CASCADE, unit INTEGER NOT NULL, seq INTEGER NOT NULL,
   kind TEXT NOT NULL, a TEXT NOT NULL, b TEXT, PRIMARY KEY (operation_id, unit, seq)) WITHOUT ROWID;
@@ -81,6 +81,14 @@ pub struct HistoryItem {
     pub label: String,
     /// Whether undoing this failed in part before.
     pub tried: bool,
+}
+
+/// An operation that was cut short, for example by a power failure.
+pub struct Interrupted {
+    pub id: i64,
+    pub label: String,
+    /// The process that worked on it.
+    pub process: u32,
 }
 
 impl Store {
@@ -338,7 +346,8 @@ impl Store {
 
     pub fn begin_operation(&mut self, label: &str, units: &[Unit]) -> Result<i64> {
         self.in_transaction(|tx| {
-            tx.execute("INSERT INTO operation (label, state) VALUES (?, 'running')", [label])?;
+            let process = std::process::id();
+            tx.execute("INSERT INTO operation (label, state, process) VALUES (?, 'running', ?)", params![label, process])?;
             let id = tx.last_insert_rowid();
             let mut insert = tx.prepare("INSERT INTO step VALUES (?, ?, ?, ?, ?, ?)")?;
             for (unit, steps) in units.iter().map(|u| &u.steps).enumerate() {
@@ -374,7 +383,7 @@ impl Store {
 
     /// Undoing is as interruptible as doing, so it is marked the same way.
     pub fn reopen_operation(&self, id: i64) -> Result<()> {
-        self.db.execute("UPDATE operation SET state = 'running' WHERE id = ?", [id])?;
+        self.db.execute("UPDATE operation SET state = 'running', process = ? WHERE id = ?", [std::process::id() as i64, id])?;
         Ok(())
     }
 
@@ -413,9 +422,9 @@ impl Store {
     }
 
     /// Operations cut short by a crash or power loss.
-    pub fn interrupted(&self) -> Result<Vec<HistoryItem>> {
-        let mut query = self.db.prepare("SELECT id, label FROM operation WHERE state = 'running' ORDER BY id")?;
-        let rows = query.query_map([], |r| Ok(HistoryItem { id: r.get(0)?, label: r.get(1)?, tried: false }))?;
+    pub fn interrupted(&self) -> Result<Vec<Interrupted>> {
+        let mut query = self.db.prepare("SELECT id, label, process FROM operation WHERE state = 'running' ORDER BY id")?;
+        let rows = query.query_map([], |r| Ok(Interrupted { id: r.get(0)?, label: r.get(1)?, process: r.get(2)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

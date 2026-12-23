@@ -73,7 +73,7 @@ jobs:
       - name: Test the app on Windows
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
         run: |
-          $env:NATIVE_DRIVER = "$env:EDGEWEBDRIVER\msedgedriver.exe"
+          $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1
           npm run test:app
 
       - uses: actions/upload-artifact@v6

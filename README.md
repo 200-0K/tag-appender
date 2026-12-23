@@ -81,7 +81,7 @@ npm run build    # makes the installer
 | `src` | The interface, written with Svelte |
 | `e2e` | Tests that use the real app like a person would |
 
-Tests: `cargo test --workspace`, `npm test`, and `npm run test:app` after `npx tauri build --debug --no-bundle`. The last one needs `tauri-driver` (`cargo install tauri-driver`).
+Tests: `cargo test --workspace`, `npm test`, and `npm run test:app` after `npx tauri build --debug --no-bundle`. The last one needs `tauri-driver` (`cargo install tauri-driver`), and on Windows also `$env:NATIVE_DRIVER = ./scripts/edge-driver.ps1` in PowerShell.
 
 To support another file type, add it to the table in `core/src/formats.rs`. If it needs a converter of its own, add that in `core/src/preview`.
 

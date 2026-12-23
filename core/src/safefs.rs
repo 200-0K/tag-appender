@@ -115,7 +115,26 @@ pub fn same_name(a: &OsStr, b: &OsStr) -> bool {
 fn temp_beside(path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".tag-appender-{}-{n}.tmp", std::process::id()))
+    path.with_file_name(format!("{}{n}{TEMP_END}", temp_start(std::process::id())))
+}
+
+const TEMP_END: &str = ".tmp";
+
+fn temp_start(process: u32) -> String {
+    format!(".tag-appender-{process}-")
+}
+
+/// Removes the unfinished files that a process left in a folder when it was cut short.
+pub fn remove_unfinished(folder: &Path, process: u32) -> io::Result<()> {
+    let start = temp_start(process);
+    for entry in fs::read_dir(folder)?.flatten() {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|n| n.strip_prefix(&start)?.strip_suffix(TEMP_END));
+        if number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

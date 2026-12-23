@@ -584,8 +584,14 @@ pub fn plan_return(library: &Library, id: Id, original: &Path) -> Result<Unit> {
     Ok(unit)
 }
 
-/// After a crash, keeps only the steps that really happened, so that they can still be undone.
-pub fn recover(units: Vec<Vec<Step>>) -> Vec<Vec<Step>> {
+/// After a crash, removes what the process had not finished and keeps only the steps that really happened, so that
+/// they can still be undone.
+pub fn recover(units: Vec<Vec<Step>>, process: u32) -> Vec<Vec<Step>> {
+    let folders: HashSet<&Path> = units.iter().flatten().flat_map(Step::folders).collect();
+    for folder in folders {
+        // The folder may be gone or on a drive that is not connected. Then there is nothing to tidy up.
+        let _ = safefs::remove_unfinished(folder, process);
+    }
     let happened = |mut steps: Vec<Step>| {
         // Steps run in order, so everything before the last visible one happened too.
         let count = steps.iter().rposition(Step::happened).map_or(0, |at| at + 1);
@@ -621,6 +627,15 @@ impl Step {
             }
             Step::Recycle { path } => restore(path),
         }
+    }
+
+    /// The folders it writes to.
+    fn folders(&self) -> impl Iterator<Item = &Path> {
+        let paths = match self {
+            Step::Write { path, .. } | Step::Recycle { path } => [Some(path), None],
+            Step::Move { from, to } => [Some(from), Some(to)],
+        };
+        paths.into_iter().flatten().filter_map(|p| p.parent())
     }
 
     fn happened(&self) -> bool {

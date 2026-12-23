@@ -318,11 +318,22 @@ fn a_crash_at_any_step_can_be_undone() {
                 Step::Recycle { path } => fs::remove_file(path).unwrap(),
             }
         }
+        // Files it was still writing, in both folders, and similar ones that are none of its business.
+        let own = std::process::id();
+        for name in [format!(".tag-appender-{own}-7.tmp"), format!("done/.tag-appender-{own}-8.tmp")] {
+            fs::write(w.root.join(name), "half").unwrap();
+        }
+        let foreign = [format!(".tag-appender-{}-7.tmp", own + 1), format!(".tag-appender-{own}-notes.tmp")];
+        foreign.iter().for_each(|name| fs::write(w.root.join(name), "").unwrap());
         // Next start: work out what happened, then undo it.
-        assert_eq!(w.store.interrupted().unwrap().len(), 1);
-        let left = ops::recover(w.store.operation(id).unwrap());
+        let cut_short = w.store.interrupted().unwrap();
+        assert_eq!(cut_short.iter().map(|o| o.id).collect::<Vec<_>>(), [id]);
+        let left = ops::recover(w.store.operation(id).unwrap(), cut_short[0].process);
         w.store.replace_steps(id, &left).unwrap();
         w.undo(id);
+        for name in foreign {
+            fs::remove_file(w.root.join(name)).expect("files of others stay");
+        }
         w.expect(&start);
         assert!(w.store.interrupted().unwrap().is_empty());
     }

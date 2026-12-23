@@ -23,7 +23,7 @@ jobs:
       - name: Measure
         shell: pwsh
         run: |
-          $env:NATIVE_DRIVER = "$env:EDGEWEBDRIVER\msedgedriver.exe"; $env:APP = "target/release/tag-appender.exe"
+          $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1; $env:APP = "target/release/tag-appender.exe"
           Copy-Item compare/old.cjs ../old/old.cjs
           node scripts/measure.js D:/many/10000 | Out-Null
           foreach ($round in 1..2) {
