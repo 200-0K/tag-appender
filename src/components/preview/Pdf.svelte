@@ -1,8 +1,9 @@
-<!-- PDF and Illustrator files, drawn page by page as they come into view. -->
+<!-- PDF and Illustrator files. Only the pages in view and right next to them are drawn and take up memory. -->
 <script lang="ts">
-  import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
+  import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
   import { url, type FileInfo } from '../../lib/api'
   import { plural } from '../../lib/format'
+  import { pdfReader } from '../../lib/pdf'
 
   const { file, onproblem }: { file: FileInfo; onproblem: (path: string, text: string) => void } = $props()
 
@@ -14,14 +15,9 @@
     let task: PDFDocumentLoadingTask | undefined
     let closed = false
     const open = async () => {
-      // Loaded on first use, because most folders have no PDF at all.
-      const [lib, worker] = await Promise.all([
-        import('pdfjs-dist'),
-        import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-      ])
+      const read = await pdfReader()
       if (closed) return
-      lib.GlobalWorkerOptions.workerSrc = worker.default
-      task = lib.getDocument({ url: url(file.path, 'file'), rangeChunkSize: 1 << 20, disableAutoFetch: true })
+      task = read(url(file.path, 'file'))
       const loaded = await task.promise
       const page = await loaded.getPage(1)
       shape = page.getViewport({ scale: 1 })
@@ -47,27 +43,43 @@
 
   function draw(number: number) {
     return (canvas: HTMLCanvasElement) => {
-      let drawing: { cancel(): void } | undefined
+      let page: PDFPageProxy | undefined
+      let drawing: RenderTask | undefined
+      let near = false
+      function clear() {
+        drawing?.cancel()
+        page?.cleanup()
+        page = undefined
+        canvas.width = canvas.height = 0
+      }
+      async function show() {
+        const found = await pdf!.getPage(number)
+        // It may have left the view meanwhile, or even come back.
+        if (!near || page) return
+        page = found
+        const scale = (canvas.clientWidth * devicePixelRatio) / page.getViewport({ scale: 1 }).width
+        const viewport = page.getViewport({ scale })
+        canvas.width = viewport.width
+        canvas.height = viewport.height
+        canvas.style.aspectRatio = `${viewport.width} / ${viewport.height}`
+        drawing = page.render({ canvas, viewport })
+        await drawing.promise
+      }
       const seen = new IntersectionObserver(
-        async ([entry]) => {
-          if (!entry?.isIntersecting || !pdf) return
-          seen.disconnect()
-          const page = await pdf.getPage(number)
-          const scale = (canvas.clientWidth * devicePixelRatio) / page.getViewport({ scale: 1 }).width
-          const viewport = page.getViewport({ scale })
-          canvas.width = viewport.width
-          canvas.height = viewport.height
-          canvas.style.aspectRatio = `${viewport.width} / ${viewport.height}`
-          const task = page.render({ canvas, viewport })
-          drawing = task
-          await task.promise.catch(() => {})
+        (changes) => {
+          const before = near
+          near = changes.at(-1)!.isIntersecting
+          if (before && !near) clear()
+          // Fails when the page leaves the view before it is finished.
+          if (!before && near) show().catch(() => {})
         },
-        { rootMargin: '400px' }
+        { root: canvas.parentElement, rootMargin: '600px' }
       )
       seen.observe(canvas)
       return () => {
         seen.disconnect()
-        drawing?.cancel()
+        near = false
+        clear()
       }
     }
   }

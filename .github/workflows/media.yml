@@ -1,4 +1,4 @@
-name: Measure large pictures
+name: Measure large media
 on:
   push:
     branches: [claude/quirky-euler-48mo4w]
@@ -11,16 +11,31 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with: { node-version: 24 }
-      - name: Build and make the pictures at the same time
+      - uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/tauri-driver*
+            target
+          key: windows-latest-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-latest-
+      - name: Build and make the files at the same time
         shell: pwsh
         run: |
-          $files = Start-Job { Set-Location $using:PWD; pip install pillow numpy 2>&1 | Out-Null; python compare/media.py D:/media 2>&1 }
-          npm ci; npm run mpv; npx tauri build --no-bundle --features webdriver; cargo install tauri-driver --locked
-          Receive-Job $files -Wait; Get-ChildItem D:/media | Select-Object Name, Length
+          $files = Start-Job { Set-Location $using:PWD; pip install pillow numpy 2>&1 | Out-Null; python compare/media.py $env:TEMP/media $env:TEMP/docs 2>&1 }
+          $video = Start-Job { choco install ffmpeg -y --no-progress 2>&1 | Out-Null; $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine'); mkdir $env:TEMP/video -Force | Out-Null; ffmpeg -loglevel error -y -f lavfi -i testsrc2=s=1920x1080:r=25 -t 60 -c:v libx264 -preset ultrafast -pix_fmt yuv420p $env:TEMP/video/fullhd.mp4 2>&1; ffmpeg -loglevel error -y -f lavfi -i testsrc2=s=3840x2160:r=25 -t 20 -c:v libx265 -preset ultrafast -pix_fmt yuv420p $env:TEMP/video/uhd.mp4 2>&1; Copy-Item $using:PWD/e2e/media/* $env:TEMP/video }
+          npm ci; npm run mpv; npx tauri build --no-bundle --features webdriver; if (-not (Get-Command tauri-driver -ErrorAction SilentlyContinue)) { cargo install tauri-driver --locked }
+          Receive-Job $files -Wait; Receive-Job $video -Wait; Get-ChildItem $env:TEMP/media, $env:TEMP/docs, $env:TEMP/video | Select-Object Name, Length
       - name: Measure
         shell: pwsh
         run: |
           $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1; $env:APP = "target/release/tag-appender.exe"
-          node scripts/measure-media.js D:/media | Out-Null
-          node scripts/measure-media.js D:/media
-          node compare/transfer.mjs D:/media
+          node scripts/measure-media.js $env:TEMP/media | Out-Null
+          "--- first look"; node scripts/measure-media.js $env:TEMP/media
+          "--- transfer"; node compare/transfer.mjs $env:TEMP/media
+          "--- every pixel"; node compare/zoom.mjs $env:TEMP/media j024.jpg j100.jpg p100.png t100.tif
+          "--- documents"; node compare/docs.mjs $env:TEMP/docs
+          "--- video"; node compare/docs.mjs $env:TEMP/video
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: media, path: e2e/screens }

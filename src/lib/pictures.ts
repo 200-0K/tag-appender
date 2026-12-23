@@ -1,6 +1,7 @@
 /** Gets pictures from the app and loads those around the current file early, so that they show at once. */
 
 import { url, type Row } from './api'
+import { pdfReader } from './pdf'
 
 /** A picture that can be put on screen right away. */
 export interface Picture {
@@ -68,6 +69,7 @@ export function prepare(current: Row | null, near: readonly Row[]) {
   const wanted = near.filter((f) => f.viewer === 'picture' && !/\.gif$/i.test(f.name))
   forget([current, ...wanted])
   for (const file of wanted) picture(file).catch(() => {})
+  if (near.some((f) => f.viewer === 'pdf')) pdfReader()
 }
 
 /** Lets go of all pictures except those of these files. */
