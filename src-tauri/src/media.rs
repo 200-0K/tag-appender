@@ -54,19 +54,21 @@ enum Kind {
 
 type Size = (u32, u32);
 
-/// Which task to do next. The file on screen comes first, and then the thumbnails asked for last.
+/// Which task to do next: the file on screen, then the ones around it, then the thumbnails asked for last.
 fn choose<'a>(
     tasks: impl DoubleEndedIterator<Item = (Kind, &'a Path)> + ExactSizeIterator,
-    on_screen: Option<&Path>,
+    wanted: &[PathBuf],
     preparing: bool,
     only_quick: bool,
 ) -> Option<usize> {
-    let rank = |(kind, path)| match kind {
+    let rank = |(kind, path): (Kind, &Path)| match kind {
         Kind::Quick(_) => only_quick.then_some(0),
         _ if only_quick => None,
-        Kind::View(_) if on_screen == Some(path) => Some(0),
-        Kind::View(_) => (!preparing).then_some(1),
-        Kind::Thumb => Some(2),
+        Kind::View(_) => {
+            let place = wanted.iter().position(|w| w == path).unwrap_or(wanted.len());
+            (place == 0 || !preparing).then_some(place)
+        }
+        Kind::Thumb => Some(usize::MAX),
     };
     tasks.enumerate().rev().filter_map(|(at, task)| Some((rank(task)?, at))).min_by_key(|(rank, _)| *rank).map(|(_, at)| at)
 }
@@ -74,7 +76,7 @@ fn choose<'a>(
 impl Queue {
     fn next(&mut self, only_quick: bool) -> Option<Task> {
         let tasks = self.tasks.iter().map(|t| (t.kind, t.path.as_path()));
-        let at = choose(tasks, self.wanted.first().map(PathBuf::as_path), self.preparing, only_quick)?;
+        let at = choose(tasks, &self.wanted, self.preparing, only_quick)?;
         Some(self.tasks.remove(at))
     }
 }
@@ -288,14 +290,19 @@ mod tests {
 
     #[test]
     fn the_file_on_screen_comes_first() {
-        let (a, b) = (Path::new("a"), Path::new("b"));
-        let tasks = [(Kind::View(None), b), (Kind::Thumb, a), (Kind::View(None), a), (Kind::Thumb, b), (Kind::Quick((1, 1)), a)];
-        let next = |on_screen, preparing, only_quick| choose(tasks.into_iter(), on_screen, preparing, only_quick);
-        assert_eq!(next(Some(b), true, false), Some(0));
-        assert_eq!(next(None, false, false), Some(2));
-        assert_eq!(next(None, true, false), Some(3), "pictures are prepared one at a time");
-        assert_eq!(next(None, true, true), Some(4));
-        assert_eq!(choose([].into_iter(), None, false, false), None);
+        let [a, b, c] = ["a", "b", "c"].map(PathBuf::from);
+        let tasks =
+            [(Kind::View(None), &a), (Kind::View(None), &b), (Kind::Thumb, &a), (Kind::Thumb, &c), (Kind::Quick((1, 1)), &c)];
+        let next = |wanted: &[&PathBuf], preparing, only_quick| {
+            let wanted: Vec<_> = wanted.iter().copied().cloned().collect();
+            choose(tasks.iter().map(|(kind, path)| (*kind, path.as_path())), &wanted, preparing, only_quick)
+        };
+        assert_eq!(next(&[&b, &a], false, false), Some(1));
+        assert_eq!(next(&[&c, &a, &b], false, false), Some(0), "the next file before the one after it");
+        assert_eq!(next(&[&c, &a, &b], true, false), Some(3), "one at a time, and the latest thumbnail meanwhile");
+        assert_eq!(next(&[&b], true, false), Some(1), "the file on screen does not wait");
+        assert_eq!(next(&[&c], false, true), Some(4));
+        assert_eq!(choose([].into_iter(), &[], false, false), None);
     }
 
     #[test]
