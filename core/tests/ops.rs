@@ -1,0 +1,347 @@
+//! What happens to real files when tagging, renaming, moving and undoing.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use tag_core::edit::Edit;
+use tag_core::library::{scan, Id, Library};
+use tag_core::ops::{self, Clash, Plan, Request, Shared, Step};
+use tag_core::store::Store;
+use tag_core::tagfile::split;
+
+struct World {
+    dir: tempfile::TempDir,
+    library: Library,
+    store: Store,
+}
+
+impl World {
+    /// Files are given as `name=content`. `done/` is where files are moved to.
+    fn new(files: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("done")).unwrap();
+        for f in files {
+            let (name, content) = f.split_once('=').unwrap_or((f, f));
+            fs::write(dir.path().join(name), content).unwrap();
+        }
+        let mut library = Library::default();
+        scan(dir.path(), false, &AtomicBool::new(false), |l, _| library = l).unwrap();
+        World { dir, library, store: Store::in_memory().unwrap() }
+    }
+
+    fn id(&self, name: &str) -> Id {
+        self.library.find(&self.dir.path().join(name)).unwrap_or_else(|| panic!("{name} is not listed"))
+    }
+
+    fn request(&self, names: &[&str], tags: Option<&str>, moving: bool) -> Request {
+        Request {
+            ids: names.iter().map(|n| self.id(n)).collect(),
+            edit: tags.map(|t| Edit::Set { on: split(t), keep: vec![] }),
+            move_to: moving.then(|| self.dir.path().join("done")),
+            ..Default::default()
+        }
+    }
+
+    fn plan(&self, request: &Request) -> Plan {
+        ops::plan(&self.library, request).unwrap()
+    }
+
+    fn run(&mut self, request: &Request) -> i64 {
+        let plan = self.plan(request);
+        assert!(!plan.needs_answer(), "{:?}", plan.questions);
+        let id = self.store.begin_operation("test", &plan.units).unwrap();
+        let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
+        assert_eq!(outcome.failed, []);
+        self.store.finish_operation(id, &[]).unwrap();
+        ops::update_library(&mut self.library, &plan.units, &outcome.failed);
+        id
+    }
+
+    fn undo(&mut self, operation: i64) {
+        let steps = self.store.operation(operation).unwrap();
+        assert_eq!(ops::undo(&steps, &mut self.library, |_| {}), Vec::<String>::new());
+    }
+
+    /// Every file with its content, folders included.
+    fn files(&self) -> BTreeMap<String, String> {
+        fn walk(dir: &Path, root: &Path, all: &mut BTreeMap<String, String>) {
+            for item in fs::read_dir(dir).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, root, all);
+                } else {
+                    let name = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
+                    all.insert(name, fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let mut all = BTreeMap::new();
+        walk(self.dir.path(), self.dir.path(), &mut all);
+        all
+    }
+
+    #[track_caller]
+    fn expect(&self, files: &[&str]) {
+        let expected: BTreeMap<_, _> = files.iter().map(|f| f.split_once('=').unwrap_or((f, f))).map(|(a, b)| (a.into(), b.into())).collect();
+        assert_eq!(self.files(), expected);
+    }
+}
+
+#[test]
+fn tagging_writes_exactly_the_selection_and_can_be_undone() {
+    let mut w = World::new(&["cat.jpg", "cat.txt=dog,park,sunny", "new.jpg"]);
+    let op = w.run(&w.request(&["cat.jpg"], Some("sunny,blurry"), false));
+    w.expect(&["cat.jpg", "cat.txt=blurry,sunny", "new.jpg"]);
+    let clear = w.run(&w.request(&["cat.jpg"], Some(""), false));
+    w.expect(&["cat.jpg", "cat.txt=", "new.jpg"]);
+    assert!(!w.library.is_tagged(w.id("cat.jpg")));
+    // A file without tags does not get an empty tag file.
+    assert!(w.plan(&w.request(&["new.jpg"], Some(""), false)).units.is_empty());
+    w.undo(clear);
+    w.undo(op);
+    w.expect(&["cat.jpg", "cat.txt=dog,park,sunny", "new.jpg"]);
+    assert!(w.library.is_tagged(w.id("cat.jpg")));
+}
+
+#[test]
+fn unchanged_tags_are_not_rewritten() {
+    let w = World::new(&["cat.jpg", "cat.txt=park, dog"]);
+    assert!(w.plan(&w.request(&["cat.jpg"], Some("dog,park"), false)).units.is_empty());
+}
+
+#[test]
+fn many_files_keep_what_only_some_have() {
+    let mut w = World::new(&["a.jpg", "a.txt=coast,old", "b.jpg", "b.txt=old", "c.jpg"]);
+    let request = Request {
+        ids: vec![0, 1, 2],
+        edit: Some(Edit::Set { on: split("dawn"), keep: split("coast") }),
+        ..Default::default()
+    };
+    let op = w.run(&request);
+    w.expect(&["a.jpg", "a.txt=coast,dawn", "b.jpg", "b.txt=dawn", "c.jpg", "c.txt=dawn"]);
+    assert_eq!(w.library.tagged(), 3);
+    w.undo(op);
+    w.expect(&["a.jpg", "a.txt=coast,old", "b.jpg", "b.txt=old", "c.jpg"]);
+    assert_eq!(w.library.tagged(), 2);
+}
+
+#[test]
+fn files_sharing_a_tag_file_are_renamed_after_asking() {
+    let start = ["cat.jpg", "cat.mp4", "cat.txt=dog"];
+    let mut w = World::new(&start);
+    let mut request = w.request(&["cat.jpg"], Some("dog,park"), false);
+    let questions = w.plan(&request).questions;
+    assert_eq!(questions.shared_count, 1);
+    assert_eq!(questions.shared[0].renames, [("cat.jpg".into(), "cat (1).jpg".into()), ("cat.mp4".into(), "cat (2).mp4".into())]);
+    w.expect(&start);
+
+    request.shared = Some(Shared::Rename);
+    let op = w.run(&request);
+    w.expect(&["cat (1).jpg=cat.jpg", "cat (1).txt=dog,park", "cat (2).mp4=cat.mp4", "cat (2).txt=dog"]);
+    assert_eq!(w.library.rows(0, 9).iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["cat (1).jpg", "cat (2).mp4"]);
+    w.undo(op);
+    w.expect(&start);
+    assert_eq!(w.library.sharing(&w.dir.path().join("cat.jpg")).len(), 2);
+
+    request.shared = Some(Shared::Share);
+    w.run(&request);
+    w.expect(&["cat.jpg", "cat.mp4", "cat.txt=dog,park"]);
+}
+
+#[test]
+fn renaming_avoids_names_already_in_use() {
+    let mut w = World::new(&["cat.jpg", "cat.mp4", "cat (1).png", "cat (2).txt=notes"]);
+    w.run(&Request { shared: Some(Shared::Rename), ..w.request(&["cat.jpg"], Some("dog"), false) });
+    w.expect(&["cat (1).png", "cat (2).txt=notes", "cat (3).jpg=cat.jpg", "cat (3).txt=dog", "cat (4).mp4=cat.mp4"]);
+}
+
+#[test]
+fn nothing_is_asked_when_all_files_that_share_are_tagged_together() {
+    let mut w = World::new(&["cat.jpg", "cat.mp4", "cat.txt=dog"]);
+    let op = w.run(&w.request(&["cat.jpg", "cat.mp4"], Some("park"), true));
+    w.expect(&["done/cat.jpg=cat.jpg", "done/cat.mp4=cat.mp4", "done/cat.txt=park"]);
+    w.undo(op);
+    w.expect(&["cat.jpg", "cat.mp4", "cat.txt=dog"]);
+}
+
+#[test]
+fn notes_are_never_touched() {
+    let start = ["cat.jpg", "cat.txt=My notes.\nSecond line."];
+    let mut w = World::new(&start);
+    let mut request = w.request(&["cat.jpg"], Some("dog"), false);
+    assert!(w.plan(&request).questions.shared[0].notes);
+    request.shared = Some(Shared::Rename);
+    let op = w.run(&request);
+    w.expect(&["cat (2).jpg=cat.jpg", "cat (2).txt=dog", start[1]]);
+    w.undo(op);
+    w.expect(&start);
+    request.shared = Some(Shared::Share);
+    let plan = w.plan(&request);
+    assert_eq!((plan.units.len(), plan.untaggable), (0, 1));
+}
+
+#[test]
+fn text_files_are_never_read_or_written_as_tags() {
+    let mut w = World::new(&["readme.txt=dog,park"]);
+    let plan = w.plan(&w.request(&["readme.txt"], Some("x"), false));
+    assert_eq!((plan.units.len(), plan.untaggable), (0, 1));
+    w.run(&w.request(&["readme.txt"], None, true));
+    w.expect(&["done/readme.txt=dog,park"]);
+}
+
+#[test]
+fn moving_takes_only_the_file_and_its_own_tags() {
+    let mut w = World::new(&["cat.jpg", "dog.jpg", "dog.txt=a"]);
+    let op = w.run(&w.request(&["cat.jpg", "dog.jpg"], Some("b"), true));
+    w.expect(&["done/cat.jpg=cat.jpg", "done/cat.txt=b", "done/dog.jpg=dog.jpg", "done/dog.txt=b"]);
+    assert!(w.library.rows(0, 2).iter().all(|r| r.moved && r.tagged));
+    w.undo(op);
+    w.expect(&["cat.jpg", "dog.jpg", "dog.txt=a"]);
+    assert!(w.library.rows(0, 2).iter().all(|r| !r.moved));
+}
+
+#[test]
+fn moving_one_of_two_files_leaves_the_other_with_its_tags() {
+    let mut w = World::new(&["cat.jpg", "cat.psd", "cat.txt=dog", "done/cat.psd=older work"]);
+    // done/ already has a cat, so the photo asks, and nothing of the other project is replaced.
+    let mut request = w.request(&["cat.jpg"], None, true);
+    let q = w.plan(&request).questions;
+    assert_eq!((q.clash_count, q.replaceable, q.clashes[0].keep_both.as_str()), (1, 0, "cat (2).jpg"));
+    request.clash = Some(Clash::Replace);
+    w.run(&request);
+    w.expect(&["cat.psd", "cat.txt=dog", "done/cat.psd=older work", "done/cat (2).jpg=cat.jpg", "done/cat (2).txt=dog"]);
+}
+
+#[test]
+fn a_name_clash_asks_and_never_overwrites() {
+    let start = ["cat.jpg=new", "cat.txt=n", "done/cat.jpg=old", "done/cat.txt=o"];
+    let mut w = World::new(&start);
+    let mut request = w.request(&["cat.jpg"], Some("m"), true);
+    let q = w.plan(&request).questions;
+    assert_eq!((q.clash_count, q.replaceable), (1, 1));
+
+    request.clash = Some(Clash::Skip);
+    let op = w.run(&request);
+    w.expect(&["cat.jpg=new", "cat.txt=m", start[2], start[3]]);
+    w.undo(op);
+
+    request.clash = Some(Clash::KeepBoth);
+    let op = w.run(&request);
+    w.expect(&["done/cat.jpg=old", "done/cat.txt=o", "done/cat (2).jpg=new", "done/cat (2).txt=m"]);
+    w.undo(op);
+    w.expect(&start);
+}
+
+#[test]
+fn files_with_the_same_name_in_one_move_do_not_collide() {
+    let mut w = World::new(&["a.jpg", "done/a (2).png=x", "done/a.gif=y"]);
+    w.run(&Request { clash: Some(Clash::KeepBoth), ..w.request(&["a.jpg"], None, true) });
+    w.expect(&["done/a (2).png=x", "done/a (3).jpg=a.jpg", "done/a.gif=y"]);
+}
+
+#[test]
+fn a_failure_halfway_puts_the_file_back() {
+    let mut w = World::new(&["cat.jpg", "cat.txt=a"]);
+    let plan = w.plan(&w.request(&["cat.jpg"], Some("b"), true));
+    // Another program puts a file in the way after planning.
+    fs::write(w.dir.path().join("done/cat.txt"), "in the way").unwrap();
+    let id = w.store.begin_operation("test", &plan.units).unwrap();
+    let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
+    assert_eq!((outcome.done, outcome.failed.len()), (0, 1));
+    w.expect(&["cat.jpg", "cat.txt=a", "done/cat.txt=in the way"]);
+    w.store.finish_operation(id, &[0]).unwrap();
+    assert!(w.store.last_operation().unwrap().is_none());
+}
+
+#[test]
+fn undo_leaves_files_alone_that_changed_since() {
+    let mut w = World::new(&["cat.jpg", "dog.jpg"]);
+    let op = w.run(&w.request(&["cat.jpg", "dog.jpg"], Some("a"), false));
+    fs::write(w.dir.path().join("cat.txt"), "edited elsewhere").unwrap();
+    let steps = w.store.operation(op).unwrap();
+    let failed = ops::undo(&steps, &mut w.library, |_| {});
+    assert!(failed.len() == 1 && failed[0].contains("changed by another program"), "{failed:?}");
+    w.expect(&["cat.jpg", "cat.txt=edited elsewhere", "dog.jpg"]);
+}
+
+#[test]
+fn a_crash_at_any_step_can_be_undone() {
+    let start = ["cat.jpg", "cat.mp4", "cat.txt=dog"];
+    for crash_after in 0..=6 {
+        let mut w = World::new(&start);
+        let request = Request { shared: Some(Shared::Rename), ..w.request(&["cat.mp4"], Some("dog,park"), true) };
+        let plan = w.plan(&request);
+        let id = w.store.begin_operation("test", &plan.units).unwrap();
+        let steps = &plan.units[0].steps;
+        assert_eq!(steps.len(), 6, "{steps:?}");
+        for step in steps.iter().take(crash_after) {
+            match step {
+                Step::Write { path, after, .. } => fs::write(path, after).unwrap(),
+                Step::Move { from, to } => fs::rename(from, to).unwrap(),
+                Step::Recycle { path } => fs::remove_file(path).unwrap(),
+            }
+        }
+        // Next start: work out what happened, then undo it.
+        assert_eq!(w.store.interrupted().unwrap().len(), 1);
+        let left = ops::recover(w.store.operation(id).unwrap());
+        w.store.replace_steps(id, &left).unwrap();
+        w.undo(id);
+        w.expect(&start);
+        assert!(w.store.interrupted().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn undoing_a_move_keeps_the_tags() {
+    let mut w = World::new(&["cat.jpg", "cat.txt=a"]);
+    w.run(&w.request(&["cat.jpg"], Some("b"), true));
+    let id = 0;
+    let now = w.library.path(id).unwrap();
+    let from = w.store.moved_from(now.to_str().unwrap()).unwrap().unwrap();
+    let unit = ops::plan_return(&w.library, id, Path::new(&from)).unwrap();
+    assert_eq!(ops::run(std::slice::from_ref(&unit), &AtomicBool::new(false), |_| {}).failed, []);
+    ops::update_library(&mut w.library, &[unit], &[]);
+    w.expect(&["cat.jpg", "cat.txt=b"]);
+    assert_eq!(w.library.find(&w.dir.path().join("cat.jpg")), Some(0));
+}
+
+#[test]
+fn renames_a_tag_in_every_file() {
+    let mut w = World::new(&["a.jpg", "a.txt=x,z", "b.jpg", "b.txt=y", "c.jpg", "c.txt=notes\nhere"]);
+    let request = Request { ids: vec![0, 1, 2], edit: Some(Edit::Replace { from: "x".into(), to: Some("y".into()) }), ..Default::default() };
+    w.run(&request);
+    w.expect(&["a.jpg", "a.txt=y,z", "b.jpg", "b.txt=y", "c.jpg", "c.txt=notes\nhere"]);
+}
+
+/// Needs a second drive, which most Linux systems have at /dev/shm.
+#[cfg(target_os = "linux")]
+#[test]
+fn moves_to_another_drive() {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(other) = tempfile::tempdir_in("/dev/shm") else { return };
+    let mut w = World::new(&["cat.jpg", "cat.txt=a"]);
+    if fs::metadata(other.path()).unwrap().dev() == fs::metadata(w.dir.path()).unwrap().dev() {
+        return;
+    }
+    let modified = fs::metadata(w.dir.path().join("cat.jpg")).unwrap().modified().unwrap();
+    let op = w.run(&Request { move_to: Some(other.path().to_owned()), ..w.request(&["cat.jpg"], None, false) });
+    assert_eq!(fs::read_to_string(other.path().join("cat.jpg")).unwrap(), "cat.jpg");
+    assert_eq!(fs::metadata(other.path().join("cat.jpg")).unwrap().modified().unwrap(), modified);
+    assert_eq!(fs::read_dir(other.path()).unwrap().count(), 2, "no temporary files are left");
+    w.expect(&[]);
+    w.undo(op);
+    w.expect(&["cat.jpg", "cat.txt=a"]);
+}
+
+/// Uses the real Recycle Bin, so it runs where that is safe: on the build machines.
+#[test]
+#[ignore = "touches the Recycle Bin"]
+fn replacing_sends_the_old_file_to_the_recycle_bin() {
+    let start = ["cat.jpg=new", "done/cat.jpg=old", "done/cat.txt=o"];
+    let mut w = World::new(&start);
+    let op = w.run(&Request { clash: Some(Clash::Replace), ..w.request(&["cat.jpg"], Some("m"), true) });
+    w.expect(&["done/cat.jpg=new", "done/cat.txt=m"]);
+    w.undo(op);
+    w.expect(&start);
+}

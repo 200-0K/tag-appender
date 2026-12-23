@@ -1,0 +1,28 @@
+[package]
+name = "tag-core"
+version = "3.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Folder index, tag files, safe file operations and previews. No user interface code."
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["bmp", "exr", "gif", "hdr", "ico", "jpeg", "png", "qoi", "rayon", "tga", "tiff", "webp"] }
+rayon = "1"
+rusqlite = { version = "0.44", features = ["bundled", "serialize"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+trash = "5"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+tempfile = "3"
