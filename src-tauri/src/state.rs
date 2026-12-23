@@ -1,6 +1,6 @@
 //! What the app knows while it runs. The interface asks for it and never keeps its own copy.
 
-use anyhow::{bail, Result};
+use anyhow::{anyhow, Result};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -100,7 +100,7 @@ impl App {
 
     /// Lists the active workspace's folder in the background. The interface hears about it by event.
     pub fn open(&self) -> Result<()> {
-        let Ok(_idle) = self.work.try_lock() else { bail!("Wait until the current task is done, or cancel it.") };
+        let _idle = self.idle()?;
         let workspace = self.workspace()?;
         let cancel = Arc::new(AtomicBool::new(false));
         std::mem::replace(&mut *self.cancel_scan.lock().unwrap(), cancel.clone()).store(true, Relaxed);
@@ -190,9 +190,14 @@ impl App {
 
     // Long tasks
 
+    /// Keeps tasks from starting while the result is held. Fails while one is running.
+    pub fn idle(&self) -> Result<MutexGuard<'_, ()>> {
+        self.work.try_lock().map_err(|_| anyhow!("Wait until the current task is done, or cancel it."))
+    }
+
     /// Runs one task at a time, with progress the interface can show and a way to cancel it.
     pub fn work<T>(&self, label: &str, task: impl FnOnce(&Job) -> Result<T>) -> Result<T> {
-        let Ok(_busy) = self.work.try_lock() else { bail!("Wait until the current task is done, or cancel it.") };
+        let _busy = self.idle()?;
         let cancel = Arc::new(AtomicBool::new(false));
         *self.cancel_work.lock().unwrap() = cancel.clone();
         let job = Job {

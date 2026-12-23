@@ -1,0 +1,42 @@
+name: Update the installed app
+on:
+  push:
+    branches: [claude/quirky-euler-48mo4w]
+    paths: ['compare/update.mjs']
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24 }
+      - name: Build two signed versions with a throwaway key
+        shell: pwsh
+        run: |
+          npm ci; npm run mpv
+          npx tauri signer generate --ci -p throwaway -w $env:RUNNER_TEMP/test.key | Out-Null
+          $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content -Raw "$env:RUNNER_TEMP/test.key"
+          $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = 'throwaway'
+          $config = @{ version = '3.0.0'; bundle = @{ createUpdaterArtifacts = $true }; plugins = @{ updater = @{
+            pubkey = (Get-Content -Raw "$env:RUNNER_TEMP/test.key.pub"); endpoints = @('http://127.0.0.1:8123/latest.json')
+            dangerousInsecureTransportProtocol = $true } } }
+          foreach ($version in '3.0.0', '3.0.1') {
+            $config.version = $version
+            $config | ConvertTo-Json -Depth 5 | Set-Content "$env:RUNNER_TEMP/$version.json"
+            npx tauri build --config "$env:RUNNER_TEMP/$version.json" --bundles nsis --features webdriver
+          }
+          cargo install tauri-driver --locked
+          Get-ChildItem target/release/bundle/nsis | Select-Object Name, Length
+      - name: Install the first and update to the second
+        shell: pwsh
+        run: |
+          $setup = Get-Item 'target/release/bundle/nsis/*3.0.0*setup.exe'
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1
+          $env:APP = "$env:LOCALAPPDATA/Tag Appender/tag-appender.exe"
+          (Get-Item $env:APP).VersionInfo.ProductVersion
+          node compare/update.mjs (Get-Item 'target/release/bundle/nsis/*3.0.1*setup.exe').FullName
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: update, path: update.png }

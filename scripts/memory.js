@@ -15,13 +15,16 @@ export function memory(program) {
 
 function onWindows(program) {
   const script =
-    'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.PrivatePageCount) $($_.Name)" }'
+    'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.PrivatePageCount)`t$($_.Name)`t$($_.CommandLine)" }'
   const list = execFileSync('powershell', ['-NoProfile', '-Command', script])
     .toString()
-    .trim()
     .split(/\r?\n/)
-    .map((line) => line.match(/^(\d+) (\d+) (\d+) (.*)$/).slice(1))
-  const mine = new Set(list.filter((p) => p[3] === program).map((p) => p[0]))
+    .filter((line) => /^\d+\t/.test(line))
+    .map((line) => line.split('\t'))
+  // The process that started a web view is often gone, but the web view knows its app.
+  const belongs = ([, , , name, command]) =>
+    name === program || (name === 'msedgewebview2.exe' && command.includes(`--webview-exe-name=${program}`))
+  const mine = new Set(list.filter(belongs).map((p) => p[0]))
   for (let before = 0; before < mine.size;) {
     before = mine.size
     for (const [id, parent] of list) if (mine.has(parent)) mine.add(id)

@@ -55,7 +55,9 @@ struct Link {
     /// Whether mpv has let go of every file.
     idle: watch::Receiver<bool>,
     /// Ends mpv when dropped.
-    _process: Child,
+    process: Child,
+    #[cfg(windows)]
+    _tie: std::os::windows::io::OwnedHandle,
 }
 
 impl Player {
@@ -120,6 +122,14 @@ impl Player {
             *self.link.lock().unwrap() = None;
         }
     }
+
+    /// Ends mpv and waits until it is gone, so that its files can be replaced.
+    pub async fn quit(&self) {
+        let link = self.link.lock().unwrap().take();
+        if let Some(mut link) = link {
+            let _ = link.process.kill().await;
+        }
+    }
 }
 
 fn program<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
@@ -168,6 +178,8 @@ async fn connect(
         None => command.args(["--vo=null", "--ao=null"]),
     };
     let mut process = command.spawn().context("Could not start the video player")?;
+    #[cfg(windows)]
+    let tie = tie_to_app(&process)?;
     let started = Instant::now();
     let stream = loop {
         match dial(&address).await {
@@ -215,7 +227,33 @@ async fn connect(
         }
         let _ = now_idle.send(true);
     });
-    Ok(Link { commands, idle, _process: process })
+    Ok(Link {
+        commands,
+        idle,
+        process,
+        #[cfg(windows)]
+        _tie: tie,
+    })
+}
+
+/// Lets Windows end mpv together with the app, even if the app crashes. This works as long as the result is kept,
+/// because Windows closes it with the app.
+#[cfg(windows)]
+fn tie_to_app(process: &Child) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::*;
+    let process = process.raw_handle().context("The video player stopped right after starting.")?;
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        let job = OwnedHandle::from_raw_handle(CreateJobObjectW(None, None)?.0);
+        let handle = HANDLE(job.as_raw_handle());
+        let size = size_of_val(&limits) as u32;
+        SetInformationJobObject(handle, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)?;
+        AssignProcessToJobObject(handle, HANDLE(process))?;
+        Ok(job)
+    }
 }
 
 impl Playing {

@@ -26,12 +26,16 @@ struct DataLock(#[allow(dead_code)] File);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // With --current, the folder the app is started from holds its data, like a portable app.
-    let portable = args.iter().any(|a| a == "--current");
+    // Like a portable app, it can keep its data in a folder of your choice: --data=folder, or --current for the one it
+    // is started from.
+    let own_data = match args.iter().find_map(|a| a.strip_prefix("--data=")) {
+        Some(folder) => Some(PathBuf::from(folder)),
+        None => args.iter().any(|a| a == "--current").then(|| PathBuf::from(".")),
+    };
     let folder = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
 
     let mut builder = tauri::Builder::default();
-    if !portable {
+    if own_data.is_none() {
         // Starting the app again brings the open window to the front instead.
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(folder) = args.iter().skip(1).find(|a| !a.starts_with("--")) {
@@ -54,7 +58,7 @@ fn main() {
             if updates::are_available(&handle) {
                 handle.plugin(tauri_plugin_updater::Builder::new().build())?;
             }
-            if let Err(e) = start(&handle, portable, folder.as_deref()) {
+            if let Err(e) = start(&handle, own_data.as_deref(), folder.as_deref()) {
                 handle.dialog().message(format!("{e:#}")).kind(MessageDialogKind::Error).title("Tag Appender").blocking_show();
                 handle.exit(1);
             }
@@ -111,9 +115,11 @@ fn allow_webdriver(window: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> W
     }
 }
 
-fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
-    let here = std::env::current_dir()?;
-    let data = if portable { here.clone() } else { app.path().app_data_dir()? };
+fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Result<()> {
+    let data = match own_data {
+        Some(folder) => std::path::absolute(folder)?,
+        None => app.path().app_data_dir()?,
+    };
     fs::create_dir_all(&data).with_context(|| format!("Could not create {}", data.display()))?;
     let lock = File::create(data.join("tag-appender.lock"))?;
     // An app that was just closed may need a moment to finish.
@@ -128,8 +134,8 @@ fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
     let mut store = Store::open(&data_file)?;
     let mut messages = vec![];
     if store.created {
-        let old = if portable { here.clone() } else { app.path().config_dir()?.join("tag-appender") };
-        let found = import::from_version_2(&mut store, &old.join("config.json"), &[here])?;
+        let old = if own_data.is_some() { data.clone() } else { app.path().config_dir()?.join("tag-appender") };
+        let found = import::from_version_2(&mut store, &old.join("config.json"), &[std::env::current_dir()?])?;
         if found.workspaces + found.lists > 0 {
             messages.push(format!(
                 "Brought over {} and {} from version 2. The old files are unchanged.",

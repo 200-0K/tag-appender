@@ -26,9 +26,9 @@ jobs:
           $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1; $env:APP = "target/release/tag-appender.exe"
           Copy-Item compare/old.cjs ../old/old.cjs
           node scripts/measure.js D:/many/10000 | Out-Null
-          foreach ($round in 1..2) {
-            foreach ($n in 10000, 100000, 1000000) {
-              node scripts/measure.js D:/many/$n
-              Push-Location ../old; node old.cjs (Resolve-Path .).Path D:/many/$n 100 "$env:GITHUB_WORKSPACE/scripts"; Pop-Location
-            }
+          $watch = Start-Job { while ($true) { Start-Sleep -Milliseconds 700; Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notlike '*--webview-exe-name=tag-appender.exe*' } | ForEach-Object { $_.CommandLine -replace '^(.{0,60}).*?(--type=[^ ]*)?.*$', '$1 $2' } } }
+          foreach ($n in 10000, 100000, 1000000) {
+            node scripts/measure.js D:/many/$n
+            Push-Location ../old; node old.cjs (Resolve-Path .).Path D:/many/$n 100 "$env:GITHUB_WORKSPACE/scripts"; Pop-Location
           }
+          Stop-Job $watch; "Not counted by name:"; Receive-Job $watch | Group-Object | Select-Object Count, Name | Format-Table -Wrap

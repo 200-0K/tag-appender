@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import { Key, openApp } from './app.js'
@@ -139,6 +140,20 @@ describe('files are safe', { concurrency: 2 }, () => {
       await app.until(async () => Object.keys(await app.marks()).includes('auto'), 'the tag from the program')
       assert.deepEqual(app.files(), [bad, bad.replace('.png', '.txt')])
       assert.ok(!app.files(app.home).some((f) => path.basename(f) === 'hacked'))
+    } finally {
+      await app.close()
+    }
+  })
+
+  it('keeps its data in the folder of your choice', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tag-appender-'))
+    const own = path.join(home, 'my data')
+    const app = await openApp({ home, args: [`--data=${own}`] })
+    try {
+      await app.click('[title="Settings"]')
+      await app.waitForText(path.join(own, 'tag-appender.db'), 'dialog')
+      assert.ok(fs.existsSync(path.join(own, 'tag-appender.db')))
+      assert.deepEqual(fs.readdirSync(path.join(home, 'data')), [], 'nothing where it was started')
     } finally {
       await app.close()
     }

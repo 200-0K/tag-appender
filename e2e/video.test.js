@@ -33,6 +33,13 @@ function photograph(name) {
   return Number(execFileSync('powershell', ['-NoProfile', '-Command', script]).toString())
 }
 
+/** The players that are running, each with the app it belongs to. */
+function players() {
+  const script = `Get-CimInstance Win32_Process -Filter "Name='mpv.exe'" | ForEach-Object { $_.CommandLine }`
+  const lines = execFileSync('powershell', ['-NoProfile', '-Command', script]).toString()
+  return [...lines.matchAll(/pipe\\tag-appender-(\d+)-/g)].map((m) => Number(m[1]))
+}
+
 describe('video with the bundled player', { skip: process.platform !== 'win32' }, () => {
   let app
   before(async () => {
@@ -95,5 +102,12 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(() => fs.existsSync(path.join(done, 'a old.avi')), 'the moved video')
     assert.equal(fs.readFileSync(path.join(done, 'a old.txt'), 'utf8'), 'x')
     assert.ok(!app.files().includes('a old.avi'))
+  })
+
+  it('ends the player when the app is killed', async () => {
+    const [owner, ...others] = players()
+    assert.ok(owner && others.length === 0, 'one player is running')
+    process.kill(owner)
+    await app.until(() => players().length === 0, 'the player to end')
   })
 })

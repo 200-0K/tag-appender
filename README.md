@@ -51,7 +51,7 @@ All shortcuts are listed in Settings.
 - **Files that share a name**, such as `cat.jpg` and `cat.mp4`, would share `cat.txt`. The app asks before it tags one of them, and can give each its own name.
 - **Your own text files are safe.** If `photo.txt` holds something other than tags, it is never changed.
 - **Moving**: a file takes only its own tag file along. If the name is taken, you can keep both, replace the old file (it goes to the Recycle Bin) or not move it.
-- **Portable use**: start the app with `--current` to keep its data in the folder you start it from.
+- **Portable use**: start the app with `--current` to keep its data in the folder you start it from, or with `--data=folder` to choose one.
 
 ### Auto tagging
 
