@@ -37,9 +37,23 @@ pub struct Playing {
     ended: bool,
     /// Nothing is open, because the file is being moved or was let go of.
     idle: bool,
+    /// The size of the video or of the cover, or 0 if there is nothing to see.
     width: u32,
     height: u32,
     error: Option<String>,
+    #[serde(skip)]
+    picture: Picture,
+}
+
+/// What mpv tells about the picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Picture {
+    /// Without one, mpv tells the size of its empty window.
+    exists: bool,
+    width: u32,
+    height: u32,
+    /// Phones film upright by noting how to turn the picture. mpv does so only while drawing.
+    turned: u32,
 }
 
 pub struct Player {
@@ -53,7 +67,11 @@ pub struct Player {
 }
 
 /// What mpv tells about.
-const OBSERVED: [&str; 7] = ["time-pos", "duration", "pause", "eof-reached", "dwidth", "dheight", "idle-active"];
+const OBSERVED: [&str; 9] =
+    ["time-pos", "pause", "eof-reached", "idle-active", "duration", "vid", "dwidth", "dheight", "video-out-params/rotate"];
+
+/// Those that can be the same for the next file. mpv only tells what has changed.
+const REPEATED: &[&str] = &["duration", "vid", "dwidth", "dheight", "video-out-params/rotate"];
 
 /// How often the interface hears about the time, which is often enough for a smooth timeline.
 const TICK: Duration = Duration::from_millis(33);
@@ -269,9 +287,8 @@ async fn connect(
         let mut told = Instant::now();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(news) = serde_json::from_str::<Value>(&line) else { continue };
-            // mpv only tells what has changed, but the next file can be as long and as large as the last one.
             if matches!(news["event"].as_str(), Some("file-loaded" | "video-reconfig")) {
-                observe(&again, &["duration", "dwidth", "dheight"]);
+                observe(&again, REPEATED);
             }
             let only_time = news["name"] == "time-pos";
             if news["name"] == "idle-active" {
@@ -322,15 +339,19 @@ fn tie_to_app(process: &Child) -> Result<std::os::windows::io::OwnedHandle> {
 impl Playing {
     fn update(&mut self, news: &Value) {
         let data = &news["data"];
+        let number = || data.as_u64().unwrap_or(0) as u32;
         match (news["event"].as_str(), news["name"].as_str()) {
             (Some("property-change"), Some(name)) => match name {
-                "time-pos" => self.time = data.as_f64().unwrap_or(self.time),
+                // At the start of a loop, the sound of the last round can still be on its way.
+                "time-pos" => self.time = data.as_f64().unwrap_or(self.time).max(0.0),
                 "duration" => self.duration = data.as_f64().unwrap_or(0.0),
                 "pause" => self.paused = data == true,
                 "eof-reached" => self.ended = data == true,
                 "idle-active" => self.idle = data == true,
-                "dwidth" => self.width = data.as_u64().unwrap_or(0) as u32,
-                "dheight" => self.height = data.as_u64().unwrap_or(0) as u32,
+                "vid" => self.picture.exists = data.is_number(),
+                "dwidth" => self.picture.width = number(),
+                "dheight" => self.picture.height = number(),
+                "video-out-params/rotate" => self.picture.turned = number(),
                 _ => {}
             },
             (Some("start-file"), _) => (self.time, self.error) = (0.0, None),
@@ -340,6 +361,12 @@ impl Playing {
             }
             _ => {}
         }
+        let Picture { exists, width, height, turned } = self.picture;
+        (self.width, self.height) = match (exists, turned % 180) {
+            (false, _) => (0, 0),
+            (true, 0) => (width, height),
+            (true, _) => (height, width),
+        };
     }
 }
 

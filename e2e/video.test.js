@@ -72,7 +72,8 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   it('plays HEVC and ProRes', async () => {
     await app.key(Key.ARROW_RIGHT)
     await app.waitForFile('b phone.mp4')
-    await app.waitForText('320 × 180', '.title')
+    // It was filmed upright.
+    await app.waitForText('180 × 320', '.title')
     await app.key(Key.ARROW_RIGHT)
     await app.waitForFile('c edit.mov')
     await app.waitForText('160 × 90', '.title')

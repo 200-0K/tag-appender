@@ -36,6 +36,7 @@ describe('playing', () => {
     await until((s) => s.name === 'a.wav' && s.length > 0.9 && s.time > 0, 'the sound to play')
     const end = await until((s) => !s.plays && s.time > 0.5, 'the end')
     assert.equal(end.time, end.length)
+    assert.doesNotMatch(await app.text('.title'), /×/, 'a sound has no size')
   })
 
   it('starts the next file every time, also after one that has ended', async () => {
@@ -66,6 +67,25 @@ describe('playing', () => {
     await until((s) => s.plays, 'the space bar to work')
   })
 
+  it('fits into a small window', async () => {
+    const small = app.driver.manage().window()
+    const before = await small.getRect()
+    for (const width of [880, 1024, 1280]) {
+      await small.setRect({ width, height: 560 })
+      await app.until(() => app.run((w) => Math.abs(innerWidth - w) < 20, width), `${width} pixels`)
+      const [player, room, timeline] = await app.run(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect()
+        const inside = [...document.querySelectorAll('.player, .player *')].map(
+          (e) => e.getBoundingClientRect().right
+        )
+        return [Math.max(...inside), box('.stage').right, box('.timeline').width]
+      })
+      assert.ok(player <= room + 1, `${width}: ${player} of ${room}`)
+      assert.ok(timeline > 150, `${width}: a timeline of ${timeline}`)
+    }
+    await small.setRect(before)
+  })
+
   it('goes on while the file gets a bookmark', async () => {
     const { time } = await until((s) => s.time > 1, 'some time')
     await app.key('b')
@@ -84,11 +104,11 @@ describe('playing', () => {
       select.value = '2'
       select.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    await open('a')
-    await until((s) => s.name === 'a.wav' && s.plays && s.time > 0.5, 'the first round')
+    await open('b')
+    await until((s) => s.name === 'b.wav' && s.plays && s.time > 2, 'the first round')
     for (let i = 0; i < 2; i++) {
-      await until((s) => s.plays && s.time < 0.4, 'the start')
-      await until((s) => s.plays && s.time > 0.6, 'the next round')
+      await until((s) => s.plays && s.time < 1.5, 'the start')
+      await until((s) => s.plays && s.time > 2, 'the next round')
     }
     await open('c')
     const from = await until((s) => s.name === 'c.wav' && s.time > 0.2, 'the long one')

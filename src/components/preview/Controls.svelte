@@ -78,6 +78,7 @@
     </button>
     <span>{clock(time)}</span>
     <input
+      class="timeline"
       type="range"
       aria-label="Position"
       title="Back and forward 5 seconds with Shift+← →"
@@ -88,9 +89,9 @@
       oninput={(e) => set('time', (held = e.currentTarget.valueAsNumber))}
       onchange={() => (held = null)}
     />
-    <span class="mute">{clock(now?.duration ?? 0)}</span>
+    <span class="mute length">{clock(now?.duration ?? 0)}</span>
     <button
-      class={['icon-button', { on: loop }]}
+      class={['icon-button', 'loop', { on: loop }]}
       onclick={() => keep('loop', !loop)}
       title="Loop (R)"
       aria-pressed={loop}
@@ -131,8 +132,10 @@
 <style>
   .player {
     display: grid;
-    grid-template-rows: minmax(0, 1fr) 40px;
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+    min-width: 0;
     min-height: 0;
+    container-type: inline-size;
   }
   .screen {
     display: grid;
@@ -163,5 +166,24 @@
   .volume {
     flex: none;
     width: 90px;
+  }
+  /* In a small window, the timeline gets its own row. */
+  @container (width < 500px) {
+    .controls {
+      flex-wrap: wrap;
+      row-gap: 4px;
+    }
+    .timeline {
+      order: -1;
+      flex-basis: 100%;
+    }
+    .loop {
+      margin-left: auto;
+    }
+  }
+  @container (width < 380px) {
+    .volume {
+      display: none;
+    }
   }
 </style>
