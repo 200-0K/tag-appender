@@ -1,1 +1,0 @@
-{"productName":"spike-tauri","version":"1.0.0","identifier":"spike.tauri","build":{"frontendDist":"../page"},"app":{"withGlobalTauri":true,"windows":[{"title":"spike","width":1400,"height":860}],"security":{"csp":null}},"bundle":{"active":true,"targets":["nsis"],"icon":["icons/icon.ico","icons/icon.png"]}}
