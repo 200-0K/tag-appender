@@ -536,9 +536,19 @@ fn large_drawings_do_not_burden_the_web_view() {
     assert!(whole.part((3000, 0), (512, 512)).is_err());
     assert_eq!(image::load_from_memory(&thumbnail(&large, 90).unwrap().bytes).unwrap().dimensions(), (90, 60));
 
-    // The web view knows best which font has these letters.
-    let letters = dir.file("letters.svg", drawing("<text x='9' y='99' font-size='80'>Tag \u{e000}</text>", 600 << 10).as_bytes());
-    assert!(matches!(view(&letters, (600, 600)), Ok(View::File(_))));
+    // The web view knows best which font has these letters, and only it can show the others.
+    for (i, inside) in [
+        "<text x='9' y='99' font-size='80'>Tag \u{e000}</text>",
+        "<foreignObject width='900' height='900'><p xmlns='http://www.w3.org/1999/xhtml'>Label</p></foreignObject>",
+        "<style>rect { fill: var(--none, #0a0) }</style><rect width='900' height='900'/>",
+        "<image width='900' height='900' href='data:image/avif;base64,AAAA'/>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = dir.file(&format!("web {i}.svg"), drawing(inside, 600 << 10).as_bytes());
+        assert!(matches!(view(&path, (600, 600)), Ok(View::File(_))), "{inside}");
+    }
 
     // What cannot be read here is left to the web view, which says so if it cannot either.
     let cut = dir.file("cut.svg", &drawing(inside, 600 << 10).as_bytes()[..590 << 10]);

@@ -4,6 +4,7 @@
 use super::decode::{check_size, room, Size};
 use anyhow::{ensure, Context, Result};
 use image::RgbaImage;
+use memchr::memmem;
 use rayon::prelude::*;
 use resvg::tiny_skia::{PixmapMut, PremultipliedColorU8, Transform};
 use resvg::usvg::{Font, FontData, FontKey, FontResolver, FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
@@ -12,6 +13,9 @@ use std::sync::LazyLock;
 
 /// The web view takes about a tenth of a second for this much.
 pub const LARGE: usize = 512 << 10;
+
+/// What the library leaves out without a word: web pages inside of drawings, movement, and some of the styles.
+const UNKNOWN: [&str; 6] = ["foreignObject", "animate", "@keyframes", "@font-face", "@import", "var("];
 
 /// Only read when a drawing has text.
 static FONTS: LazyLock<FontdbResolver> = LazyLock::new(FontdbResolver::system);
@@ -43,11 +47,23 @@ pub struct Drawing(Box<Tree>);
 
 impl Drawing {
     pub fn open(bytes: &[u8]) -> Result<Self> {
+        let unknown = UNKNOWN.par_iter().any(|word| memmem::find(bytes, word.as_bytes()).is_some());
+        ensure!(!unknown, "This drawing needs the web view.");
         let fonts = Fonts::default();
-        // Like in the web view, a drawing cannot bring in other files.
-        let image_href = ImageHrefResolver { resolve_string: Box::new(|_, _, _| None), ..Default::default() };
+        let unreadable = AtomicBool::new(false);
+        let inside = ImageHrefResolver::default_data_resolver();
+        let image_href = ImageHrefResolver {
+            resolve_data: Box::new(|mime, data, options, resolvers| {
+                let picture = inside(mime, data, options, resolvers);
+                unreadable.fetch_or(picture.is_none(), Ordering::Relaxed);
+                picture
+            }),
+            // Like in the web view, a drawing cannot bring in other files.
+            resolve_string: Box::new(|_, _, _| None),
+        };
         let tree = Tree::from_data(bytes, &Options::default(), &Resolvers { image_href, font: &fonts })?;
-        ensure!(!fonts.missing.into_inner(), "Another font is needed.");
+        let missing = fonts.missing.into_inner() || unreadable.into_inner();
+        ensure!(!missing, "A font or a picture in this drawing is not known here.");
         let drawing = Drawing(tree.into());
         check_size(drawing.size())?;
         Ok(drawing)
