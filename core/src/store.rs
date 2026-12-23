@@ -146,11 +146,19 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
+    /// Saves everything but the current file, which belongs to the folder and is forgotten when that changes.
     pub fn save_workspace(&self, w: &Workspace) -> Result<()> {
         self.db.execute(
-            "UPDATE workspace SET name = ?, folder = ?, subfolders = ?, current = ?, move_to = ?, move_on = ?, list_id = ?, auto_tag = ? WHERE id = ?",
-            params![required(&w.name)?, w.folder, w.subfolders, w.current, w.move_to, w.move_on, w.list_id, w.auto_tag, w.id],
+            "UPDATE workspace SET name = ?1, current = CASE WHEN folder IS ?2 THEN current END, folder = ?2, subfolders = ?3,
+             move_to = ?4, move_on = ?5, list_id = ?6, auto_tag = ?7 WHERE id = ?8",
+            params![required(&w.name)?, w.folder, w.subfolders, w.move_to, w.move_on, w.list_id, w.auto_tag, w.id],
         )?;
+        Ok(())
+    }
+
+    /// Remembers which file a workspace was left at.
+    pub fn set_current(&self, workspace: i64, path: &str) -> Result<()> {
+        self.db.prepare_cached("UPDATE workspace SET current = ? WHERE id = ?")?.execute(params![path, workspace])?;
         Ok(())
     }
 

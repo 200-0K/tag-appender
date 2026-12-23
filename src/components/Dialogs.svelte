@@ -34,6 +34,11 @@
     }
   }
 
+  function confirm(done: () => Promise<unknown>) {
+    close()
+    run(done)
+  }
+
   function answer(dialog: Extract<Kind, { kind: 'questions' }>) {
     const { questions, change } = dialog
     const answers = {
@@ -45,7 +50,7 @@
       if (answers.clash) app.set('clash', clash)
     }
     close()
-    app.apply({ ...change, ...answers })
+    app.answer({ ...change, ...answers })
   }
 
   async function saveAutoTag(andRun: boolean) {
@@ -178,7 +183,7 @@
   </Dialog>
 {:else if app.dialog?.kind === 'confirm'}
   {const dialog = $derived(app.dialog)}
-  <Dialog title={dialog.title} submit={() => (close(), run(dialog.done))}>
+  <Dialog title={dialog.title} submit={() => confirm(dialog.done)}>
     <p>{dialog.text}</p>
     {#snippet buttons()}
       {@render cancel()}

@@ -4,6 +4,12 @@
   import Icon from './Icon.svelte'
 
   const close = () => (app.toast = null)
+
+  function undo() {
+    const undo = app.toast?.undo
+    close()
+    undo?.()
+  }
 </script>
 
 <div class="place" aria-live="polite">
@@ -20,7 +26,7 @@
         </button>
       {/if}
       {#if toast.undo}
-        <button class="text-button undo" onclick={() => (close(), toast.undo!())}>Undo</button>
+        <button class="text-button undo" onclick={undo}>Undo</button>
       {/if}
       <button class="icon-button" title="Close" onclick={close}><Icon name="close" size={14} /></button>
     </div>

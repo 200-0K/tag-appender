@@ -51,6 +51,8 @@
       z: app.undo
     }
     const name = e.key.length === 1 ? e.key.toLowerCase() : e.key
+    // Holding a key down moves through the files, but never changes one after another.
+    if (e.repeat && !name.startsWith('Arrow')) return e.preventDefault()
     // Range inputs use the arrow keys themselves, and a focused button uses Enter.
     if (target.matches('input') || (name === 'Enter' && target.matches('button'))) return
     const action = ctrl && !name.startsWith('Arrow') ? withCtrl[name] : plain[name]

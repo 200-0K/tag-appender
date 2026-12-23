@@ -73,7 +73,7 @@
   </button>
 </div>
 
-<Menu at={menu} close={() => (menu = null)}>
+<Menu at={menu} close={() => (menu = null)} stay>
   <div class="caption">Show</div>
   {#each kinds as [kind, name] (name)}
     <button

@@ -71,6 +71,13 @@ export function click(choice: Choice, tag: string, only: boolean, list: readonly
   return { on, keep: only ? new Set() : without(choice.keep), picked }
 }
 
+/** Deselects tags, except those that some of the files have already. */
+export function drop(choice: Choice, tags: readonly string[], known: Known): Choice {
+  const gone = new Set(tags.filter((t) => !known.counts.has(t)))
+  const without = (set: ReadonlySet<string>) => new Set([...set].filter((t) => !gone.has(t)))
+  return { on: without(choice.on), keep: choice.keep, picked: without(choice.picked) }
+}
+
 export function mark(tag: string, choice: Choice, known: Known): Mark {
   const count = known.counts.get(tag) ?? 0
   if (choice.on.has(tag)) return count > 0 && count === known.total ? 'all' : 'new'

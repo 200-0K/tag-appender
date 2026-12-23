@@ -109,7 +109,7 @@ pub fn from_version_2(store: &mut Store, config: &Path, folders: &[PathBuf]) -> 
             id,
             name,
             folder: filled(old.dir),
-            current: filled(old.current_media_path),
+            current: None,
             // Version 2 moved files whenever a destination was set.
             move_on: old.move_location.as_ref().is_some_and(|m| !m.is_empty()),
             move_to: filled(old.move_location),
@@ -117,6 +117,9 @@ pub fn from_version_2(store: &mut Store, config: &Path, folders: &[PathBuf]) -> 
             auto_tag: old.autotag_script.unwrap_or_default(),
             subfolders: false,
         })?;
+        if let Some(path) = filled(old.current_media_path) {
+            store.set_current(id, &path)?;
+        }
         if old.id.is_some() && old.id == active {
             store.set_setting("workspace", &id.into())?;
         }
@@ -198,6 +201,7 @@ mod tests {
             (w[0].folder.as_deref(), w[0].move_on, w[1].move_on, w[1].name.as_str()),
             (Some("D:\\pics"), true, false, "Other")
         );
+        assert_eq!((w[0].current.as_deref(), w[1].current.as_deref()), (Some("D:\\pics\\a.jpg"), None));
         assert_eq!(store.settings().unwrap()["workspace"], w[1].id);
         let l = store.list(w[0].list_id.unwrap()).unwrap();
         assert_eq!(l.name, "Photos");

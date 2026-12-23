@@ -2,6 +2,7 @@
 
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -9,7 +10,21 @@ import { Builder, By, Capabilities, Key } from 'selenium-webdriver'
 
 const windows = process.platform === 'win32'
 const binary = path.resolve(process.env.APP ?? `target/debug/tag-appender${windows ? '.exe' : ''}`)
-let port = 4700 + (process.pid % 500) * 2
+
+/** Two ports nobody uses, for the driver and for the web view behind it. */
+async function freePorts() {
+  const servers = await Promise.all(
+    [0, 0].map(
+      () =>
+        new Promise((done) => {
+          const server = net.createServer().listen(0, '127.0.0.1', () => done(server))
+        })
+    )
+  )
+  const ports = servers.map((s) => s.address().port)
+  await Promise.all(servers.map((s) => new Promise((done) => s.close(done))))
+  return ports
+}
 
 /** @param {{ files?: Record<string, string | Buffer>, folder?: string, data?: Record<string, string>, args?: string[], home?: string }} options */
 export async function openApp({ files = {}, folder, data = {}, args, home } = {}) {
@@ -27,14 +42,14 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
   write(root, files)
   write(own, data)
 
-  port += 2
+  const [port, nativePort] = await freePorts()
   const driverProcess = spawn(
     'tauri-driver',
     [
       '--port',
       `${port}`,
       '--native-port',
-      `${port + 1}`,
+      `${nativePort}`,
       ...(process.env.NATIVE_DRIVER ? ['--native-driver', process.env.NATIVE_DRIVER] : [])
     ],
     // The app is started from here, and with --current this folder holds its data.
@@ -162,7 +177,17 @@ class Driven {
     else actions.click(element)
     if (shift) actions.keyUp(Key.SHIFT)
     if (ctrl) actions.keyUp(Key.CONTROL)
-    await actions.perform()
+    await this.until(
+      () =>
+        actions.perform().then(
+          () => true,
+          // It has only just appeared and has no place on the screen yet.
+          (e) => {
+            if (e.name !== 'ElementNotInteractableError') throw e
+          }
+        ),
+      'something to click on'
+    )
   }
 
   async tagRow(name) {
@@ -198,10 +223,12 @@ class Driven {
 
   async addTags(text) {
     await this.type('#tags', text + Key.ENTER)
-    await this.until(
-      () => this.run(() => document.querySelector('#tags').value === ''),
-      'the tags to be added'
-    )
+    const last = text.split(',').at(-1).trim()
+    const listed = (name) =>
+      [...document.querySelectorAll('.tag')].some(
+        (r) => r.querySelector('.name').textContent === name && /ock/.test(r.querySelector('.side').title)
+      )
+    await this.until(() => this.run(listed, last), `the tag ${last} in the list`)
     // Back to the shortcuts.
     await this.run(() => document.activeElement.blur())
   }
@@ -222,4 +249,4 @@ class Driven {
   }
 }
 
-export { Key }
+export { By, Key }

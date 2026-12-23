@@ -25,7 +25,7 @@ import {
 } from './api'
 import { number, plural } from './format'
 import { forget, prepare } from './pictures'
-import { carry, click, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
+import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
 
 export interface Toast {
   text: string
@@ -80,7 +80,6 @@ class App {
   choice = $state.raw<Choice>(NOTHING)
 
   job = $state.raw<Job | null>(null)
-  busy = $state(false)
   toast = $state.raw<Toast | null>(null)
   dialog = $state.raw<Dialog | null>(null)
   playing = $state.raw<Playing | null>(null)
@@ -98,6 +97,8 @@ class App {
    */
   #untouched = false
   #settling = false
+  #busy = false
+  #last: Promise<void> = Promise.resolve()
   #steps = 0
   #queue: Promise<unknown> = Promise.resolve()
   #toastTimer = 0
@@ -133,18 +134,24 @@ class App {
 
   fail = (error: unknown) => this.say({ text: String(error), errors: [] })
 
-  /** Runs a task that changes files, one at a time, and reports problems. */
-  async #work<T>(task: () => Promise<T>): Promise<T | undefined> {
-    if (this.busy) return
-    this.busy = true
-    try {
-      return await task()
-    } catch (e) {
-      this.fail(e)
-    } finally {
-      this.busy = false
-      this.job = null
-    }
+  /**
+   * Runs tasks that change files one after another, so that quick presses are not lost, and reports
+   * problems. During a long task, which shows its progress, further ones are not taken.
+   */
+  #work(task: () => Promise<unknown>): Promise<void> {
+    if (this.job) return Promise.resolve()
+    this.#last = this.#last.then(async () => {
+      this.#busy = true
+      try {
+        await task()
+      } catch (e) {
+        this.fail(e)
+      } finally {
+        this.#busy = false
+        this.job = null
+      }
+    })
+    return this.#last
   }
 
   #report(s: Summary) {
@@ -175,7 +182,7 @@ class App {
         errors: info.unreadable
       })
     }
-    if (this.busy) return
+    if (this.#busy) return
     if (!this.#untouched || this.focus.position === null) this.go({ to: 'stay' })
     else {
       this.#settling = true
@@ -221,24 +228,10 @@ class App {
     this.focus = focus
     this.version++
     prepare(focus.near)
-    if (focus.file && focus.file.path !== this.workspace.current) {
-      this.workspace = { ...this.workspace, current: focus.file.path }
-      this.#rememberFile()
-    }
     if (focus.tags) return this.#tagsRead(focus.tags, same)
     this.counts = null
     const counts = await api.selectionTags()
     if (counts && this.focus === focus) this.#tagsRead(counts, false)
-  }
-
-  #rememberTimer = 0
-  #rememberFile() {
-    // Writing the position with every key press would be wasted work.
-    clearTimeout(this.#rememberTimer)
-    this.#rememberTimer = setTimeout(
-      () => api.saveWorkspace($state.snapshot(this.workspace)).catch(this.fail),
-      400
-    )
   }
 
   #tagsRead(counts: TagCounts, same: boolean) {
@@ -267,10 +260,12 @@ class App {
 
   clearFilter = () => this.setFilter(NO_FILTER)
 
-  showGrid(grid: boolean) {
+  async showGrid(grid: boolean) {
     if (this.grid === grid) return
     this.grid = grid
     this.set('view', grid ? 'grid' : 'single')
+    // A click just before this, as in a double click, decides which file it is.
+    await this.#queue
     const { position, selected } = this.focus
     if (!grid && selected !== 1 && position !== null) this.go({ to: 'at', position })
   }
@@ -304,8 +299,6 @@ class App {
   }
 
   async #switch(task: () => Promise<Workspaces>) {
-    // Otherwise it could write the previous state over the new one.
-    clearTimeout(this.#rememberTimer)
     try {
       const { all, active } = await task()
       const other = active.id !== this.workspace.id
@@ -352,7 +345,7 @@ class App {
 
   chooseFolder = async () => {
     const folder = await api.pickFolder()
-    if (folder) await this.change({ folder, current: null })
+    if (folder) await this.change({ folder })
   }
 
   chooseDestination = async () => {
@@ -409,6 +402,11 @@ class App {
   async deleteTags(tags: Tag[]) {
     const order = this.list?.tags.map((t) => t.id) ?? []
     if (!(await this.editList({ do: 'deleteTags', ids: tags.map((t) => t.id) }))) return
+    this.choice = drop(
+      this.choice,
+      tags.map((t) => t.name),
+      this.known
+    )
     const what = tags.length === 1 ? tags[0]!.name : plural(tags.length, 'tag')
     this.say({
       text: `Deleted ${what} from the list. Files keep their tags.`,
@@ -443,26 +441,29 @@ class App {
   }
 
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
-  tag = async () => {
-    // While settling, the file on screen is about to be another one.
-    if (!this.counts || !this.focus.file || this.#settling) return
-    await this.#queue
-    await this.apply({
-      edit: { kind: 'set', on: [...this.choice.on], keep: [...this.choice.keep] },
-      moveFiles: this.workspace.moveOn && this.workspace.moveTo !== null
-    })
-  }
-
-  apply = (change: Change) =>
+  tag = () =>
     this.#work(async () => {
-      const result = await api.apply(change)
-      if (result.state === 'ask') {
-        this.dialog = { kind: 'questions', questions: result.questions, change }
-        return
-      }
-      this.#report(result)
-      await this.go(result.failed || result.cancelled ? { to: 'stay' } : { to: 'next' })
+      await this.#queue
+      // While settling, the file on screen is about to be another one.
+      if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
+      await this.#apply({
+        edit: { kind: 'set', on: [...this.choice.on], keep: [...this.choice.keep] },
+        moveFiles: this.workspace.moveOn && this.workspace.moveTo !== null
+      })
     })
+
+  /** Goes on with a change after its questions were answered. */
+  answer = (change: Change) => this.#work(() => this.#apply(change))
+
+  async #apply(change: Change) {
+    const result = await api.apply(change)
+    if (result.state === 'ask') {
+      this.dialog = { kind: 'questions', questions: result.questions, change }
+      return
+    }
+    this.#report(result)
+    await this.go(result.failed || result.cancelled ? { to: 'stay' } : { to: 'next' })
+  }
 
   undo = () =>
     this.#work(async () => {

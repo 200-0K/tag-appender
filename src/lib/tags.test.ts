@@ -3,6 +3,7 @@ import {
   carry,
   click,
   difference,
+  drop,
   mark,
   NOTHING,
   reset,
@@ -76,4 +77,12 @@ describe('many files', () => {
 test('an empty selection has nothing to show', () => {
   expect(mark('x', NOTHING, files(0, {}))).toBe('off')
   expect(split(' a, b,,a\r\nc d ')).toEqual(['a', 'b', 'c d'])
+})
+
+test('tags deleted from the list are deselected, unless a file has them', () => {
+  const known: Known = { total: 1, counts: new Map([['sea', 1]]) }
+  const choice = { on: new Set(['sea', 'red']), keep: new Set<string>(), picked: new Set(['red']) }
+  const after = drop(choice, ['sea', 'red'], known)
+  expect([...after.on]).toEqual(['sea'])
+  expect([...after.picked]).toEqual([])
 })

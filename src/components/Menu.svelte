@@ -7,9 +7,11 @@
     at: { x: number; y: number } | null
     close: () => void
     width?: number
+    /** Keeps the panel open when an item is clicked. */
+    stay?: boolean
     children: Snippet
   }
-  const { at, close, width = 230, children }: Props = $props()
+  const { at, close, width = 230, stay = false, children }: Props = $props()
 
   /** Keeps the panel inside the window, on top of everything, and closes it on a click elsewhere. */
   function open(node: HTMLElement) {
@@ -47,7 +49,16 @@
 </script>
 
 {#if at}
-  <div class="menu" role="menu" tabindex="-1" style:width="{width}px" {@attach open}>
+  <!-- Runs after the item's own handler. Items are buttons, so the keyboard clicks them too. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <div
+    class="menu"
+    role="menu"
+    tabindex="-1"
+    style:width="{width}px"
+    onclick={(e) => !stay && (e.target as HTMLElement).closest('.item') && close()}
+    {@attach open}
+  >
     {@render children()}
   </div>
 {/if}

@@ -3,27 +3,17 @@
   import { api } from '../lib/api'
   import { number } from '../lib/format'
   import Icon from './Icon.svelte'
-  import Menu from './Menu.svelte'
+  import WorkspaceMenu from './WorkspaceMenu.svelte'
 
   let menu = $state<{ x: number; y: number } | null>(null)
-  let typed = $state('')
 
   const total = $derived(app.library.total)
   const left = $derived(total - app.library.tagged)
-  const close = () => (menu = null)
 
   function openMenu(e: MouseEvent) {
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    typed = app.workspace.folder ?? ''
     menu = menu ? null : { x: box.left, y: box.bottom + 4 }
   }
-
-  function run(action: () => unknown) {
-    close()
-    action()
-  }
-
-  const rename = (name: string) => app.change({ name })
 </script>
 
 <header>
@@ -90,93 +80,7 @@
   </div>
 </header>
 
-<Menu at={menu} {close} width={340}>
-  <div class="caption">Workspaces</div>
-  {#each app.workspaces as w (w.id)}
-    <button
-      class="item"
-      role="menuitemradio"
-      aria-checked={w.id === app.workspace.id}
-      onclick={() => run(() => app.openWorkspace(w.id))}
-    >
-      <Icon name={w.id === app.workspace.id ? 'check' : 'folder'} />
-      <span class="ellipsis">{w.name}</span>
-    </button>
-  {/each}
-  <hr />
-  <button
-    class="item"
-    role="menuitem"
-    onclick={() =>
-      run(
-        () =>
-          (app.dialog = {
-            kind: 'name',
-            title: 'New workspace',
-            value: '',
-            button: 'Create',
-            done: app.addWorkspace
-          })
-      )}
-  >
-    <Icon name="plus" /> New workspace
-  </button>
-  <button
-    class="item"
-    role="menuitem"
-    onclick={() =>
-      run(
-        () =>
-          (app.dialog = {
-            kind: 'name',
-            title: 'Rename workspace',
-            value: app.workspace.name,
-            button: 'Rename',
-            done: rename
-          })
-      )}
-  >
-    <Icon name="edit" /> Rename {app.workspace.name}
-  </button>
-  <button
-    class="item"
-    role="menuitem"
-    disabled={app.workspaces.length < 2}
-    onclick={() =>
-      run(
-        () =>
-          (app.dialog = {
-            kind: 'confirm',
-            title: `Delete the workspace ${app.workspace.name}?`,
-            text: 'Its folder and files are not touched.',
-            button: 'Delete',
-            done: app.deleteWorkspace
-          })
-      )}
-  >
-    <Icon name="trash" /> Delete {app.workspace.name}
-  </button>
-  <hr />
-  <div class="caption">Folder</div>
-  <form
-    onsubmit={(e) => {
-      e.preventDefault()
-      run(() => app.change({ folder: typed.trim() || null, current: null }))
-    }}
-  >
-    <input
-      type="text"
-      aria-label="Folder path"
-      placeholder="Paste a path"
-      bind:value={typed}
-      spellcheck="false"
-    />
-    <button class="button" type="button" onclick={() => run(app.chooseFolder)}>Browse</button>
-  </form>
-  <button class="item" role="menuitem" onclick={() => run(app.refresh)}>
-    <Icon name="reset" /> Read the folder again <kbd>F5</kbd>
-  </button>
-</Menu>
+{#if menu}<WorkspaceMenu at={menu} close={() => (menu = null)} />{/if}
 
 <style>
   header {
@@ -243,16 +147,5 @@
   }
   .gap {
     width: 10px;
-  }
-  form {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 6px;
-    padding: 2px 6px 6px;
-  }
-  kbd {
-    margin-left: auto;
-    color: var(--mute);
-    font: inherit;
   }
 </style>

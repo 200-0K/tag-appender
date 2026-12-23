@@ -6,11 +6,13 @@ mod player;
 mod state;
 mod updates;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
+use commands::plural;
 use serde_json::json;
 use state::App;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tag_core::store::Store;
 use tag_core::{import, ops};
 use tauri::webview::Color;
@@ -99,7 +101,12 @@ fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
     let data = if portable { here.clone() } else { app.path().app_data_dir()? };
     fs::create_dir_all(&data).with_context(|| format!("Could not create {}", data.display()))?;
     let lock = File::create(data.join("tag-appender.lock"))?;
-    lock.try_lock().ok().context("Tag Appender is already open with this data.")?;
+    // An app that was just closed may need a moment to finish.
+    let asked = Instant::now();
+    while lock.try_lock().is_err() {
+        ensure!(asked.elapsed() < Duration::from_secs(2), "Tag Appender is already open with this data.");
+        std::thread::sleep(Duration::from_millis(30));
+    }
     app.manage(DataLock(lock));
 
     let data_file = data.join("tag-appender.db");
@@ -110,8 +117,9 @@ fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
         let found = import::from_version_2(&mut store, &old.join("config.json"), &[here])?;
         if found.workspaces + found.lists > 0 {
             messages.push(format!(
-                "Brought over {} workspaces and {} tag lists from version 2. The old files are unchanged.",
-                found.workspaces, found.lists
+                "Brought over {} and {} from version 2. The old files are unchanged.",
+                plural(found.workspaces, "workspace"),
+                plural(found.lists, "tag list")
             ));
         }
         messages.extend(found.problems.into_iter().map(|p| format!("Could not bring over {p}")));

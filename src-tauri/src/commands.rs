@@ -209,6 +209,13 @@ fn focus(app: &App) -> Focus {
             row,
         }
     });
+    if let Some(file) = &file {
+        // Written right away, so that the place is kept however the app ends. This does not wait for the disk.
+        let _ = app.workspace().and_then(|w| match w.current.as_ref() == Some(&file.row.path) {
+            true => Ok(()),
+            false => app.store().set_current(w.id, &file.row.path),
+        });
+    }
     let tags = if ids.len() <= TAGS_READ_AT_ONCE { ops::count_tags(&library, &ids, || false) } else { None };
     // More of the files that usually come next than of the previous ones.
     let near = position.map_or(vec![], |at| {
@@ -451,7 +458,7 @@ pub async fn change_tag(app: AppHandle, tag: String, to: Option<String>) -> Repl
             ensure!(tagfile::split(to).len() == 1, "Enter one tag without commas.");
         }
         let ids = with_tag(app, &tag)?;
-        let count = files(ids.len());
+        let count = plural(ids.len(), "file");
         let label = match &to {
             Some(to) => format!("Renamed {tag} to {to} in {count}"),
             None => format!("Removed {tag} from {count}"),
@@ -640,16 +647,12 @@ pub async fn cancel(app: AppHandle) {
 fn what(app: &App, ids: &[Id]) -> String {
     match ids {
         [id] => path_of(app, *id).map(|p| file_name(&p)).unwrap_or_default(),
-        many => files(many.len()),
+        many => plural(many.len(), "file"),
     }
 }
 
-fn files(count: usize) -> String {
-    if count == 1 {
-        "1 file".into()
-    } else {
-        format!("{count} files")
-    }
+pub fn plural(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
 fn file_name(path: &Path) -> String {

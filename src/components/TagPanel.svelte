@@ -1,11 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import { api, type Tag } from '../lib/api'
+  import type { Named, Tag } from '../lib/api'
   import { app } from '../lib/app.svelte'
-  import { folderName, number, plural } from '../lib/format'
-  import { difference, mark, split, type Mark } from '../lib/tags'
+  import { newGroup, renameGroup, renameTag } from '../lib/ask'
+  import { number, plural } from '../lib/format'
+  import { mark, split, type Mark } from '../lib/tags'
   import Icon, { type IconName } from './Icon.svelte'
+  import ListMenu from './ListMenu.svelte'
   import Menu from './Menu.svelte'
+  import TagFooter from './TagFooter.svelte'
+  import TagMenu from './TagMenu.svelte'
   import Toast from './Toast.svelte'
 
   type Point = { x: number; y: number }
@@ -25,7 +29,7 @@
   let field: HTMLInputElement
   let listMenu = $state<Point | null>(null)
   let tagMenu = $state<{ at: Point; name: string; tag: Tag | null } | null>(null)
-  let groupMenu = $state<{ at: Point; id: number; name: string } | null>(null)
+  let groupMenu = $state<{ at: Point; group: Named } | null>(null)
 
   /** Editing the list: clicks select rows instead of tagging files. */
   let editing = $state(false)
@@ -56,22 +60,6 @@
   )
   const inOrder = $derived(sections.flatMap((s) => s.tags))
   const picked = $derived(tags.filter((t) => chosen.has(t.id)))
-
-  const count = $derived(app.focus.selected || (app.focus.file ? 1 : 0))
-  const change = $derived(difference(app.choice, app.known))
-  const textFile = $derived(count === 1 && /\.txt$/i.test(app.focus.file?.name ?? ''))
-  const moves = $derived(app.workspace.moveOn && app.workspace.moveTo !== null)
-  const summary = $derived.by(() => {
-    if (count === 0) return ''
-    if (!app.counts) return 'Reading tags'
-    if (textFile) return 'Text files cannot hold tags'
-    const parts = [
-      change.adds && `Adds ${plural(change.adds, 'tag')}`,
-      change.removes &&
-        `${change.adds ? 'removes' : 'Removes'} ${change.adds ? change.removes : plural(change.removes, 'tag')}`
-    ]
-    return parts.filter(Boolean).join(', ') || 'No tag changes'
-  })
 
   const below = (e: MouseEvent): Point => {
     const box = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -141,41 +129,6 @@
     chosen = new Set()
   }
 
-  const askName = (
-    title: string,
-    value: string,
-    button: string,
-    done: (name: string) => Promise<unknown>,
-    text?: string
-  ) => (app.dialog = { kind: 'name', title, value, button, done, text })
-
-  const newList = () =>
-    askName('New tag list', '', 'Create', async (name) => app.openList(await api.addList(name)))
-  const newGroup = () => askName('New group', '', 'Create', (name) => app.editList({ do: 'addGroup', name }))
-
-  async function importLists() {
-    try {
-      const last = await api.importLists()
-      if (last !== null) await app.openList(last)
-    } catch (e) {
-      app.fail(e)
-    }
-  }
-
-  function deleteList() {
-    const list = app.list!
-    app.dialog = {
-      kind: 'confirm',
-      title: `Delete the tag list ${list.name}?`,
-      text: `Its ${plural(list.tags.length, 'tag')} and groups are gone from the app. Files keep their tags.`,
-      button: 'Delete',
-      done: async () => {
-        await api.deleteList(list.id)
-        await app.openList(null)
-      }
-    }
-  }
-
   // Dragging
 
   function dragTag(e: DragEvent, name: string, tag: Tag | null) {
@@ -237,7 +190,7 @@
       !(editing && tag) && state,
       {
         selected,
-        other: !tag && state === 'all' && !editing,
+        other: !tag && (state === 'all' || state === 'some'),
         before: tag && dragged?.group === undefined && drop?.before === tag.id
       }
     ]}
@@ -255,10 +208,7 @@
       class="pick"
       aria-pressed={editing && tag ? selected : app.choice.on.has(name)}
       onclick={(e) => click(e, name, tag)}
-      ondblclick={() =>
-        editing &&
-        tag &&
-        askName('Rename tag', name, 'Rename', (name) => app.editList({ do: 'renameTag', id: tag.id, name }))}
+      ondblclick={() => editing && tag && renameTag(tag)}
     >
       <span class="mark">
         {#if editing && tag}
@@ -303,7 +253,7 @@
     {:else}
       <button
         class="text-button"
-        disabled={count === 0 || app.busy}
+        disabled={!app.focus.file || app.job !== null}
         title="Run your own tagging program (Ctrl+click to change it)"
         onclick={(e) => (e.ctrlKey ? (app.dialog = { kind: 'autoTag' }) : app.autoTag())}
       >
@@ -383,8 +333,8 @@
           ondragover={(e) => over(e, section.id, section.tags[0]?.id ?? null)}
           oncontextmenu={(e) => {
             e.preventDefault()
-            if (section.id !== null)
-              groupMenu = { at: { x: e.clientX, y: e.clientY }, id: section.id, name: section.name }
+            const { id, name } = section
+            if (id !== null) groupMenu = { at: { x: e.clientX, y: e.clientY }, group: { id, name } }
           }}
         >
           <span class="ellipsis">{section.name}</span>
@@ -451,178 +401,28 @@
         <button class="button" disabled={!chosen.size} onclick={removeChosen}>Delete</button>
       </div>
     {:else}
-      <div class="destination">
-        <button
-          class="ellipsis"
-          onclick={app.chooseDestination}
-          title={app.workspace.moveTo
-            ? `${app.workspace.moveTo}\nClick to choose another folder`
-            : 'Choose where tagged files go'}
-        >
-          <Icon name="folder" />
-          <span class="ellipsis">
-            {app.workspace.moveTo ? `Move to ${folderName(app.workspace.moveTo)}` : 'Move tagged files'}
-          </span>
-        </button>
-        <button
-          class="switch"
-          role="switch"
-          aria-checked={moves}
-          aria-label="Move files when tagging them"
-          onclick={app.toggleMove}
-        ></button>
-      </div>
-      <div class="go">
-        <button
-          class="button"
-          title="Previous (Ctrl+click moves 5)"
-          aria-label="Previous"
-          disabled={!app.focus.position}
-          onclick={(e) => app.go({ to: 'step', by: e.ctrlKey ? -5 : -1 })}
-        >
-          <Icon name="left" />
-        </button>
-        <button
-          class="button primary"
-          id="tag"
-          title="Save the tags and go to the next file (Enter)"
-          disabled={count === 0 || app.busy || !app.counts || (textFile && !moves)}
-          onclick={app.tag}
-        >
-          {count > 1 ? `Tag ${number(count)} files` : 'Tag'}
-        </button>
-        <button
-          class="button"
-          title="Next (Ctrl+click moves 5)"
-          aria-label="Next"
-          disabled={app.focus.position === null || app.focus.position + 1 >= app.focus.shown}
-          onclick={(e) => app.go({ to: 'step', by: e.ctrlKey ? 5 : 1 })}
-        >
-          <Icon name="right" />
-        </button>
-      </div>
-      <div class="sum" aria-live="polite">{summary}</div>
+      <TagFooter />
     {/if}
   </div>
 </aside>
 
-<Menu at={listMenu} close={() => (listMenu = null)} width={280}>
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div onclick={() => (listMenu = null)}>
-    <div class="caption">Tag lists</div>
-    {#each app.lists as list (list.id)}
-      <button
-        class="item"
-        role="menuitemradio"
-        aria-checked={list.id === app.list?.id}
-        onclick={() => app.openList(list.id)}
-      >
-        <Icon name={list.id === app.list?.id ? 'check' : 'document'} />
-        <span class="ellipsis">{list.name}</span>
-      </button>
-    {/each}
-    <hr />
-    <button class="item" role="menuitem" onclick={newList}><Icon name="plus" /> New tag list</button>
-    <button class="item" role="menuitem" onclick={newGroup} disabled={!app.list}>
-      <Icon name="plus" /> New group
+{#if listMenu}<ListMenu at={listMenu} close={() => (listMenu = null)} />{/if}
+{#if tagMenu}<TagMenu {...tagMenu} close={() => (tagMenu = null)} />{/if}
+{#if groupMenu}
+  {const { group } = $derived(groupMenu)}
+  <Menu at={groupMenu.at} close={() => (groupMenu = null)}>
+    <div class="caption ellipsis">{group.name}</div>
+    <button class="item" role="menuitem" onclick={() => addTo(group.id)}>
+      <Icon name="plus" /> Add tags
     </button>
-    <button class="item" role="menuitem" onclick={importLists}><Icon name="open" /> Import tag lists</button>
-    {#if app.list}
-      {const list = $derived(app.list)}
-      <button
-        class="item"
-        role="menuitem"
-        onclick={() =>
-          askName('Rename tag list', list.name, 'Rename', (name) => app.editList({ do: 'rename', name }))}
-      >
-        <Icon name="edit" /> Rename {list.name}
-      </button>
-      <button class="item" role="menuitem" onclick={deleteList}>
-        <Icon name="trash" /> Delete {list.name}
-      </button>
-    {/if}
-  </div>
-</Menu>
-
-<Menu at={tagMenu?.at ?? null} close={() => (tagMenu = null)} width={260}>
-  {#if tagMenu}
-    {const { name, tag } = $derived(tagMenu)}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div onclick={() => (tagMenu = null)}>
-      <div class="caption ellipsis">{name}</div>
-      {#if tag}
-        <button class="item" role="menuitem" onclick={() => app.lock([tag], !tag.locked)}>
-          <Icon name={tag.locked ? 'unlock' : 'lock'} />
-          {tag.locked ? 'Unlock' : 'Lock'}
-        </button>
-        <button
-          class="item"
-          role="menuitem"
-          onclick={() =>
-            askName(
-              'Rename tag',
-              name,
-              'Rename',
-              (name) => app.editList({ do: 'renameTag', id: tag.id, name }),
-              'This changes the list. Files keep the old tag.'
-            )}
-        >
-          <Icon name="edit" /> Rename in the list
-        </button>
-        <button class="item" role="menuitem" onclick={() => app.deleteTags([tag])}>
-          <Icon name="trash" /> Delete from the list
-        </button>
-      {:else}
-        <button class="item" role="menuitem" onclick={() => app.addTags([name], null)}>
-          <Icon name="plus" /> Add to the list
-        </button>
-      {/if}
-      <hr />
-      <div class="caption">In the files of this folder</div>
-      <button class="item" role="menuitem" onclick={() => app.setFilter({ tag: name })}>
-        <Icon name="filter" /> Show files with this tag
-      </button>
-      <button
-        class="item"
-        role="menuitem"
-        onclick={() =>
-          askName(`Rename ${name} in all files`, name, 'Continue', (to) => app.changeTagInFiles(name, to))}
-      >
-        <Icon name="edit" /> Rename in all files
-      </button>
-      <button class="item" role="menuitem" onclick={() => app.changeTagInFiles(name, null)}>
-        <Icon name="trash" /> Remove from all files
-      </button>
-    </div>
-  {/if}
-</Menu>
-
-<Menu at={groupMenu?.at ?? null} close={() => (groupMenu = null)}>
-  {#if groupMenu}
-    {const { id, name } = $derived(groupMenu)}
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div onclick={() => (groupMenu = null)}>
-      <div class="caption ellipsis">{name}</div>
-      <button class="item" role="menuitem" onclick={() => addTo(id)}><Icon name="plus" /> Add tags</button>
-      <button
-        class="item"
-        role="menuitem"
-        onclick={() =>
-          askName('Rename group', name, 'Rename', (name) => app.editList({ do: 'renameGroup', id, name }))}
-      >
-        <Icon name="edit" /> Rename
-      </button>
-      <button
-        class="item"
-        role="menuitem"
-        title="Its tags stay in the list"
-        onclick={() => app.editList({ do: 'deleteGroup', id })}
-      >
-        <Icon name="trash" /> Delete group, keep its tags
-      </button>
-    </div>
-  {/if}
-</Menu>
+    <button class="item" role="menuitem" onclick={() => renameGroup(group)}>
+      <Icon name="edit" /> Rename
+    </button>
+    <button class="item" role="menuitem" onclick={() => app.editList({ do: 'deleteGroup', id: group.id })}>
+      <Icon name="trash" /> Delete group, keep its tags
+    </button>
+  </Menu>
+{/if}
 
 <style>
   aside {
@@ -799,7 +599,12 @@
   }
   .some .mark {
     border-color: var(--green);
+    background: none;
     color: var(--green);
+  }
+  .other.some .mark {
+    border-color: var(--yellow);
+    color: var(--yellow);
   }
   .gone .mark {
     border-color: var(--red);
@@ -816,64 +621,7 @@
     padding: 10px 12px 12px;
     border-top: 1px solid var(--line);
   }
-  .destination {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .destination button:first-child {
-    display: flex;
-    align-items: center;
-    flex: 1;
-    gap: 8px;
-    min-width: 0;
-    height: 24px;
-    color: var(--mute);
-  }
-  .destination button:first-child:hover {
-    color: var(--text);
-  }
-  .switch {
-    position: relative;
-    width: 28px;
-    height: 16px;
-    flex: none;
-    border-radius: 8px;
-    background: var(--edge);
-    outline-offset: 2px;
-  }
-  .switch::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: #fff;
-    transition: translate 0.12s;
-  }
-  .switch[aria-checked='true'] {
-    background: var(--blue);
-  }
-  .switch[aria-checked='true']::after {
-    translate: 12px;
-  }
-  .go {
-    display: grid;
-    grid-template-columns: 38px 1fr 38px;
-    gap: 6px;
-  }
-  .go .button {
-    height: 38px;
-    padding: 0;
-    outline-offset: 2px;
-  }
-  .go .primary {
-    font-size: 14px;
-  }
-  .sum {
+  .foot :global(.sum) {
     min-height: 17px;
     color: var(--mute);
     font-size: 12px;
