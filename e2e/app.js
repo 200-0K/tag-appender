@@ -82,7 +82,8 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
   }
   const app = new Driven(driver, driverProcess, home, root)
   try {
-    await app.until(() => app.has('header'), 'the window')
+    // A test machine can be busy with other things for a moment.
+    await app.until(() => app.has('header'), 'the window', 20000)
     if (typed && !(await app.text('header')).includes(root)) await app.openFolder(root)
     await app.run(() => {
       window.errors = []

@@ -21,7 +21,7 @@ const there = (app, name) => {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null
 }
 
-describe('files are safe', { concurrency: 2 }, () => {
+describe('files are safe', () => {
   it('moving asks when the name is taken, keeps both, and can be undone', async () => {
     const app = await withDestination(
       { 'a.png': png(), 'b.png': png() },

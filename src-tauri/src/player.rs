@@ -51,6 +51,10 @@ pub struct Player {
     bounds: Arc<Mutex<Option<Bounds>>>,
 }
 
+/// What mpv tells about.
+const OBSERVED: [&str; 9] =
+    ["time-pos", "duration", "pause", "eof-reached", "volume", "mute", "dwidth", "dheight", "idle-active"];
+
 /// A running mpv and the way to talk to it.
 struct Link {
     commands: mpsc::UnboundedSender<Value>,
@@ -217,11 +221,16 @@ async fn connect(
     };
     let (read, mut write) = tokio::io::split(stream);
     let (commands, mut queue) = mpsc::unbounded_channel::<Value>();
-    for (id, name) in
-        ["time-pos", "duration", "pause", "eof-reached", "volume", "mute", "dwidth", "dheight", "idle-active"].iter().enumerate()
-    {
-        commands.send(json!({ "command": ["observe_property", id + 1, name] }))?;
-    }
+    // Each gets a number, by which it can be given up again.
+    let observe = |commands: &mpsc::UnboundedSender<Value>, names: &[&str]| {
+        for name in names {
+            let id = OBSERVED.iter().position(|o| o == name).map(|at| at + 1);
+            let _ = commands.send(json!({ "command": ["unobserve_property", id] }));
+            let _ = commands.send(json!({ "command": ["observe_property", id, name] }));
+        }
+    };
+    observe(&commands, &OBSERVED);
+    let again = commands.clone();
     tokio::spawn(async move {
         while let Some(command) = queue.recv().await {
             if write.write_all(format!("{command}\n").as_bytes()).await.is_err() {
@@ -235,6 +244,10 @@ async fn connect(
         let mut told = Instant::now();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(news) = serde_json::from_str::<Value>(&line) else { continue };
+            // mpv only tells what has changed, but the next file can be as long and as large as the last one.
+            if matches!(news["event"].as_str(), Some("file-loaded" | "video-reconfig")) {
+                observe(&again, &["duration", "dwidth", "dheight"]);
+            }
             let only_time = news["name"] == "time-pos";
             if news["name"] == "idle-active" {
                 let _ = now_idle.send(news["data"] == true);
@@ -455,7 +468,16 @@ mod tests {
                 assert!(start.elapsed() < wait, "{:?}", playing.lock().unwrap());
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            assert!(playing.lock().unwrap().duration > 0.0);
+            let shape = |p: &Playing| (p.duration > 0.0, p.width > 0, p.height > 0);
+            assert_eq!(shape(&playing.lock().unwrap()), (true, true, true));
+            // The next file has the same length and size.
+            *playing.lock().unwrap() = Playing::default();
+            link.commands.send(json!({ "command": ["loadfile", file, "replace"] })).unwrap();
+            let start = Instant::now();
+            while shape(&playing.lock().unwrap()) != (true, true, true) {
+                assert!(start.elapsed() < Duration::from_secs(3), "{:?}", playing.lock().unwrap());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             link.commands.send(json!({ "command": ["stop"] })).unwrap();
             tokio::time::timeout(wait, link.idle.wait_for(|i| *i)).await.unwrap().unwrap();
             link.commands.send(json!({ "command": ["loadfile", "/nonexistent.mp4", "replace"] })).unwrap();

@@ -56,6 +56,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The ignored tests use the real Recycle Bin, which macOS does not let the app restore from.
       - run: cargo test --workspace --no-fail-fast -- ${{ runner.os != 'macOS' && '--include-ignored' || '' }}
+      - name: Test the bundled video player
+        if: runner.os == 'Windows'
+        run: cargo test -p tag-appender plays_a_file
+        env:
+          MPV: ${{ github.workspace }}/src-tauri/mpv/mpv.exe
+          MPV_FILE: ${{ github.workspace }}/e2e/media/old.avi
       - name: Build the app
         id: build
         if: ${{ !cancelled() }}
