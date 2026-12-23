@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use tag_core::edit::Edit;
-use tag_core::library::{scan, Filter, Library};
+use tag_core::library::{mark::TAGGED, scan, Filter, Library};
 use tag_core::ops::{plan, Request};
 
 fn main() {
@@ -21,7 +21,13 @@ fn main() {
     println!("all {:>9} files {:?}", library.len(), start.elapsed());
 
     let time = |name: &str, work: &mut dyn FnMut()| {
-        let mut runs: Vec<_> = (0..9).map(|_| { let t = Instant::now(); work(); t.elapsed() }).collect();
+        let mut runs: Vec<_> = (0..9)
+            .map(|_| {
+                let t = Instant::now();
+                work();
+                t.elapsed()
+            })
+            .collect();
         runs.sort();
         println!("{name:<18} {:?}", runs[4]);
     };
@@ -29,11 +35,20 @@ fn main() {
     time("filter by name", &mut || library.set_filter(&Filter { text: "99".into(), ..Default::default() }));
     library.set_filter(&Filter::default());
     time("200 rows", &mut || drop(std::hint::black_box(library.rows(len / 2, 200))));
-    time("count tagged", &mut || { std::hint::black_box(library.tagged()); });
-    let edit = |n: usize| Request { ids: (0..n as u32).collect(), edit: Some(Edit::Set { on: vec!["x".into()], keep: vec![] }), ..Default::default() };
+    time("count tagged", &mut || {
+        std::hint::black_box(library.count(TAGGED));
+    });
+    let edit = |n: usize| Request {
+        ids: (0..n as u32).collect(),
+        edit: Some(Edit::Set { on: vec!["x".into()], keep: vec![] }),
+        ..Default::default()
+    };
     time("plan 1 file", &mut || drop(std::hint::black_box(plan(&library, &edit(1)).unwrap())));
     time("plan 10000 files", &mut || drop(std::hint::black_box(plan(&library, &edit(len.min(10_000))).unwrap())));
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-        println!("{}", status.lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS")).collect::<Vec<_>>().join("  "));
+        println!(
+            "{}",
+            status.lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS")).collect::<Vec<_>>().join("  ")
+        );
     }
 }

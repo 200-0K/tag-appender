@@ -1,0 +1,180 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod media;
+mod player;
+mod state;
+mod updates;
+
+use anyhow::{Context, Result};
+use serde_json::json;
+use state::App;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use tag_core::store::Store;
+use tag_core::{import, ops};
+use tauri::webview::Color;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+/// Keeps a second instance away from the same data. Released when the app ends, however it ends.
+struct DataLock(#[allow(dead_code)] File);
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // With --current, the folder the app is started from holds its data, like a portable app.
+    let portable = args.iter().any(|a| a == "--current");
+    let folder = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from);
+
+    let mut builder = tauri::Builder::default();
+    if !portable {
+        // Starting the app again brings the open window to the front instead.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(folder) = args.iter().skip(1).find(|a| !a.starts_with("--")) {
+                let app = app.state::<App>();
+                if commands::startup_folder(&app, &Path::new(&cwd).join(folder)).is_ok() {
+                    let _ = app.open();
+                }
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize().and_then(|()| window.set_focus());
+            }
+        }));
+    }
+    builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("media", media::answer)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            if updates::are_available(&handle) {
+                handle.plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
+            if let Err(e) = start(&handle, portable, folder.as_deref()) {
+                handle.dialog().message(format!("{e:#}")).kind(MessageDialogKind::Error).title("Tag Appender").blocking_show();
+                handle.exit(1);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::boot,
+            commands::set_setting,
+            commands::save_workspace,
+            commands::add_workspace,
+            commands::delete_workspace,
+            commands::open_workspace,
+            commands::pick_folder,
+            commands::go,
+            commands::selection_tags,
+            commands::rows,
+            commands::set_filter,
+            commands::count_with_tag,
+            commands::set_bookmark,
+            commands::read_text,
+            commands::open_file,
+            commands::apply,
+            commands::change_tag,
+            commands::undo,
+            commands::return_file,
+            commands::auto_tag,
+            commands::cancel,
+            commands::edit_list,
+            commands::lists,
+            commands::add_list,
+            commands::delete_list,
+            commands::import_lists,
+            commands::play,
+            commands::player_bounds,
+            commands::player_set,
+            commands::stop_player,
+            updates::check_update,
+            updates::install_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("the window could not be opened");
+}
+
+fn start(app: &AppHandle, portable: bool, folder: Option<&Path>) -> Result<()> {
+    let here = std::env::current_dir()?;
+    let data = if portable { here.clone() } else { app.path().app_data_dir()? };
+    fs::create_dir_all(&data).with_context(|| format!("Could not create {}", data.display()))?;
+    let lock = File::create(data.join("tag-appender.lock"))?;
+    lock.try_lock().ok().context("Tag Appender is already open with this data.")?;
+    app.manage(DataLock(lock));
+
+    let data_file = data.join("tag-appender.db");
+    let mut store = Store::open(&data_file)?;
+    let mut messages = vec![];
+    if store.created {
+        let old = if portable { here.clone() } else { app.path().config_dir()?.join("tag-appender") };
+        let found = import::from_version_2(&mut store, &old.join("config.json"), &[here])?;
+        if found.workspaces + found.lists > 0 {
+            messages.push(format!(
+                "Brought over {} workspaces and {} tag lists from version 2. The old files are unchanged.",
+                found.workspaces, found.lists
+            ));
+        }
+        messages.extend(found.problems.into_iter().map(|p| format!("Could not bring over {p}")));
+    }
+    for cut_short in store.interrupted()? {
+        let steps = ops::recover(store.operation(cut_short.id)?);
+        store.replace_steps(cut_short.id, &steps)?;
+        if !steps.is_empty() {
+            messages.push(format!(
+                "The app was closed in the middle of this: {}. You can undo the part that was done.",
+                cut_short.label
+            ));
+        }
+    }
+
+    let settings = store.settings()?;
+    let size = |key: &str, usual: f64| settings.get("window").and_then(|w| w[key].as_f64()).unwrap_or(usual);
+    let maximized = settings.get("window").is_some_and(|w| w["maximized"] == true);
+    let light = settings.get("theme").is_some_and(|t| t == "light");
+    let (width, height) = (size("width", 1360.0), size("height", 860.0));
+
+    app.manage(media::Media::start());
+    app.manage(player::Player::new(app.clone()));
+    app.manage(App::new(app.clone(), store, data_file, messages));
+    let state = app.state::<App>();
+    if let Some(folder) = folder {
+        if let Err(e) = commands::startup_folder(&state, folder) {
+            state.messages.lock().unwrap().push(format!("{e:#}"));
+        }
+    }
+
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        .title("Tag Appender")
+        .inner_size(width, height)
+        .min_inner_size(880.0, 560.0)
+        .maximized(maximized)
+        // The colour of the interface, so that nothing flashes before it is drawn.
+        .background_color(if light { Color(250, 250, 251, 255) } else { Color(20, 21, 23, 255) })
+        // The web view has to see dragged tags itself.
+        .disable_drag_drop_handler()
+        .build()?;
+    let app = app.clone();
+    window.clone().on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { .. } = event {
+            let maximized = window.is_maximized().unwrap_or(false);
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let state = app.state::<App>();
+            let store = state.store();
+            let known = store.settings().ok().and_then(|s| s.get("window").cloned());
+            let value = match (maximized, window.inner_size()) {
+                (false, Ok(size)) => {
+                    let size = size.to_logical::<f64>(scale);
+                    json!({ "width": size.width, "height": size.height, "maximized": false })
+                }
+                // Keep the size to go back to.
+                _ => {
+                    let mut value = known.unwrap_or(json!({}));
+                    value["maximized"] = maximized.into();
+                    value
+                }
+            };
+            let _ = store.set_setting("window", &value);
+        }
+    });
+    Ok(())
+}

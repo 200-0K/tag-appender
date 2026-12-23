@@ -1,14 +1,18 @@
-//! Thumbnails from Windows itself, including those of installed programs.
+//! Thumbnails and picture codecs from Windows itself, including those of installed programs.
 
 use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, RgbaImage};
 use std::path::Path;
 use windows::core::HSTRING;
-use windows::Win32::Foundation::SIZE;
+use windows::Win32::Foundation::{GENERIC_READ, SIZE};
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory, WICConvertBitmapSource,
+    WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
 
 pub fn thumbnail(path: &Path, size: u32) -> Result<DynamicImage> {
@@ -23,6 +27,27 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<DynamicImage> {
         let image = pixels(bitmap);
         let _ = DeleteObject(bitmap.into());
         image
+    }
+}
+
+pub fn decode(path: &Path) -> Result<DynamicImage> {
+    // SAFETY: plain calls into Windows, with a buffer of the size it asks for.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let file = factory.CreateDecoderFromFilename(
+            &HSTRING::from(path.as_os_str()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnDemand,
+        )?;
+        let picture = WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, &file.GetFrame(0)?)?;
+        let (mut w, mut h) = (0, 0);
+        picture.GetSize(&mut w, &mut h)?;
+        ensure!((w as u64 * h as u64) < 600_000_000, "This picture is too large to show.");
+        let mut data = vec![0u8; w as usize * h as usize * 4];
+        picture.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
+        Ok(DynamicImage::from(RgbaImage::from_raw(w, h, data).context("Windows returned no picture.")?))
     }
 }
 

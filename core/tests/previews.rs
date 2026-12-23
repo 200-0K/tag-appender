@@ -60,7 +60,11 @@ fn photoshop(big: bool, depth: u16, mode: u16, packed: bool, planes: &[Vec<u8>],
     section(&mut layers, size, &(if transparent { -1i16 } else { 1 }).to_be_bytes());
     section(&mut f, size, &layers);
     f.extend([0, u8::from(packed)]);
-    let rows: Vec<Vec<u8>> = planes.iter().flat_map(|p| p.chunks(40)).map(|row| row.iter().flat_map(|v| std::iter::repeat_n(*v, depth as usize / 8)).collect()).collect();
+    let rows: Vec<Vec<u8>> = planes
+        .iter()
+        .flat_map(|p| p.chunks(40))
+        .map(|row| row.iter().flat_map(|v| std::iter::repeat_n(*v, depth as usize / 8)).collect())
+        .collect();
     if packed {
         // Half of each row as a repeat, half as plain bytes.
         let rows: Vec<Vec<u8>> = rows
@@ -142,7 +146,13 @@ fn damaged_files_give_an_error_instead_of_a_crash() {
 #[test]
 fn drawing_programs() {
     let dir = Dir::new();
-    for (name, inside) in [("a.kra", "mergedimage.png"), ("a.ora", "mergedimage.png"), ("a.sketch", "previews/preview.png"), ("a.procreate", "QuickLook/Thumbnail.png"), ("a.fig", "thumbnail.png")] {
+    for (name, inside) in [
+        ("a.kra", "mergedimage.png"),
+        ("a.ora", "mergedimage.png"),
+        ("a.sketch", "previews/preview.png"),
+        ("a.procreate", "QuickLook/Thumbnail.png"),
+        ("a.fig", "thumbnail.png"),
+    ] {
         let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
         zip.start_file(inside, zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(&bytes(ImageFormat::Png)).unwrap();
@@ -163,7 +173,10 @@ fn drawing_programs() {
     use base64::prelude::*;
     let encoded = BASE64_STANDARD.encode(bytes(ImageFormat::Jpeg));
     let (a, b) = encoded.split_at(76);
-    dir.shows_sample("a.indd", format!("\u{1}junk<xmpGImg:image>AAAA</xmpGImg:image><xmpGImg:image>{a}&#xA;{b}</xmpGImg:image>").as_bytes());
+    dir.shows_sample(
+        "a.indd",
+        format!("\u{1}junk<xmpGImg:image>AAAA</xmpGImg:image><xmpGImg:image>{a}&#xA;{b}</xmpGImg:image>").as_bytes(),
+    );
 
     let upside_down = DynamicImage::from(sample()).flipv().to_rgba8().into_raw();
     let mut picture = [40u32.to_le_bytes(), 20u32.to_le_bytes()].concat();
@@ -219,7 +232,13 @@ fn raw_file(little: bool) -> Vec<u8> {
     let mut f = if little { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
     f.extend(u32_(first));
     f.extend(directory(&[(0x112, 3, 1), (0x14a, 4, second), (0x201, 4, a), (0x202, 4, small.len() as u32)]));
-    f.extend(directory(&[(0x103, 3, 7), (0x111, 4, c), (0x117, 4, lossless.len() as u32), (0x201, 4, b), (0x202, 4, large.len() as u32)]));
+    f.extend(directory(&[
+        (0x103, 3, 7),
+        (0x111, 4, c),
+        (0x117, 4, lossless.len() as u32),
+        (0x201, 4, b),
+        (0x202, 4, large.len() as u32),
+    ]));
     f.extend([small, large, lossless].concat());
     f
 }

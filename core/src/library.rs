@@ -18,10 +18,21 @@ use std::{fs, io, thread};
 /// Position of a file in the full, sorted folder.
 pub type Id = u32;
 
-const TAGGED: u8 = 1;
-const MOVED: u8 = 2;
-const TAG_FILE: u8 = 4;
-const EMPTY: u8 = 8;
+/// What the list knows about a file beyond its name.
+pub mod mark {
+    pub const TAGGED: u8 = 1;
+    /// Sent to the destination folder.
+    pub const MOVED: u8 = 2;
+    pub const BOOKMARKED: u8 = 4;
+    /// Looked at since the app was started.
+    pub const SEEN: u8 = 8;
+    pub const SELECTED: u8 = 16;
+}
+use mark::*;
+
+// Only used while scanning.
+const TAG_FILE: u8 = 64;
+const EMPTY: u8 = 128;
 
 #[derive(Clone)]
 struct Entry {
@@ -35,7 +46,9 @@ struct Entry {
 
 #[derive(Default, Clone)]
 pub struct Library {
+    root: PathBuf,
     dirs: Vec<PathBuf>,
+    dir_ids: HashMap<PathBuf, u32>,
     names: Vec<u8>,
     entries: Vec<Entry>,
     /// Ids ordered by folder and stem, to find files that share a tag file.
@@ -50,6 +63,7 @@ pub struct Filter {
     pub text: String,
     pub kind: Option<Kind>,
     pub tagged: Option<bool>,
+    pub bookmarked: bool,
     /// Only files with one of these ids, for filters that need more than the index knows.
     #[serde(skip)]
     pub only: Option<HashSet<Id>>,
@@ -60,10 +74,16 @@ pub struct Filter {
 pub struct Row {
     pub id: Id,
     pub name: String,
+    /// Where it is, seen from the opened folder. Empty for files directly in it.
+    pub folder: String,
+    pub path: String,
     pub kind: Kind,
     pub viewer: Viewer,
     pub tagged: bool,
     pub moved: bool,
+    pub bookmarked: bool,
+    pub seen: bool,
+    pub selected: bool,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -82,8 +102,41 @@ impl Library {
         self.entries.is_empty()
     }
 
-    pub fn tagged(&self) -> usize {
-        self.entries.par_iter().filter(|e| e.flags & TAGGED != 0).count()
+    pub fn count(&self, mark: u8) -> usize {
+        self.entries.par_iter().filter(|e| e.flags & mark != 0).count()
+    }
+
+    pub fn has(&self, id: Id, mark: u8) -> bool {
+        self.entries.get(id as usize).is_some_and(|e| e.flags & mark != 0)
+    }
+
+    pub fn set(&mut self, id: Id, mark: u8, on: bool) {
+        if let Some(e) = self.entries.get_mut(id as usize) {
+            e.flags = if on { e.flags | mark } else { e.flags & !mark };
+        }
+    }
+
+    pub fn marked(&self, mark: u8) -> Vec<Id> {
+        (0..self.entries.len() as Id).into_par_iter().filter(|id| self.entries[*id as usize].flags & mark != 0).collect()
+    }
+
+    /// Selects exactly the files at these positions of the view.
+    pub fn select(&mut self, positions: std::ops::Range<usize>) {
+        self.entries.par_iter_mut().for_each(|e| e.flags &= !SELECTED);
+        match &self.view {
+            Some(ids) => ids[positions].iter().for_each(|id| self.entries[*id as usize].flags |= SELECTED),
+            None => self.entries[positions].par_iter_mut().for_each(|e| e.flags |= SELECTED),
+        }
+    }
+
+    /// Takes over what an earlier, less complete version of this list knew.
+    pub fn adopt(&mut self, earlier: &Library) {
+        const KEPT: u8 = SEEN | SELECTED | MOVED;
+        for (id, e) in earlier.entries.iter().enumerate().filter(|(_, e)| e.flags & KEPT != 0) {
+            if let Some(here) = earlier.path(id as Id).and_then(|p| self.find(&p)) {
+                self.entries[here as usize].flags |= e.flags & KEPT;
+            }
+        }
     }
 
     pub fn view_len(&self) -> usize {
@@ -112,17 +165,26 @@ impl Library {
         let e = self.entries.get(id as usize)?;
         let name = self.name(e);
         let (kind, viewer) = formats::of(split_name(name).1);
-        let (tagged, moved) = (e.flags & TAGGED != 0, e.flags & MOVED != 0);
-        Some(Row { id, name: String::from_utf8_lossy(name).into_owned(), kind, viewer, tagged, moved })
+        let dir = &self.dirs[e.dir as usize];
+        let is = |mark| e.flags & mark != 0;
+        Some(Row {
+            id,
+            name: String::from_utf8_lossy(name).into_owned(),
+            folder: dir.strip_prefix(&self.root).unwrap_or(dir).to_string_lossy().into_owned(),
+            path: dir.join(name_from_bytes(name)).to_string_lossy().into_owned(),
+            kind,
+            viewer,
+            tagged: is(TAGGED),
+            moved: is(MOVED),
+            bookmarked: is(BOOKMARKED),
+            seen: is(SEEN),
+            selected: is(SELECTED),
+        })
     }
 
     pub fn path(&self, id: Id) -> Option<PathBuf> {
         let e = self.entries.get(id as usize)?;
         Some(self.dirs[e.dir as usize].join(name_from_bytes(self.name(e))))
-    }
-
-    pub fn is_tagged(&self, id: Id) -> bool {
-        self.entries.get(id as usize).is_some_and(|e| e.flags & TAGGED != 0)
     }
 
     pub fn find(&self, path: &Path) -> Option<Id> {
@@ -133,8 +195,8 @@ impl Library {
     /// Every listed file that would use the same tag file as `path`, including `path` itself.
     pub fn sharing(&self, path: &Path) -> Vec<Id> {
         let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { return vec![] };
-        match self.dirs.iter().position(|d| d == parent) {
-            Some(dir) => self.with_stem(dir as u32, stem_key(name.as_encoded_bytes())),
+        match self.dir_ids.get(parent) {
+            Some(dir) => self.with_stem(*dir, stem_key(name.as_encoded_bytes())),
             None => vec![],
         }
     }
@@ -148,7 +210,7 @@ impl Library {
     pub fn refresh_tagged(&mut self, file: &Path) {
         let tagged = fs::metadata(crate::tagfile::path_for(file)).is_ok_and(|m| m.len() > 0);
         for id in self.sharing(file) {
-            self.set_tagged(id, tagged);
+            self.set(id, TAGGED, tagged);
         }
     }
 
@@ -174,32 +236,21 @@ impl Library {
             let e = &self.entries[*id as usize];
             filter.kind.is_none_or(|k| k == e.kind)
                 && filter.tagged.is_none_or(|t| t == (e.flags & TAGGED != 0))
+                && (!filter.bookmarked || e.flags & BOOKMARKED != 0)
                 && filter.only.as_ref().is_none_or(|ids| ids.contains(id))
                 && (text.is_empty() || contains(self.name(e), &text))
         };
         self.view = Some((0..self.entries.len() as Id).into_par_iter().filter(keep).collect());
     }
 
-    pub fn set_tagged(&mut self, id: Id, tagged: bool) {
-        if let Some(e) = self.entries.get_mut(id as usize) {
-            e.flags = if tagged { e.flags | TAGGED } else { e.flags & !TAGGED };
-        }
-    }
-
     /// Records files that now have another path. They keep their place in the list.
     pub fn relocate(&mut self, changes: &[(Id, PathBuf)], moved: Option<bool>) {
-        let mut dirs: HashMap<PathBuf, u32> = HashMap::new();
         for (id, path) in changes {
             let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { continue };
             if *id as usize >= self.entries.len() {
                 continue;
             }
-            let dir = *dirs.entry(parent.to_owned()).or_insert_with(|| {
-                self.dirs.iter().position(|d| d == parent).unwrap_or_else(|| {
-                    self.dirs.push(parent.to_owned());
-                    self.dirs.len() - 1
-                }) as u32
-            });
+            let dir = self.dir_id(parent);
             let bytes = name.as_encoded_bytes();
             let name_at = self.names.len() as u32;
             self.names.extend_from_slice(bytes);
@@ -214,6 +265,16 @@ impl Library {
         if !changes.is_empty() {
             self.index_stems();
         }
+    }
+
+    fn dir_id(&mut self, dir: &Path) -> u32 {
+        if let Some(id) = self.dir_ids.get(dir) {
+            return *id;
+        }
+        let id = self.dirs.len() as u32;
+        self.dirs.push(dir.to_owned());
+        self.dir_ids.insert(dir.to_owned(), id);
+        id
     }
 
     fn name(&self, e: &Entry) -> &[u8] {
@@ -231,12 +292,8 @@ impl Library {
 
     /// Hides tag files, marks what they belong to, and sorts.
     fn finish(mut self) -> Self {
-        let tag_files: HashMap<(u32, u64), bool> = self
-            .entries
-            .iter()
-            .filter(|e| e.flags & TAG_FILE != 0)
-            .map(|e| ((e.dir, e.stem), e.flags & EMPTY == 0))
-            .collect();
+        let tag_files: HashMap<(u32, u64), bool> =
+            self.entries.iter().filter(|e| e.flags & TAG_FILE != 0).map(|e| ((e.dir, e.stem), e.flags & EMPTY == 0)).collect();
         if !tag_files.is_empty() {
             let mut owned = HashSet::new();
             for e in self.entries.iter_mut().filter(|e| e.flags & TAG_FILE == 0) {
@@ -327,6 +384,7 @@ pub fn scan(
     const FIRST: usize = 500;
     let root = std::path::absolute(root)?;
     fs::read_dir(&root)?;
+    let mut library = Library { root: root.clone(), ..Default::default() };
 
     let (send, found) = mpsc::sync_channel::<Found>(256);
     let queue = Mutex::new(vec![root]);
@@ -355,18 +413,13 @@ pub fn scan(
         }
         drop(send);
 
-        let mut library = Library::default();
-        let mut dirs: HashMap<PathBuf, u32> = HashMap::new();
         let mut report = ScanReport::default();
         let mut next = FIRST;
         for item in found {
             match item {
                 Found::Unreadable(dir, e) => report.unreadable.push(format!("{}: {e}", dir.display())),
                 Found::Files(chunk) => {
-                    let dir = *dirs.entry(chunk.dir).or_insert_with_key(|d| {
-                        library.dirs.push(d.clone());
-                        library.dirs.len() as u32 - 1
-                    });
+                    let dir = library.dir_id(&chunk.dir);
                     let mut at = library.names.len();
                     library.names.extend_from_slice(&chunk.names);
                     if library.names.len() > u32::MAX as usize {
@@ -435,7 +488,11 @@ fn read_dir(
             size = 8192;
         }
     }
-    if chunk.files.is_empty() { Ok(()) } else { send.send(Found::Files(chunk)) }
+    if chunk.files.is_empty() {
+        Ok(())
+    } else {
+        send.send(Found::Files(chunk))
+    }
 }
 
 /// How many files in a folder use each stem, to spot name clashes before moving files there.
@@ -482,7 +539,7 @@ mod tests {
         let l = open(dir.path(), false);
         assert_eq!(names(&l), ["alone.txt", "empty.jpg", "IMG1.png", "img2.JPG", "img10.jpg"]);
         assert_eq!(l.rows(0, 9).iter().filter(|r| r.tagged).map(|r| r.name.as_str()).collect::<Vec<_>>(), ["img2.JPG"]);
-        assert_eq!(l.tagged(), 1);
+        assert_eq!(l.count(TAGGED), 1);
     }
 
     #[test]
@@ -527,5 +584,24 @@ mod tests {
         assert_eq!(names(&l), ["zebra.jpg", "b.mp4", "c.jpg"]);
         assert_eq!(l.path(0).unwrap(), dir.path().join("done/zebra.jpg"));
         assert_eq!(l.find(&dir.path().join("done/zebra.jpg")), Some(0));
+        assert_eq!((l.row(0).unwrap().folder, l.row(1).unwrap().folder), ("done".into(), "".into()));
+    }
+
+    #[test]
+    fn selects_what_the_view_shows_and_keeps_it_when_more_files_turn_up() {
+        let dir = folder(&["b1.jpg", "b2.jpg", "b3.jpg", "c.mp4"]);
+        let mut l = open(dir.path(), false);
+        l.set_filter(&Filter { text: "b".into(), ..Default::default() });
+        l.select(1..3);
+        assert_eq!(l.marked(SELECTED), [1, 2]);
+        l.set_filter(&Filter::default());
+        l.select(3..4);
+        l.set(0, SEEN, true);
+        assert_eq!(l.marked(SELECTED), [3]);
+
+        fs::write(dir.path().join("a.jpg"), "").unwrap();
+        let mut fuller = open(dir.path(), false);
+        fuller.adopt(&l);
+        assert_eq!((fuller.marked(SELECTED), fuller.marked(SEEN)), (vec![4], vec![1]));
     }
 }

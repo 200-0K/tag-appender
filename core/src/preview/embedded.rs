@@ -24,7 +24,14 @@ fn read_at(file: &mut (impl Read + Seek), at: u64, len: u64) -> Result<Vec<u8>> 
 /// Krita, OpenRaster, Sketch, Adobe XD, Figma and Procreate files are zip archives with a picture inside.
 pub fn from_zip(path: &Path) -> Result<Picture> {
     let mut zip = zip::ZipArchive::new(BufReader::new(File::open(path)?)).context(NONE)?;
-    for name in ["mergedimage.png", "previews/preview.png", "preview.png", "QuickLook/Thumbnail.png", "thumbnail.png", "Thumbnails/thumbnail.png"] {
+    for name in [
+        "mergedimage.png",
+        "previews/preview.png",
+        "preview.png",
+        "QuickLook/Thumbnail.png",
+        "thumbnail.png",
+        "Thumbnails/thumbnail.png",
+    ] {
         if let Ok(entry) = zip.by_name(name) {
             let mut bytes = vec![];
             entry.take(MAX_PREVIEW).read_to_end(&mut bytes)?;
@@ -92,7 +99,11 @@ pub fn blender(path: &Path) -> Result<Picture> {
     let (mut at, block, little) = if new { (17, 32, true) } else { (12, if head[7] == b'-' { 24 } else { 20 }, head[8] == b'v') };
     let number = |b: &[u8]| {
         let b: [u8; 4] = b[..4].try_into().unwrap_or_default();
-        if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        }
     };
     for _ in 0..8 {
         let head = read_at(&mut file, at, block)?;

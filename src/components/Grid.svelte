@@ -1,0 +1,81 @@
+<script lang="ts">
+  import { app } from '../lib/app.svelte'
+  import Badges from './Badges.svelte'
+  import Files from './Files.svelte'
+  import FilterBar from './FilterBar.svelte'
+  import Thumbnail from './Thumbnail.svelte'
+
+  let { columns = $bindable(1) }: { columns?: number } = $props()
+
+  function click(e: MouseEvent, position: number) {
+    if (e.shiftKey) app.go({ to: 'range', position })
+    else if (e.ctrlKey || e.metaKey) app.go({ to: 'toggle', position })
+    else app.go({ to: 'at', position })
+  }
+</script>
+
+<section>
+  <FilterBar />
+  <Files tile={172} height={(width) => width * 0.75 + 34} label="Files" bind:columns>
+    {#snippet item(file, position)}
+      <button
+        class={['tile', { selected: file.selected, current: position === app.focus.position }]}
+        role="option"
+        aria-selected={file.selected}
+        title={file.path}
+        onclick={(e) => click(e, position)}
+        ondblclick={() => app.showGrid(false)}
+      >
+        <span class="picture"><Thumbnail {file} icon={28} /></span>
+        <span class="caption">
+          <span class="ellipsis" dir="auto">{file.name}</span>
+          <Badges {file} />
+        </span>
+      </button>
+    {/snippet}
+  </Files>
+</section>
+
+<style>
+  section {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .tile {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) 24px;
+    min-width: 0;
+    padding: 6px;
+    outline-offset: -4px;
+  }
+  .picture {
+    overflow: hidden;
+    border-radius: 5px;
+    background: var(--panel);
+  }
+  .tile:hover .picture {
+    background: var(--raise);
+  }
+  .selected .picture {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+  .caption {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 2px 0;
+    color: var(--mute);
+    font-size: 12px;
+  }
+  .caption > :first-child {
+    flex: 1;
+    text-align: left;
+  }
+  .selected .caption,
+  .current .caption {
+    color: var(--text);
+  }
+</style>

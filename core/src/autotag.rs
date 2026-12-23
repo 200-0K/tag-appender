@@ -145,7 +145,10 @@ mod tests {
 
     #[test]
     fn splits_windows_paths_and_quotes() {
-        assert_eq!(split(r#""C:\My Tools\tag.exe" --model "" C:\a\b.txt"#).unwrap(), [r"C:\My Tools\tag.exe", "--model", "", r"C:\a\b.txt"]);
+        assert_eq!(
+            split(r#""C:\My Tools\tag.exe" --model "" C:\a\b.txt"#).unwrap(),
+            [r"C:\My Tools\tag.exe", "--model", "", r"C:\a\b.txt"]
+        );
         assert!(split("\"open").is_err());
         assert!(split("a && b").unwrap_err().to_string().contains(".bat"));
     }

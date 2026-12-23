@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use tag_core::edit::Edit;
-use tag_core::library::{scan, Id, Library};
+use tag_core::library::{mark::TAGGED, scan, Id, Library};
 use tag_core::ops::{self, Clash, Plan, Request, Shared, Step};
 use tag_core::store::Store;
 use tag_core::tagfile::split;
@@ -60,7 +60,9 @@ impl World {
 
     fn undo(&mut self, operation: i64) {
         let steps = self.store.operation(operation).unwrap();
-        assert_eq!(ops::undo(&steps, &mut self.library, |_| {}), Vec::<String>::new());
+        let undone = ops::undo(&steps, |_| {});
+        assert_eq!(undone.failed, Vec::<String>::new());
+        undone.update_library(&mut self.library);
     }
 
     /// Every file with its content, folders included.
@@ -83,7 +85,8 @@ impl World {
 
     #[track_caller]
     fn expect(&self, files: &[&str]) {
-        let expected: BTreeMap<_, _> = files.iter().map(|f| f.split_once('=').unwrap_or((f, f))).map(|(a, b)| (a.into(), b.into())).collect();
+        let expected: BTreeMap<_, _> =
+            files.iter().map(|f| f.split_once('=').unwrap_or((f, f))).map(|(a, b)| (a.into(), b.into())).collect();
         assert_eq!(self.files(), expected);
     }
 }
@@ -95,13 +98,13 @@ fn tagging_writes_exactly_the_selection_and_can_be_undone() {
     w.expect(&["cat.jpg", "cat.txt=blurry,sunny", "new.jpg"]);
     let clear = w.run(&w.request(&["cat.jpg"], Some(""), false));
     w.expect(&["cat.jpg", "cat.txt=", "new.jpg"]);
-    assert!(!w.library.is_tagged(w.id("cat.jpg")));
+    assert!(!w.library.has(w.id("cat.jpg"), TAGGED));
     // A file without tags does not get an empty tag file.
     assert!(w.plan(&w.request(&["new.jpg"], Some(""), false)).units.is_empty());
     w.undo(clear);
     w.undo(op);
     w.expect(&["cat.jpg", "cat.txt=dog,park,sunny", "new.jpg"]);
-    assert!(w.library.is_tagged(w.id("cat.jpg")));
+    assert!(w.library.has(w.id("cat.jpg"), TAGGED));
 }
 
 #[test]
@@ -113,17 +116,14 @@ fn unchanged_tags_are_not_rewritten() {
 #[test]
 fn many_files_keep_what_only_some_have() {
     let mut w = World::new(&["a.jpg", "a.txt=coast,old", "b.jpg", "b.txt=old", "c.jpg"]);
-    let request = Request {
-        ids: vec![0, 1, 2],
-        edit: Some(Edit::Set { on: split("dawn"), keep: split("coast") }),
-        ..Default::default()
-    };
+    let request =
+        Request { ids: vec![0, 1, 2], edit: Some(Edit::Set { on: split("dawn"), keep: split("coast") }), ..Default::default() };
     let op = w.run(&request);
     w.expect(&["a.jpg", "a.txt=coast,dawn", "b.jpg", "b.txt=dawn", "c.jpg", "c.txt=dawn"]);
-    assert_eq!(w.library.tagged(), 3);
+    assert_eq!(w.library.count(TAGGED), 3);
     w.undo(op);
     w.expect(&["a.jpg", "a.txt=coast,old", "b.jpg", "b.txt=old", "c.jpg"]);
-    assert_eq!(w.library.tagged(), 2);
+    assert_eq!(w.library.count(TAGGED), 2);
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn undo_leaves_files_alone_that_changed_since() {
     let op = w.run(&w.request(&["cat.jpg", "dog.jpg"], Some("a"), false));
     fs::write(w.dir.path().join("cat.txt"), "edited elsewhere").unwrap();
     let steps = w.store.operation(op).unwrap();
-    let failed = ops::undo(&steps, &mut w.library, |_| {});
+    let failed = ops::undo(&steps, |_| {}).failed;
     assert!(failed.len() == 1 && failed[0].contains("changed by another program"), "{failed:?}");
     w.expect(&["cat.jpg", "cat.txt=edited elsewhere", "dog.jpg"]);
 }
@@ -309,9 +309,24 @@ fn undoing_a_move_keeps_the_tags() {
 #[test]
 fn renames_a_tag_in_every_file() {
     let mut w = World::new(&["a.jpg", "a.txt=x,z", "b.jpg", "b.txt=y", "c.jpg", "c.txt=notes\nhere"]);
-    let request = Request { ids: vec![0, 1, 2], edit: Some(Edit::Replace { from: "x".into(), to: Some("y".into()) }), ..Default::default() };
+    let request = Request {
+        ids: vec![0, 1, 2],
+        edit: Some(Edit::Replace { from: "x".into(), to: Some("y".into()) }),
+        ..Default::default()
+    };
     w.run(&request);
     w.expect(&["a.jpg", "a.txt=y,z", "b.jpg", "b.txt=y", "c.jpg", "c.txt=notes\nhere"]);
+}
+
+#[test]
+fn counts_tags_over_many_files() {
+    let w = World::new(&["a.jpg", "a.txt=x,y", "b.jpg", "b.txt=y", "c.jpg", "d.jpg", "d.txt=notes\nhere", "readme.txt=y"]);
+    let counts = ops::count_tags(&w.library, &[0, 1, 2, 3, 4], || false).unwrap();
+    assert_eq!((counts.total, counts.without_tag_file), (5, 2));
+    assert_eq!(counts.tags, [("x".to_string(), 1), ("y".to_string(), 2)]);
+    assert_eq!(ops::count_tags(&w.library, &[0, 1], || true), None);
+    let none = AtomicBool::new(false);
+    assert_eq!(ops::files_with_tag(&w.library, "y", &none, |_, _| {}), [0, 1]);
 }
 
 /// Needs a second drive, which most Linux systems have at /dev/shm.

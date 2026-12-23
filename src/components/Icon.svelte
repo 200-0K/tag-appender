@@ -1,0 +1,99 @@
+<script module lang="ts">
+  import back from '@tabler/icons/outline/arrow-back-up.svg?raw'
+  import moved from '@tabler/icons/outline/arrow-right.svg?raw'
+  import bolt from '@tabler/icons/outline/bolt.svg?raw'
+  import bookmark from '@tabler/icons/outline/bookmark.svg?raw'
+  import check from '@tabler/icons/outline/check.svg?raw'
+  import down from '@tabler/icons/outline/chevron-down.svg?raw'
+  import left from '@tabler/icons/outline/chevron-left.svg?raw'
+  import right from '@tabler/icons/outline/chevron-right.svg?raw'
+  import up from '@tabler/icons/outline/chevron-up.svg?raw'
+  import document from '@tabler/icons/outline/file-text.svg?raw'
+  import other from '@tabler/icons/outline/file.svg?raw'
+  import filter from '@tabler/icons/outline/filter-2.svg?raw'
+  import folder from '@tabler/icons/outline/folder.svg?raw'
+  import grid from '@tabler/icons/outline/layout-grid.svg?raw'
+  import sidebar from '@tabler/icons/outline/layout-sidebar.svg?raw'
+  import unlock from '@tabler/icons/outline/lock-open.svg?raw'
+  import lock from '@tabler/icons/outline/lock.svg?raw'
+  import minus from '@tabler/icons/outline/minus.svg?raw'
+  import audio from '@tabler/icons/outline/music.svg?raw'
+  import project from '@tabler/icons/outline/palette.svg?raw'
+  import edit from '@tabler/icons/outline/pencil.svg?raw'
+  import image from '@tabler/icons/outline/photo.svg?raw'
+  import pause from '@tabler/icons/outline/player-pause.svg?raw'
+  import play from '@tabler/icons/outline/player-play.svg?raw'
+  import plus from '@tabler/icons/outline/plus.svg?raw'
+  import reset from '@tabler/icons/outline/restore.svg?raw'
+  import search from '@tabler/icons/outline/search.svg?raw'
+  import single from '@tabler/icons/outline/rectangle.svg?raw'
+  import settings from '@tabler/icons/outline/settings.svg?raw'
+  import trash from '@tabler/icons/outline/trash.svg?raw'
+  import video from '@tabler/icons/outline/video.svg?raw'
+  import muted from '@tabler/icons/outline/volume-off.svg?raw'
+  import volume from '@tabler/icons/outline/volume.svg?raw'
+  import open from '@tabler/icons/outline/external-link.svg?raw'
+  import close from '@tabler/icons/outline/x.svg?raw'
+  import bookmarked from '@tabler/icons/filled/bookmark.svg?raw'
+
+  const icons = {
+    audio,
+    back,
+    bolt,
+    bookmark,
+    bookmarked,
+    check,
+    close,
+    document,
+    down,
+    edit,
+    filter,
+    folder,
+    grid,
+    image,
+    left,
+    lock,
+    minus,
+    moved,
+    muted,
+    open,
+    other,
+    pause,
+    play,
+    plus,
+    project,
+    reset,
+    right,
+    search,
+    settings,
+    sidebar,
+    single,
+    trash,
+    unlock,
+    up,
+    video,
+    volume
+  }
+  export type IconName = keyof typeof icons
+</script>
+
+<script lang="ts">
+  const { name, size = 16, weight = 1.75 }: { name: IconName; size?: number; weight?: number } = $props()
+</script>
+
+<!-- The SVGs come from the icon package at build time, never from outside. -->
+<span class="icon" style:--size="{size}px" style:--weight={weight} aria-hidden="true">
+  {@html icons[name]}
+</span>
+
+<style>
+  .icon {
+    display: inline-grid;
+    flex: none;
+  }
+  .icon :global(svg) {
+    width: var(--size);
+    height: var(--size);
+    stroke-width: var(--weight);
+  }
+</style>

@@ -21,7 +21,13 @@ struct OldList {
 enum OldTag {
     Name(String),
     #[serde(rename_all = "camelCase")]
-    Full { name: String, #[serde(default)] group_id: Option<serde_json::Value>, #[serde(default)] locked: Option<bool> },
+    Full {
+        name: String,
+        #[serde(default)]
+        group_id: Option<serde_json::Value>,
+        #[serde(default)]
+        locked: Option<bool>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -130,7 +136,8 @@ pub fn list(store: &mut Store, file: &Path) -> Result<i64> {
 
     let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let used: Vec<String> = store.lists()?.into_iter().map(|l| l.name).collect();
-    let name = std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem} ({n})"))).find(|n| !used.contains(n)).unwrap_or(stem);
+    let name =
+        std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem} ({n})"))).find(|n| !used.contains(n)).unwrap_or(stem);
     let id = store.add_list(&name)?;
     let mut groups = HashMap::new();
     for group in old.groups {
@@ -144,7 +151,9 @@ pub fn list(store: &mut Store, file: &Path) -> Result<i64> {
     for tag in old.tags {
         let (name, group, lock) = match tag {
             OldTag::Name(name) => (name, None, false),
-            OldTag::Full { name, group_id, locked } => (name, group_id.and_then(|g| groups.get(&g.to_string()).copied()), locked == Some(true)),
+            OldTag::Full { name, group_id, locked } => {
+                (name, group_id.and_then(|g| groups.get(&g.to_string()).copied()), locked == Some(true))
+            }
         };
         for name in tagfile::split(&name) {
             if group != run.0 {
@@ -185,11 +194,17 @@ mod tests {
         let result = from_version_2(&mut store, &at("config.json"), &[]).unwrap();
         assert_eq!((result.workspaces, result.lists, result.problems.len()), (2, 2, 1));
         let w = store.workspaces().unwrap();
-        assert_eq!((w[0].folder.as_deref(), w[0].move_on, w[1].move_on, w[1].name.as_str()), (Some("D:\\pics"), true, false, "Other"));
+        assert_eq!(
+            (w[0].folder.as_deref(), w[0].move_on, w[1].move_on, w[1].name.as_str()),
+            (Some("D:\\pics"), true, false, "Other")
+        );
         assert_eq!(store.settings().unwrap()["workspace"], w[1].id);
         let l = store.list(w[0].list_id.unwrap()).unwrap();
         assert_eq!(l.name, "Photos");
-        assert_eq!(l.tags.iter().map(|t| (t.name.as_str(), t.group.is_some(), t.locked)).collect::<Vec<_>>(), [("dawn", true, true), ("sea", false, false), ("old", false, false)]);
+        assert_eq!(
+            l.tags.iter().map(|t| (t.name.as_str(), t.group.is_some(), t.locked)).collect::<Vec<_>>(),
+            [("dawn", true, true), ("sea", false, false), ("old", false, false)]
+        );
         assert_eq!(list(&mut store, &at("legacy.ta")).map(|id| store.list(id).unwrap().name).unwrap(), "legacy (2)");
     }
 

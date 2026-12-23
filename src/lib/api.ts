@@ -1,0 +1,236 @@
+/** The commands and events of the app's core. Mirrors `src-tauri/src/commands.rs`. */
+
+import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+
+export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
+export type Viewer = 'native' | 'converted' | 'player' | 'pdf' | 'text' | 'details'
+
+export interface Workspace {
+  id: number
+  name: string
+  folder: string | null
+  subfolders: boolean
+  current: string | null
+  moveTo: string | null
+  moveOn: boolean
+  listId: number | null
+  autoTag: string
+}
+
+export interface Named {
+  id: number
+  name: string
+}
+
+export interface Tag extends Named {
+  group: number | null
+  locked: boolean
+}
+
+export interface TagList extends Named {
+  groups: Named[]
+  tags: Tag[]
+}
+
+export interface Row {
+  id: number
+  name: string
+  folder: string
+  path: string
+  kind: Kind
+  viewer: Viewer
+  tagged: boolean
+  moved: boolean
+  bookmarked: boolean
+  seen: boolean
+  selected: boolean
+}
+
+export interface FileInfo extends Row {
+  size: number | null
+  created: number | null
+  modified: number | null
+  canReturn: boolean
+}
+
+export interface TagCounts {
+  total: number
+  tags: [string, number][]
+  without_tag_file: number
+}
+
+export interface Focus {
+  position: number | null
+  shown: number
+  selected: number
+  file: FileInfo | null
+  tags: TagCounts | null
+  near: Row[]
+}
+
+export interface Library {
+  total: number
+  shown: number
+  tagged: number
+  seen: number
+  bookmarked: number
+  scanning: boolean
+  unreadable: string[]
+}
+
+export interface Filter {
+  text: string
+  kind: Kind | null
+  tagged: boolean | null
+  bookmarked: boolean
+  tag: string | null
+}
+
+export type Target =
+  | { to: 'stay' | 'next' | 'all' | 'none' }
+  | { to: 'step'; by: number }
+  | { to: 'at' | 'toggle' | 'range'; position: number }
+  | { to: 'bookmark'; forward: boolean }
+
+export type Shared = 'rename' | 'share'
+export type Clash = 'keepBoth' | 'replace' | 'skip'
+
+export interface Change {
+  edit: { kind: 'set'; on: string[]; keep: string[] } | null
+  moveFiles: boolean
+  shared?: Shared
+  clash?: Clash
+}
+
+export interface Questions {
+  shared: { tag_file: string; notes: boolean; renames: [string, string][] }[]
+  sharedCount: number
+  clashes: { name: string; keep_both: string }[]
+  clashCount: number
+  replaceable: number
+}
+
+export interface Summary {
+  label: string
+  canUndo: boolean
+  failed: number
+  errors: string[]
+  untaggable: number
+  notMoved: number
+  cancelled: boolean
+}
+
+export type Changed = { state: 'ask'; questions: Questions } | ({ state: 'done' } & Summary)
+
+export type ListEdit =
+  | { do: 'read' }
+  | { do: 'rename' | 'addGroup'; name: string }
+  | { do: 'addTags'; names: string[]; group: number | null }
+  | { do: 'deleteTags'; ids: number[] }
+  | { do: 'restoreTags'; tags: Tag[]; order: number[] }
+  | { do: 'renameTag' | 'renameGroup'; id: number; name: string }
+  | { do: 'lockTags'; ids: number[]; locked: boolean }
+  | { do: 'moveTags'; ids: number[]; group: number | null; before: number | null }
+  | { do: 'deleteGroup'; id: number }
+  | { do: 'moveGroup'; id: number; before: number | null }
+
+export interface Boot {
+  version: string
+  dataFile: string
+  settings: Record<string, unknown>
+  workspace: Workspace
+  workspaces: Workspace[]
+  lists: Named[]
+  undo: string | null
+  messages: string[]
+  player: boolean
+  updates: boolean
+  canReplace: boolean
+}
+
+export interface Workspaces {
+  all: Workspace[]
+  active: Workspace
+}
+
+export interface Job {
+  label: string
+  done: number
+  total: number
+}
+
+export interface Bounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface Playing {
+  path: string
+  time: number
+  duration: number
+  paused: boolean
+  ended: boolean
+  volume: number
+  muted: boolean
+  width: number
+  height: number
+  error: string | null
+}
+
+export const api = {
+  boot: () => invoke<Boot>('boot'),
+  setSetting: (key: string, value: unknown) => invoke<void>('set_setting', { key, value }),
+
+  saveWorkspace: (workspace: Workspace) => invoke<Workspaces>('save_workspace', { workspace }),
+  addWorkspace: (name: string) => invoke<Workspaces>('add_workspace', { name }),
+  deleteWorkspace: (id: number) => invoke<Workspaces>('delete_workspace', { id }),
+  openWorkspace: (id: number) => invoke<Workspaces>('open_workspace', { id }),
+  pickFolder: () => invoke<string | null>('pick_folder'),
+
+  go: (target: Target) => invoke<Focus>('go', { target }),
+  selectionTags: () => invoke<TagCounts | null>('selection_tags'),
+  rows: (start: number, count: number) => invoke<Row[]>('rows', { start, count }),
+  setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
+  countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
+  setBookmark: (id: number, on: boolean) => invoke<void>('set_bookmark', { id, on }),
+  readText: (id: number) => invoke<[string, boolean]>('read_text', { id }),
+  openFile: (id: number, inFolder: boolean) => invoke<void>('open_file', { id, inFolder }),
+
+  apply: (change: Change) => invoke<Changed>('apply', { change }),
+  changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
+  undo: () => invoke<{ label: string; errors: string[]; next: string | null }>('undo'),
+  returnFile: (id: number) => invoke<Summary>('return_file', { id }),
+  autoTag: () => invoke<Summary>('auto_tag'),
+  cancel: () => invoke<void>('cancel'),
+
+  editList: (list: number, edit: ListEdit) => invoke<TagList>('edit_list', { list, edit }),
+  lists: () => invoke<Named[]>('lists'),
+  addList: (name: string) => invoke<number>('add_list', { name }),
+  deleteList: (id: number) => invoke<void>('delete_list', { id }),
+  importLists: () => invoke<number | null>('import_lists'),
+
+  play: (id: number, bounds: Bounds) => invoke<void>('play', { id, bounds }),
+  playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
+  playerSet: (name: 'pause' | 'volume' | 'mute' | 'time-pos', value: number | boolean) =>
+    invoke<void>('player_set', { name, value }),
+  stopPlayer: () => invoke<void>('stop_player'),
+
+  checkUpdate: () => invoke<{ version: string; notes: string | null } | null>('check_update'),
+  installUpdate: () => invoke<void>('install_update')
+}
+
+interface Events {
+  library: Library
+  job: Job | null
+  player: Playing
+  update: number
+}
+
+export const on = <K extends keyof Events>(name: K, handler: (value: Events[K]) => void) =>
+  listen<Events[K]>(name, (event) => handler(event.payload))
+
+/** The address of a file (`file`), of a picture made from it (`view`) or of a small one (`thumb`). */
+export const url = (path: string, as: 'file' | 'view' | 'thumb') => convertFileSrc(`${as}/${path}`, 'media')

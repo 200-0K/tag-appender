@@ -94,7 +94,9 @@ impl Store {
     }
 
     fn prepare(db: Connection) -> Result<Self> {
-        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;")?;
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;",
+        )?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         anyhow::ensure!(version <= 1, "This database was made by a newer version of Tag Appender.");
         if version == 0 {
@@ -119,7 +121,9 @@ impl Store {
     // Workspaces
 
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
-        let mut query = self.db.prepare("SELECT id, name, folder, subfolders, current, move_to, move_on, list_id, auto_tag FROM workspace ORDER BY id")?;
+        let mut query = self.db.prepare(
+            "SELECT id, name, folder, subfolders, current, move_to, move_on, list_id, auto_tag FROM workspace ORDER BY id",
+        )?;
         let rows = query.query_map([], |r| {
             Ok(Workspace {
                 id: r.get(0)?,
@@ -165,10 +169,15 @@ impl Store {
     }
 
     pub fn list(&self, id: i64) -> Result<TagList> {
-        let name = self.db.query_row("SELECT name FROM tag_list WHERE id = ?", [id], |r| r.get(0)).context("This tag list no longer exists.")?;
+        let name = self
+            .db
+            .query_row("SELECT name FROM tag_list WHERE id = ?", [id], |r| r.get(0))
+            .context("This tag list no longer exists.")?;
         let mut groups = self.db.prepare_cached("SELECT id, name FROM tag_group WHERE list_id = ? ORDER BY position, id")?;
-        let mut tags = self.db.prepare_cached("SELECT id, name, group_id, locked FROM tag WHERE list_id = ? ORDER BY position, id")?;
-        let groups = groups.query_map([id], |r| Ok(Group { id: r.get(0)?, name: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
+        let mut tags =
+            self.db.prepare_cached("SELECT id, name, group_id, locked FROM tag WHERE list_id = ? ORDER BY position, id")?;
+        let groups =
+            groups.query_map([id], |r| Ok(Group { id: r.get(0)?, name: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?;
         let tags = tags
             .query_map([id], |r| Ok(Tag { id: r.get(0)?, name: r.get(1)?, group: r.get(2)?, locked: r.get(3)? }))?
             .collect::<rusqlite::Result<_>>()?;
@@ -176,12 +185,16 @@ impl Store {
     }
 
     pub fn add_list(&self, name: &str) -> Result<i64> {
-        self.db.execute("INSERT INTO tag_list (name) VALUES (?)", [required(name)?]).context("A tag list with this name already exists.")?;
+        self.db
+            .execute("INSERT INTO tag_list (name) VALUES (?)", [required(name)?])
+            .context("A tag list with this name already exists.")?;
         Ok(self.db.last_insert_rowid())
     }
 
     pub fn rename_list(&self, id: i64, name: &str) -> Result<()> {
-        self.db.execute("UPDATE tag_list SET name = ? WHERE id = ?", params![required(name)?, id]).context("A tag list with this name already exists.")?;
+        self.db
+            .execute("UPDATE tag_list SET name = ? WHERE id = ?", params![required(name)?, id])
+            .context("A tag list with this name already exists.")?;
         Ok(())
     }
 
@@ -193,7 +206,8 @@ impl Store {
     /// Adds many tags at once, skipping those already in the list. Returns how many were new.
     pub fn add_tags(&mut self, list: i64, group: Option<i64>, names: &[String]) -> Result<usize> {
         self.in_transaction(|tx| {
-            let mut at: i64 = tx.query_row("SELECT coalesce(max(position), 0) FROM tag WHERE list_id = ?", [list], |r| r.get(0))?;
+            let mut at: i64 =
+                tx.query_row("SELECT coalesce(max(position), 0) FROM tag WHERE list_id = ?", [list], |r| r.get(0))?;
             let mut insert = tx.prepare("INSERT OR IGNORE INTO tag (list_id, group_id, name, position) VALUES (?, ?, ?, ?)")?;
             let mut added = 0;
             for name in names {
@@ -222,7 +236,10 @@ impl Store {
     }
 
     pub fn lock_tags(&mut self, ids: &[i64], locked: bool) -> Result<()> {
-        self.for_each_tag(ids, if locked { "UPDATE tag SET locked = 1 WHERE id = ?1" } else { "UPDATE tag SET locked = 0 WHERE id = ?1" })
+        self.for_each_tag(
+            ids,
+            if locked { "UPDATE tag SET locked = 1 WHERE id = ?1" } else { "UPDATE tag SET locked = 0 WHERE id = ?1" },
+        )
     }
 
     pub fn rename_tag(&self, id: i64, name: &str) -> Result<()> {
@@ -253,7 +270,9 @@ impl Store {
     }
 
     pub fn rename_group(&self, id: i64, name: &str) -> Result<()> {
-        self.db.execute("UPDATE tag_group SET name = ? WHERE id = ?", params![required(name)?, id]).context("A group with this name already exists.")?;
+        self.db
+            .execute("UPDATE tag_group SET name = ? WHERE id = ?", params![required(name)?, id])
+            .context("A group with this name already exists.")?;
         Ok(())
     }
 
@@ -293,7 +312,10 @@ impl Store {
     }
 
     pub fn set_bookmark(&self, path: &str, on: bool) -> Result<()> {
-        self.db.execute(if on { "INSERT OR IGNORE INTO bookmark VALUES (?)" } else { "DELETE FROM bookmark WHERE path = ?" }, [path])?;
+        self.db.execute(
+            if on { "INSERT OR IGNORE INTO bookmark VALUES (?)" } else { "DELETE FROM bookmark WHERE path = ?" },
+            [path],
+        )?;
         Ok(())
     }
 
@@ -326,10 +348,19 @@ impl Store {
                 tx.execute("DELETE FROM step WHERE operation_id = ? AND unit = ?", params![id, *unit as i64])?;
             }
             tx.execute("UPDATE operation SET state = 'done' WHERE id = ?", [id])?;
-            tx.execute("DELETE FROM operation WHERE id = ? AND NOT EXISTS (SELECT 1 FROM step WHERE operation_id = operation.id)", [id])?;
+            tx.execute(
+                "DELETE FROM operation WHERE id = ? AND NOT EXISTS (SELECT 1 FROM step WHERE operation_id = operation.id)",
+                [id],
+            )?;
             tx.execute("DELETE FROM operation WHERE id <= (SELECT max(id) FROM operation) - ?", [HISTORY_KEPT])?;
             Ok(())
         })
+    }
+
+    /// Undoing is as interruptible as doing, so it is marked the same way.
+    pub fn reopen_operation(&self, id: i64) -> Result<()> {
+        self.db.execute("UPDATE operation SET state = 'running' WHERE id = ?", [id])?;
+        Ok(())
     }
 
     pub fn forget_operation(&self, id: i64) -> Result<()> {
@@ -340,7 +371,9 @@ impl Store {
     pub fn last_operation(&self) -> Result<Option<HistoryItem>> {
         Ok(self
             .db
-            .query_row("SELECT id, label FROM operation WHERE state = 'done' ORDER BY id DESC LIMIT 1", [], |r| Ok(HistoryItem { id: r.get(0)?, label: r.get(1)? }))
+            .query_row("SELECT id, label FROM operation WHERE state = 'done' ORDER BY id DESC LIMIT 1", [], |r| {
+                Ok(HistoryItem { id: r.get(0)?, label: r.get(1)? })
+            })
             .optional()?)
     }
 
@@ -430,7 +463,8 @@ mod tests {
         let full = s.list(list).unwrap();
         assert_eq!(names(&full), ["c", "a", "b", "dawn"]);
 
-        let (gone, order): (Vec<Tag>, Vec<i64>) = (vec![full.tags[0].clone(), full.tags[3].clone()], full.tags.iter().map(|t| t.id).collect());
+        let (gone, order): (Vec<Tag>, Vec<i64>) =
+            (vec![full.tags[0].clone(), full.tags[3].clone()], full.tags.iter().map(|t| t.id).collect());
         s.delete_tags(&gone.iter().map(|t| t.id).collect::<Vec<_>>()).unwrap();
         assert_eq!(names(&s.list(list).unwrap()), ["a", "b"]);
         s.restore_tags(list, &gone, &order).unwrap();

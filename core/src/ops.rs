@@ -162,7 +162,11 @@ impl Group {
         let tag_path = tagfile::path_for(&members[0].path);
         // `notes.txt` would be its own tag file, so its text must never be read as tags.
         let is_itself = members.iter().any(|m| is_text(&m.path));
-        let tags = if is_itself { TagFile::Notes } else { tagfile::read(&tag_path).with_context(|| format!("reading {}", tag_path.display()))? };
+        let tags = if is_itself {
+            TagFile::Notes
+        } else {
+            tagfile::read(&tag_path).with_context(|| format!("reading {}", tag_path.display()))?
+        };
         Ok(Group { members, tag_path, tags })
     }
 
@@ -174,7 +178,8 @@ impl Group {
         unit: &mut Unit,
         plan: &mut Plan,
     ) -> Result<Vec<Bundle>> {
-        let (text_files, chosen): (Vec<&Member>, Vec<&Member>) = self.members.iter().filter(|m| m.selected).partition(|m| is_text(&m.path));
+        let (text_files, chosen): (Vec<&Member>, Vec<&Member>) =
+            self.members.iter().filter(|m| m.selected).partition(|m| is_text(&m.path));
         if request.edit.is_some() {
             plan.untaggable += text_files.len();
         }
@@ -204,7 +209,11 @@ impl Group {
                     let path = numbered(&member.path, number);
                     number += 1;
                     let key = key_of(&path);
-                    if library.sharing(&path).is_empty() && !tagfile::path_for(&path).exists() && !path.exists() && used.insert(key) {
+                    if library.sharing(&path).is_empty()
+                        && !tagfile::path_for(&path).exists()
+                        && !path.exists()
+                        && used.insert(key)
+                    {
                         break path;
                     }
                 };
@@ -242,7 +251,10 @@ impl Group {
                 }
                 unit.touched.push(path.clone());
                 if member.selected {
-                    bundles.push(Bundle { files: vec![(member.id, path)], tag: if has_tags { BundleTag::Own(own) } else { BundleTag::None } });
+                    bundles.push(Bundle {
+                        files: vec![(member.id, path)],
+                        tag: if has_tags { BundleTag::Own(own) } else { BundleTag::None },
+                    });
                 }
             }
             return Ok(bundles);
@@ -306,7 +318,8 @@ impl Destination {
             }
         }
 
-        let target = |path: &Path| self.dir.join(number.map_or(path.to_owned(), |n| numbered(path, n)).file_name().unwrap_or_default());
+        let target =
+            |path: &Path| self.dir.join(number.map_or(path.to_owned(), |n| numbered(path, n)).file_name().unwrap_or_default());
         let mut tag_target = None;
         for (id, path) in &bundle.files {
             let to = target(path);
@@ -384,16 +397,72 @@ pub struct Outcome {
     pub cancelled: bool,
 }
 
+/// How many of some files have each tag.
+#[derive(Debug, Default, Serialize, PartialEq)]
+pub struct TagCounts {
+    pub total: usize,
+    pub tags: Vec<(String, usize)>,
+    /// Text files, and files whose `.txt` holds notes.
+    pub without_tag_file: usize,
+}
+
+fn read_tags(library: &Library, id: Id) -> TagFile {
+    match library.path(id) {
+        Some(path) if !is_text(&path) => tagfile::read(&tagfile::path_for(&path)).unwrap_or(TagFile::Notes),
+        _ => TagFile::Notes,
+    }
+}
+
+/// Counts tags, or gives up with `None` as soon as `outdated` says nobody waits for them.
+pub fn count_tags(library: &Library, ids: &[Id], outdated: impl Fn() -> bool + Sync) -> Option<TagCounts> {
+    type Part = (HashMap<String, usize>, usize);
+    let count = |mut part: Part, id: &Id| {
+        if outdated() {
+            return None;
+        }
+        match read_tags(library, *id) {
+            TagFile::Tags { tags, .. } => tags.into_iter().for_each(|t| *part.0.entry(t).or_insert(0) += 1),
+            TagFile::Notes => part.1 += 1,
+            TagFile::Missing => {}
+        }
+        Some(part)
+    };
+    let merge = |mut a: Part, b: Part| {
+        b.0.into_iter().for_each(|(tag, n)| *a.0.entry(tag).or_insert(0) += n);
+        Some((a.0, a.1 + b.1))
+    };
+    let (tags, without_tag_file) = ids.par_iter().try_fold(Part::default, count).try_reduce(Part::default, merge)?;
+    let mut tags: Vec<_> = tags.into_iter().collect();
+    tags.sort();
+    Some(TagCounts { total: ids.len(), tags, without_tag_file })
+}
+
+/// Every listed file that has this tag.
+pub fn files_with_tag(library: &Library, tag: &str, cancel: &AtomicBool, progress: impl Fn(usize, usize) + Sync) -> Vec<Id> {
+    let tagged = library.marked(crate::library::mark::TAGGED);
+    let done = AtomicUsize::new(0);
+    let has = |id: &Id| {
+        progress(done.fetch_add(1, Relaxed) + 1, tagged.len());
+        !cancel.load(Relaxed) && read_tags(library, *id).tags().iter().any(|t| t == tag)
+    };
+    tagged.par_iter().copied().filter(has).collect()
+}
+
 /// Performs all units. Moves run one after another, because parallel copies slow disks down.
 pub fn run(units: &[Unit], cancel: &AtomicBool, progress: impl Fn(usize) + Sync) -> Outcome {
     let done = AtomicUsize::new(0);
     let work = |(at, unit): (usize, &Unit)| {
-        let result = if cancel.load(Relaxed) { Err("cancelled".to_owned()) } else { forward(&unit.steps).map_err(|e| format!("{e:#}")) };
+        let result =
+            if cancel.load(Relaxed) { Err("cancelled".to_owned()) } else { forward(&unit.steps).map_err(|e| format!("{e:#}")) };
         progress(done.fetch_add(1, Relaxed) + 1);
         result.err().map(|e| (at, e))
     };
     let moves = units.iter().any(|u| u.steps.iter().any(|s| matches!(s, Step::Move { .. })));
-    let failed: Vec<_> = if moves { units.iter().enumerate().filter_map(work).collect() } else { units.par_iter().enumerate().filter_map(work).collect() };
+    let failed: Vec<_> = if moves {
+        units.iter().enumerate().filter_map(work).collect()
+    } else {
+        units.par_iter().enumerate().filter_map(work).collect()
+    };
     Outcome { done: units.len() - failed.len(), failed, cancelled: cancel.load(Relaxed) }
 }
 
@@ -421,42 +490,49 @@ fn backward(steps: &[Step]) -> Result<()> {
     Ok(())
 }
 
-/// Puts everything back. Returns the reasons for units that could not be undone.
-pub fn undo(units: &[Vec<Step>], library: &mut Library, progress: impl Fn(usize)) -> Vec<String> {
-    let mut failed = vec![];
-    let (mut home, mut touched) = (vec![], vec![]);
+/// What `undo` did, for the list to catch up with.
+#[derive(Debug, Default)]
+pub struct Undone {
+    /// Reasons for units that could not be undone. Their files are as they were.
+    pub failed: Vec<String>,
+    /// Where each file was last and where it is again.
+    pub returned: Vec<(PathBuf, PathBuf)>,
+    touched: Vec<PathBuf>,
+}
+
+/// Puts everything back.
+pub fn undo(units: &[Vec<Step>], progress: impl Fn(usize)) -> Undone {
+    let mut result = Undone::default();
     for (at, steps) in units.iter().enumerate() {
         match backward(steps) {
-            Err(e) => failed.push(format!("{e:#}")),
+            Err(e) => result.failed.push(format!("{e:#}")),
             Ok(()) => {
-                let mut trail: Vec<(&Path, &Path)> = vec![];
+                let mut trail: Vec<(PathBuf, PathBuf)> = vec![];
                 for step in steps.iter().rev() {
                     match step {
                         // Follow a file back through several moves to where it started.
                         Step::Move { from, to } => match trail.iter_mut().find(|(_, now)| now == to) {
-                            Some((_, now)) => *now = from,
-                            None => trail.push((to, from)),
+                            Some((_, now)) => *now = from.clone(),
+                            None => trail.push((to.clone(), from.clone())),
                         },
-                        Step::Write { path, .. } => touched.push(path.clone()),
-                        Step::Recycle { path } => touched.push(path.clone()),
+                        Step::Write { path, .. } | Step::Recycle { path } => result.touched.push(path.clone()),
                     }
                 }
-                for (last, first) in trail {
-                    touched.push(last.to_owned());
-                    touched.push(first.to_owned());
-                    if let Some(id) = library.find(last) {
-                        home.push((id, first.to_owned()));
-                    }
-                }
+                result.touched.extend(trail.iter().flat_map(|(last, first)| [last.clone(), first.clone()]));
+                result.returned.append(&mut trail);
             }
         }
         progress(at + 1);
     }
-    library.relocate(&home, Some(false));
-    touched.sort_unstable();
-    touched.dedup();
-    touched.iter().for_each(|p| library.refresh_tagged(p));
-    failed
+    result
+}
+
+impl Undone {
+    pub fn update_library(&self, library: &mut Library) {
+        let home: Vec<_> = self.returned.iter().filter_map(|(last, first)| Some((library.find(last)?, first.clone()))).collect();
+        library.relocate(&home, Some(false));
+        self.touched.iter().for_each(|p| library.refresh_tagged(p));
+    }
 }
 
 /// Brings the list up to date with the units that went through.
@@ -464,7 +540,8 @@ pub fn update_library(library: &mut Library, units: &[Unit], failed: &[(usize, S
     let failed: HashSet<usize> = failed.iter().map(|f| f.0).collect();
     let done = || units.iter().enumerate().filter(|(at, _)| !failed.contains(at)).map(|(_, u)| u);
     for sent in [false, true] {
-        let changes: Vec<_> = done().flat_map(|u| &u.relocated).filter(|r| r.2 == sent).map(|(id, path, _)| (*id, path.clone())).collect();
+        let changes: Vec<_> =
+            done().flat_map(|u| &u.relocated).filter(|r| r.2 == sent).map(|(id, path, _)| (*id, path.clone())).collect();
         library.relocate(&changes, sent.then_some(true));
     }
     done().flat_map(|u| &u.touched).for_each(|p| library.refresh_tagged(p));
@@ -541,7 +618,11 @@ impl Step {
     }
 
     pub fn to_row(&self) -> Result<(&'static str, String, Option<String>)> {
-        let text = |p: &Path| p.to_str().map(str::to_owned).with_context(|| format!("{} has characters in its name that cannot be stored. Rename it first.", p.display()));
+        let text = |p: &Path| {
+            p.to_str()
+                .map(str::to_owned)
+                .with_context(|| format!("{} has characters in its name that cannot be stored. Rename it first.", p.display()))
+        };
         Ok(match self {
             Step::Write { path, before, after } => ("write", text(path)?, Some(serde_json::to_string(&(before, after))?)),
             Step::Move { from, to } => ("move", text(from)?, Some(text(to)?)),
@@ -600,4 +681,3 @@ fn recycle(_: &Path) -> Result<()> {
 fn restore(_: &Path) -> Result<()> {
     bail!("Restoring from the Trash is not available on macOS")
 }
-

@@ -110,19 +110,25 @@ impl<'a> Psd<'a> {
                     *v = self.palette[c * 256 + at(0, i) as usize];
                 }
             })),
-            (3, 4..) if self.transparent => RgbaImage::from_raw(wide, high, fill(4, &|i, p| {
-                // The colours are stored blended with white. Take the white out again.
-                let a = at(3, i);
-                for c in 0..3 {
-                    let v = at(c, i) as i32;
-                    p[c] = if a == 0 { 0 } else { (255 - (255 - v) * 255 / a as i32).clamp(0, 255) as u8 };
-                }
-                p[3] = a;
-            }))
+            (3, 4..) if self.transparent => RgbaImage::from_raw(
+                wide,
+                high,
+                fill(4, &|i, p| {
+                    // The colours are stored blended with white. Take the white out again.
+                    let a = at(3, i);
+                    for c in 0..3 {
+                        let v = at(c, i) as i32;
+                        p[c] = if a == 0 { 0 } else { (255 - (255 - v) * 255 / a as i32).clamp(0, 255) as u8 };
+                    }
+                    p[3] = a;
+                }),
+            )
             .map(DynamicImage::from),
             (3, 3..) => rgb(fill(3, &|i, p| p.iter_mut().enumerate().for_each(|(c, v)| *v = at(c, i)))),
             // Ink is stored inverted, so this is the usual quick conversion.
-            (4, 4..) => rgb(fill(3, &|i, p| p.iter_mut().enumerate().for_each(|(c, v)| *v = (at(c, i) as u16 * at(3, i) as u16 / 255) as u8))),
+            (4, 4..) => rgb(fill(3, &|i, p| {
+                p.iter_mut().enumerate().for_each(|(c, v)| *v = (at(c, i) as u16 * at(3, i) as u16 / 255) as u8)
+            })),
             _ => None,
         }
         .context("This Photoshop colour mode cannot be shown at full size.")
@@ -131,7 +137,10 @@ impl<'a> Psd<'a> {
     fn planes(&self) -> Result<Vec<Vec<u8>>> {
         ensure!(self.depth == 8 || self.depth == 16, "Only 8 and 16 bit Photoshop files can be shown at full size.");
         let bytes = self.depth / 8;
-        let used = self.channels.min(match self.mode { 1 | 2 | 8 => 1, _ => 4 });
+        let used = self.channels.min(match self.mode {
+            1 | 2 | 8 => 1,
+            _ => 4,
+        });
         let row = self.width * bytes;
         let mut r = Reader(self.picture);
         let packed = match r.number(2)? {
@@ -152,7 +161,11 @@ impl<'a> Psd<'a> {
                 let (mut plane, mut line) = (Vec::with_capacity(self.width * self.height), Vec::with_capacity(row));
                 for data in rows {
                     line.clear();
-                    if packed { unpack(data, &mut line) } else { line.extend_from_slice(data) }
+                    if packed {
+                        unpack(data, &mut line)
+                    } else {
+                        line.extend_from_slice(data)
+                    }
                     line.resize(row, 0);
                     // The high byte comes first, so 16 bit becomes 8 bit by skipping every other one.
                     plane.extend(line.iter().step_by(bytes));

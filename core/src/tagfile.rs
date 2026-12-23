@@ -11,7 +11,10 @@ const MAX_BYTES: u64 = 1 << 20;
 pub enum TagFile {
     Missing,
     /// The tags, and the exact text they came from.
-    Tags { tags: Vec<String>, text: String },
+    Tags {
+        tags: Vec<String>,
+        text: String,
+    },
     /// Something the user wrote that is not a tag line. Never overwritten.
     Notes,
 }
@@ -123,7 +126,13 @@ mod tests {
 
     #[test]
     fn finds_the_tag_file() {
-        for (file, tag) in [("cat.jpg", "cat.txt"), ("a.b.jpg", "a.b.txt"), ("README", "README.txt"), (".env", ".env.txt"), ("قطة.jpg", "قطة.txt")] {
+        for (file, tag) in [
+            ("cat.jpg", "cat.txt"),
+            ("a.b.jpg", "a.b.txt"),
+            ("README", "README.txt"),
+            (".env", ".env.txt"),
+            ("قطة.jpg", "قطة.txt"),
+        ] {
             assert_eq!(path_for(Path::new("dir").join(file).as_path()), Path::new("dir").join(tag));
         }
     }

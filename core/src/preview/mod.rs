@@ -14,6 +14,7 @@ use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek};
 use std::path::Path;
+use std::sync::Once;
 
 pub struct Picture {
     pub mime: &'static str,
@@ -24,12 +25,16 @@ pub struct Picture {
 pub fn view(path: &Path) -> Result<Picture> {
     let name = path.file_name().unwrap_or_default().as_encoded_bytes();
     let found = match split_name(name).1.to_ascii_lowercase().as_slice() {
-        b"tif" | b"tiff" | b"tga" | b"exr" | b"hdr" | b"qoi" => encode(decode(path)?),
+        b"tif" | b"tiff" | b"tga" | b"exr" | b"hdr" | b"qoi" | b"dds" | b"jxl" | b"jp2" | b"j2k" | b"heic" | b"heif" => {
+            decode(path).or_else(|e| system_codec(path).map_err(|_| e)).and_then(encode)
+        }
         b"psd" | b"psb" => psd::view(path),
         b"clip" => embedded::clip_studio(path),
         b"indd" => embedded::xmp(path),
         b"blend" => embedded::blender(path),
-        b"dng" | b"nef" | b"nrw" | b"cr2" | b"arw" | b"sr2" | b"pef" | b"rw2" | b"orf" | b"raf" | b"srw" | b"cr3" => embedded::raw_photo(path),
+        b"dng" | b"nef" | b"nrw" | b"cr2" | b"arw" | b"sr2" | b"pef" | b"rw2" | b"orf" | b"raf" | b"srw" | b"cr3" => {
+            embedded::raw_photo(path)
+        }
         _ => embedded::from_zip(path),
     };
     found.or_else(|e| system(path, 1024).map_err(|_| e))
@@ -47,6 +52,17 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
     encode(image.thumbnail(size, size))
 }
 
+/// Opens pictures with the codecs installed in Windows, which is how HEIC photos are read.
+#[cfg(windows)]
+fn system_codec(path: &Path) -> Result<DynamicImage> {
+    shell::decode(path)
+}
+
+#[cfg(not(windows))]
+fn system_codec(_: &Path) -> Result<DynamicImage> {
+    anyhow::bail!("This picture format cannot be shown on this system.")
+}
+
 /// The picture Windows Explorer shows, which covers every program that installs a preview.
 #[cfg(windows)]
 fn system(path: &Path, size: u32) -> Result<Picture> {
@@ -59,6 +75,11 @@ fn system(_: &Path, _: u32) -> Result<Picture> {
 }
 
 fn decode(path: &Path) -> Result<DynamicImage> {
+    static MORE_FORMATS: Once = Once::new();
+    MORE_FORMATS.call_once(|| {
+        jxl_oxide::integration::register_image_decoding_hook();
+        hayro_jpeg2000::integration::register_decoding_hook();
+    });
     let mut reader = ImageReader::open(path)?;
     if reader.format().is_none() {
         reader = reader.with_guessed_format()?;
@@ -108,7 +129,9 @@ pub fn text(path: &Path) -> Result<(String, bool)> {
     let more = file.metadata()?.len() > SHOWN;
     let mut bytes = vec![];
     BufReader::new(file).take(SHOWN).read_to_end(&mut bytes)?;
-    let wide = |f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>());
+    let wide = |f: fn([u8; 2]) -> u16| {
+        String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| f([c[0], c[1]])).collect::<Vec<_>>())
+    };
     let text = match bytes.as_slice() {
         [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
         [0xfe, 0xff, ..] => wide(u16::from_be_bytes),

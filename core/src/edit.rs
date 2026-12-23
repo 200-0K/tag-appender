@@ -14,13 +14,10 @@ pub enum Edit {
 impl Edit {
     pub fn apply(&self, current: &[String]) -> Vec<String> {
         let mut tags: Vec<String> = match self {
-            Edit::Set { on, keep } => {
-                current.iter().filter(|t| keep.contains(t)).chain(on).cloned().collect()
+            Edit::Set { on, keep } => current.iter().filter(|t| keep.contains(t)).chain(on).cloned().collect(),
+            Edit::Replace { from, to } => {
+                current.iter().filter_map(|t| if t == from { to.clone() } else { Some(t.clone()) }).collect()
             }
-            Edit::Replace { from, to } => current
-                .iter()
-                .filter_map(|t| if t == from { to.clone() } else { Some(t.clone()) })
-                .collect(),
         };
         tags.sort();
         tags.dedup();
