@@ -47,37 +47,44 @@ impl From<DynamicImage> for Source {
     }
 }
 
-/// The picture for a screen of this size, or the largest one that can be made. Pictures with far more pixels than
-/// the screen would take the web view long to decode, and a lot of memory.
-pub fn view(path: &Path, screen: Option<Size>) -> Result<View> {
-    let pixels = |open: Open, limit| {
-        let (image, whole) = open.finish(limit);
-        View::Pixels { image: image.into_rgba8(), whole }
-    };
-    Ok(match (source(path)?, screen) {
-        (Source::Packed(picture), None) => View::File(picture),
-        (Source::Packed(picture), Some(screen)) => {
+/// The picture for a screen of this size. Pictures with far more pixels than the screen would take the web view long
+/// to decode, and a lot of memory.
+pub fn view(path: &Path, screen: Size) -> Result<View> {
+    let open = match source(path)? {
+        Source::Packed(picture) => {
             let small = Packed::new(&picture.bytes)
                 .ok()
                 .filter(|p| is_large(p.whole, screen))
                 .and_then(|p| p.open(Some(screen), Orientation::NoTransforms).ok());
             match small {
-                Some(open) => pixels(open, Some(screen)),
-                None => View::File(picture),
+                Some(open) => open,
+                None => return Ok(View::File(picture)),
             }
         }
-        (Source::Turned(picture, turn), None) => {
-            View::File(encode(Packed::new(&picture.bytes)?.open(None, turn)?.finish(None).0)?)
-        }
-        (Source::Turned(picture, turn), Some(screen)) => {
-            pixels(Packed::new(&picture.bytes)?.open(Some(screen), turn)?, Some(screen))
-        }
-        (Source::Open(open), None) => View::File(encode(open.finish(Some((LONGEST, LONGEST))).0)?),
-        (Source::Open(open), Some(screen)) => {
-            let limit = is_large(open.whole, screen).then_some(screen);
-            pixels(open, limit)
-        }
-    })
+        Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(Some(screen), turn)?,
+        Source::Open(open) => open,
+    };
+    let limit = is_large(open.whole, screen).then_some(screen);
+    let (image, whole) = open.finish(limit);
+    Ok(View::Pixels { image: image.into_rgba8(), whole })
+}
+
+/// Every pixel of a picture, to look at parts of it closely.
+pub struct Whole(Open);
+
+pub fn whole(path: &Path) -> Result<Whole> {
+    Ok(Whole(match source(path)? {
+        Source::Packed(picture) => Packed::new(&picture.bytes)?.open(None, Orientation::NoTransforms)?,
+        Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(None, turn)?,
+        Source::Open(open) => open,
+    }))
+}
+
+impl Whole {
+    /// The part that starts at `at`. It is smaller at the edge of the picture.
+    pub fn part(&self, at: Size, size: Size) -> Result<RgbaImage> {
+        Ok(self.0.part(at, size)?.into_rgba8())
+    }
 }
 
 fn source(path: &Path) -> Result<Source> {
@@ -174,9 +181,6 @@ fn system_cache(path: &Path) -> Option<DynamicImage> {
 fn system_cache(_: &Path) -> Option<DynamicImage> {
     None
 }
-
-/// JPEG cannot hold more than 65535 pixels a side, and web views show less.
-const LONGEST: u32 = 16384;
 
 /// JPEG for speed, PNG when transparency would be lost.
 fn encode(image: DynamicImage) -> Result<Picture> {

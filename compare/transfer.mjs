@@ -11,7 +11,7 @@ console.log(JSON.stringify(await app.run(async () => {
   const dir=document.querySelector('.stage .picture').dataset.path.replace(/[^\/\\]+$/,'')
   const out={}
   for (const [name,q] of [['j024.jpg','view'],['e024.jpg','view'],['e024.jpg','quick'],['j002.jpg','view'],['j024.jpg','big']]) for (let i=0;i<3;i++) {
-    const t=performance.now(); const size=q==='big'?'3840x2160':'1920x1080'
+    const t=performance.now(); const size=q==='big'?'3840,2160':'1920,1080'
     const a=await fetch(base+encodeURIComponent((q==='big'?'view':q)+'/'+dir+name)+'?screen='+size); const h=performance.now()
     const b=await a.arrayBuffer(); const e=performance.now()
     let d=0; const s=a.headers.get('X-Size')?.split(',').map(Number)

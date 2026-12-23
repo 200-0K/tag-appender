@@ -4,7 +4,7 @@ use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage, RgbaImag
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
-use tag_core::preview::{quick, text, thumbnail, view, View};
+use tag_core::preview::{quick, text, thumbnail, view, whole, View};
 
 /// 40x20: red on the left, blue on the right.
 fn sample() -> RgbImage {
@@ -30,22 +30,26 @@ impl Dir {
         path
     }
 
-    /// Checks it at full size, on a screen that is large enough, and on one that is not.
+    /// Checks it on a screen that is large enough, on one that is not, and close up.
     #[track_caller]
     fn shows_sample(&self, name: &str, content: &[u8]) {
         let path = self.file(name, content);
-        for (screen, size) in [(None, (40, 20)), (Some((1000, 1000)), (40, 20)), (Some((10, 10)), (10, 5))] {
+        for (screen, size) in [((1000, 1000), (40, 20)), ((10, 10), (10, 5))] {
             let (image, whole) = seen(&path, screen);
             assert_eq!((image.dimensions(), whole), (size, (40, 20)), "{name} on {screen:?}");
             let (left, right) = (image.get_pixel(size.0 / 10, size.1 / 2), image.get_pixel(size.0 * 9 / 10, size.1 / 2));
             assert!(left[0] > 180 && left[2] < 70 && right[0] < 70 && right[2] > 180, "{name} on {screen:?}: {left:?} {right:?}");
         }
+        let part = whole(&path).unwrap().part((18, 15), (10, 10)).unwrap();
+        let (left, right) = (part.get_pixel(0, 0), part.get_pixel(9, 4));
+        assert_eq!(part.dimensions(), (10, 5), "{name}");
+        assert!(left[0] > 150 && left[2] < 100 && right[0] < 70 && right[2] > 180, "{name} close up: {left:?} {right:?}");
     }
 }
 
 /// What the interface shows, and the size of the whole picture.
 #[track_caller]
-fn seen(path: &Path, screen: Option<(u32, u32)>) -> (DynamicImage, (u32, u32)) {
+fn seen(path: &Path, screen: (u32, u32)) -> (DynamicImage, (u32, u32)) {
     match view(path, screen).unwrap_or_else(|e| panic!("{}: {e:#}", path.display())) {
         View::File(picture) => {
             let image = image::load_from_memory(&picture.bytes).unwrap();
@@ -127,10 +131,8 @@ fn photoshop_keeps_transparency() {
     let mut p = planes(|v| v);
     p.push((0..800).map(|i| if i % 40 < 20 { 255 } else { 0 }).collect());
     let path = dir.file("t.psd", &photoshop(false, 8, 3, true, &p, &[], true));
-    for screen in [None, Some((100, 100))] {
-        let (image, _) = seen(&path, screen);
-        assert_eq!((image.get_pixel(3, 3)[3], image.get_pixel(33, 3)[3]), (255, 0));
-    }
+    let (image, _) = seen(&path, (100, 100));
+    assert_eq!((image.get_pixel(3, 3)[3], image.get_pixel(33, 3)[3]), (255, 0));
 }
 
 #[test]
@@ -155,13 +157,13 @@ fn damaged_files_give_an_error_instead_of_a_crash() {
     let dir = Dir::new();
     let whole = photoshop(false, 8, 3, true, &planes(|v| v), &[], false);
     for cut in (0..whole.len()).step_by(7) {
-        assert!(view(&dir.file("cut.psd", &whole[..cut]), Some((10, 10))).is_err(), "{cut}");
+        assert!(view(&dir.file("cut.psd", &whole[..cut]), (10, 10)).is_err(), "{cut}");
     }
     let raw = raw_file(true);
     let photo = with_exif(&bytes(ImageFormat::Jpeg), 6);
     for cut in (0..photo.len()).step_by(3) {
         let path = dir.file("cut.jpg", &photo[..cut]);
-        let _ = (view(&path, Some((10, 10))), quick(&path, (10, 10), None), thumbnail(&path, 10));
+        let _ = (view(&path, (10, 10)), quick(&path, (10, 10), None), thumbnail(&path, 10));
     }
     // Sizes that no computer has room for.
     let (mut photo, mut design) = (photo, whole.clone());
@@ -170,15 +172,15 @@ fn damaged_files_give_an_error_instead_of_a_crash() {
     design[14..22].copy_from_slice(&[0, 0, 0x50, 0, 0, 0, 0x50, 0]);
     for (name, content) in [("huge.jpg", photo), ("huge.psd", design)] {
         let path = dir.file(name, &content);
-        assert!(!matches!(view(&path, Some((10, 10))), Ok(View::Pixels { .. })) && thumbnail(&path, 10).is_err(), "{name}");
+        assert!(!matches!(view(&path, (10, 10)), Ok(View::Pixels { .. })) && thumbnail(&path, 10).is_err(), "{name}");
     }
     let tiles = tiff(true, (16, 16), 8);
     for cut in (0..tiles.len()).step_by(11) {
-        let _ = view(&dir.file("tiles.tif", &tiles[..cut]), Some((10, 10)));
+        let _ = view(&dir.file("tiles.tif", &tiles[..cut]), (10, 10));
     }
     for cut in (0..raw.len()).step_by(5) {
         for name in ["cut.nef", "cut.cr3", "cut.raf", "cut.blend", "cut.clip", "cut.indd", "cut.kra", "cut.tif"] {
-            let _ = view(&dir.file(name, &raw[..cut]), Some((10, 10)));
+            let _ = view(&dir.file(name, &raw[..cut]), (10, 10));
         }
     }
 }
@@ -419,7 +421,7 @@ fn turned_photos_and_their_quick_previews() {
     let Some(View::Pixels { image: small, whole: quick_whole }) = quick(&path, (10, 10), None) else {
         panic!("no quick preview")
     };
-    let (image, whole) = seen(&path, Some((10, 10)));
+    let (image, whole) = seen(&path, (10, 10));
     assert_eq!((image.dimensions(), whole, small.dimensions(), quick_whole), ((5, 10), (20, 40), (8, 16), (20, 40)));
     // Turned to the right, what was on the left is on top. The black bars are gone.
     for image in [&image, &DynamicImage::from(small)] {
@@ -431,6 +433,34 @@ fn turned_photos_and_their_quick_previews() {
     assert!(quick(&path, (10, 10), None).is_none());
     let known = thumbnail(&path, 20).unwrap();
     assert!(matches!(quick(&path, (10, 10), Some(&known)), Some(View::Pixels { whole: (40, 20), .. })));
+}
+
+#[test]
+fn parts_of_turned_photos() {
+    let dir = Dir::new();
+    // Blocks of 8 pixels survive as JPEG.
+    let blocks = RgbImage::from_fn(40, 24, |x, y| Rgb([(x / 8 * 60) as u8, (y / 8 * 120) as u8, 0]));
+    let mut jpeg = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100).encode_image(&blocks).unwrap();
+    for turn in 1..=8 {
+        let path = dir.file("a.jpg", &with_exif(&jpeg, turn));
+        let parts = whole(&path).unwrap();
+        let (all, more) = (parts.part((0, 0), (99, 99)).unwrap(), parts.part((9, 3), (99, 13)).unwrap());
+        assert_eq!(all.dimensions(), if turn < 5 { (40, 24) } else { (24, 40) });
+        assert_eq!(all, seen_by_others(&path), "direction {turn}");
+        assert!(more == image::imageops::crop_imm(&all, 9, 3, all.width() - 9, 13).to_image(), "direction {turn}");
+        assert!(parts.part((all.width(), 0), (5, 5)).is_err() && parts.part((0, 0), (0, 5)).is_err());
+    }
+}
+
+/// The picture as the image library turns it.
+fn seen_by_others(path: &Path) -> RgbaImage {
+    use image::ImageDecoder;
+    let mut decoder = image::ImageReader::open(path).unwrap().into_decoder().unwrap();
+    let turn = decoder.orientation().unwrap();
+    let mut image = DynamicImage::from_decoder(decoder).unwrap();
+    image.apply_orientation(turn);
+    image.into_rgba8()
 }
 
 #[test]
@@ -450,8 +480,11 @@ fn colour_profiles_are_applied() {
     let planes = [200, 30, 30].map(|v| vec![v; 800]);
     let dir = Dir::new();
     for (name, content) in [("a.png", out), ("a.psd", photoshop(false, 8, 3, false, &planes, &resources, false))] {
-        let pixel = seen(&dir.file(name, &content), Some((10, 10))).0.get_pixel(5, 2);
-        assert!(pixel[0].abs_diff(30) < 3 && pixel[1].abs_diff(200) < 3, "{name}: {pixel:?}");
+        let pixel = seen(&dir.file(name, &content), (10, 10)).0.get_pixel(5, 2);
+        let close = *whole(&dir.0.path().join(name)).unwrap().part((9, 9), (2, 2)).unwrap().get_pixel(1, 1);
+        for pixel in [pixel, close] {
+            assert!(pixel[0].abs_diff(30) < 3 && pixel[1].abs_diff(200) < 3, "{name}: {pixel:?}");
+        }
     }
 }
 
@@ -462,6 +495,6 @@ fn animations_are_left_to_the_web_view() {
     image::codecs::gif::GifEncoder::new(&mut gif).encode_frames([frame(), frame()]).unwrap();
     let dir = Dir::new();
     let path = dir.file("a.gif", &gif);
-    assert!(matches!(view(&path, Some((10, 10))), Ok(View::File(p)) if p.mime == "image/gif" && p.bytes == gif));
+    assert!(matches!(view(&path, (10, 10)), Ok(View::File(p)) if p.mime == "image/gif" && p.bytes == gif));
     assert_eq!(image::load_from_memory(&thumbnail(&path, 10).unwrap().bytes).unwrap().dimensions(), (10, 5));
 }

@@ -246,5 +246,5 @@ export function boundsOf(node: Element): Bounds {
 }
 
 /** The address of a file (`file`) or of a picture of it. `src-tauri/src/media.rs` answers. */
-export const url = (path: string, as: 'file' | 'view' | 'quick' | 'thumb') =>
+export const url = (path: string, as: 'file' | 'view' | 'quick' | 'part' | 'thumb') =>
   convertFileSrc(`${as}/${path}`, 'media')

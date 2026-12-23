@@ -1,7 +1,8 @@
 //! Serves previews to the interface under `media:`. Only files in the opened folder can be read.
 //!
-//! `file/<path>` is the file itself, `view/<path>` a picture of it, `quick/<path>` one that is there at once if the
-//! picture takes long, and `thumb/<path>` a small one. `?screen=<width>x<height>` says how large it has to be.
+//! `file/<path>` is the file itself and `thumb/<path>` a small picture of it. `view/<path>?screen=<width>,<height>` is
+//! the picture for a screen of this size, and `quick/<path>?screen=...` one that is there at once if that takes long.
+//! `part/<path>?area=<x>,<y>,<width>,<height>` has every pixel of a part.
 
 use crate::state::App;
 use std::collections::{HashMap, VecDeque};
@@ -12,7 +13,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 use std::{io, thread};
 use tag_core::formats;
-use tag_core::preview::{self, Picture, View};
+use tag_core::preview::{self, Picture, View, Whole};
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
@@ -33,8 +34,18 @@ struct Queue {
     tasks: Vec<Task>,
     /// The file on screen and then the ones around it.
     wanted: Vec<PathBuf>,
-    /// The pictures around are made one at a time, so that the one on screen never has to wait for them.
+    /// What is being done of the work that is done one at a time.
+    busy: Busy,
+    /// The picture that is looked at closely.
+    close: Option<(PathBuf, Arc<Whole>)>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Busy {
+    /// Pictures around the one on screen, so that it never has to wait for them.
     preparing: bool,
+    /// Parts of a picture, because they share the work of opening it.
+    parts: bool,
 }
 
 struct Task {
@@ -47,8 +58,10 @@ struct Task {
 enum Kind {
     /// Something to see until the picture is there. The numbers are the size of the screen in pixels.
     Quick(Size),
-    /// The picture for a screen of this size, or the largest one there is.
-    View(Option<Size>),
+    /// The picture for a screen of this size.
+    View(Size),
+    /// Every pixel of a part, from here on and of this size.
+    Part(Size, Size),
     Thumb,
 }
 
@@ -58,7 +71,7 @@ type Size = (u32, u32);
 fn choose<'a>(
     tasks: impl DoubleEndedIterator<Item = (Kind, &'a Path)> + ExactSizeIterator,
     wanted: &[PathBuf],
-    preparing: bool,
+    busy: Busy,
     only_quick: bool,
 ) -> Option<usize> {
     let rank = |(kind, path): (Kind, &Path)| match kind {
@@ -66,8 +79,9 @@ fn choose<'a>(
         _ if only_quick => None,
         Kind::View(_) => {
             let place = wanted.iter().position(|w| w == path).unwrap_or(wanted.len());
-            (place == 0 || !preparing).then_some(place)
+            (place == 0 || !busy.preparing).then_some(place)
         }
+        Kind::Part(..) => (!busy.parts).then_some(0),
         Kind::Thumb => Some(usize::MAX),
     };
     tasks.enumerate().rev().filter_map(|(at, task)| Some((rank(task)?, at))).min_by_key(|(rank, _)| *rank).map(|(_, at)| at)
@@ -76,7 +90,7 @@ fn choose<'a>(
 impl Queue {
     fn next(&mut self, only_quick: bool) -> Option<Task> {
         let tasks = self.tasks.iter().map(|t| (t.kind, t.path.as_path()));
-        let at = choose(tasks, &self.wanted, self.preparing, only_quick)?;
+        let at = choose(tasks, &self.wanted, self.busy, only_quick)?;
         Some(self.tasks.remove(at))
     }
 }
@@ -126,14 +140,18 @@ impl Media {
                 }
             };
             let early = matches!(task.kind, Kind::View(_)) && queue.wanted.first() != Some(&task.path);
-            queue.preparing |= early;
+            let part = matches!(task.kind, Kind::Part(..));
+            queue.busy.preparing |= early;
+            queue.busy.parts |= part;
             drop(queue);
             task.answer.respond(
                 self.picture(task.kind, &task.path)
                     .unwrap_or_else(|e| refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, &format!("{e:#}"))),
             );
-            if early {
-                self.queue.lock().unwrap().preparing = false;
+            if early || part {
+                let mut queue = self.queue.lock().unwrap();
+                queue.busy.preparing &= !early;
+                queue.busy.parts &= !part;
                 self.ready.notify_all();
             }
         }
@@ -145,8 +163,11 @@ impl Media {
         let (keep, dropped): (Vec<_>, Vec<_>) =
             std::mem::take(&mut queue.tasks).into_iter().partition(|t| t.kind == Kind::Thumb || wanted.contains(&t.path));
         queue.tasks = keep;
+        // It takes a lot of memory.
+        let closed = queue.close.take_if(|(path, _)| wanted.first() != Some(path));
         queue.wanted = wanted;
         drop(queue);
+        drop(closed);
         // The file on screen may be one that waited to be prepared.
         self.ready.notify_all();
         for task in dropped {
@@ -161,6 +182,10 @@ impl Media {
                 Some(view) => show(view),
                 None => reply(StatusCode::NO_CONTENT).body(vec![]).unwrap(),
             },
+            Kind::Part(at, size) => {
+                let image = self.whole(path)?.part(at, size)?;
+                show(View::Pixels { whole: image.dimensions(), image })
+            }
             Kind::Thumb => {
                 let (key, known) = self.known(path)?;
                 let picture = match known {
@@ -174,6 +199,19 @@ impl Media {
                 reply(StatusCode::OK).header(header::CONTENT_TYPE, picture.mime).body(picture.bytes.clone()).unwrap()
             }
         })
+    }
+
+    /// Every pixel of a picture, kept for as long as it is on screen.
+    fn whole(&self, path: &Path) -> anyhow::Result<Arc<Whole>> {
+        if let Some((_, whole)) = self.queue.lock().unwrap().close.as_ref().filter(|(p, _)| p == path) {
+            return Ok(whole.clone());
+        }
+        let whole = Arc::new(preview::whole(path)?);
+        let mut queue = self.queue.lock().unwrap();
+        if queue.wanted.first().is_some_and(|w| w == path) {
+            queue.close = Some((path.to_owned(), whole.clone()));
+        }
+        Ok(whole)
     }
 
     fn known(&self, path: &Path) -> io::Result<(Key, Option<Arc<Picture>>)> {
@@ -207,21 +245,20 @@ pub fn answer<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec
     let Some(state) = app.try_state::<App>().filter(|a| a.view().library.find(&path).is_some()) else {
         return answer.respond(refuse(StatusCode::NOT_FOUND, "This file is no longer in the list."));
     };
-    let screen = request.uri().query().and_then(|q| {
-        let (w, h) = q.strip_prefix("screen=")?.split_once('x')?;
-        Some((w.parse().ok()?, h.parse().ok()?))
-    });
-    let kind = match kind {
-        "file" => {
+    let query = request.uri().query().and_then(|q| q.split_once('=')).map_or("", |(_, numbers)| numbers);
+    let numbers: Vec<u32> = query.split(',').filter_map(|n| n.parse().ok()).collect();
+    let kind = match (kind, numbers.as_slice()) {
+        ("file", _) => {
             let range = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_owned);
             thread::spawn(move || {
                 answer.respond(file(&path, range.as_deref()).unwrap_or_else(|e| refuse(StatusCode::NOT_FOUND, &e.to_string())))
             });
             return;
         }
-        "view" => Kind::View(screen),
-        "quick" => Kind::Quick(screen.unwrap_or_default()),
-        "thumb" => Kind::Thumb,
+        ("view", &[w, h]) => Kind::View((w, h)),
+        ("quick", &[w, h]) => Kind::Quick((w, h)),
+        ("part", &[x, y, w, h]) => Kind::Part((x, y), (w, h)),
+        ("thumb", _) => Kind::Thumb,
         _ => return answer.respond(refuse(StatusCode::BAD_REQUEST, "unknown request")),
     };
     state.media.queue.lock().unwrap().tasks.push(Task { kind, path, answer });
@@ -291,18 +328,24 @@ mod tests {
     #[test]
     fn the_file_on_screen_comes_first() {
         let [a, b, c] = ["a", "b", "c"].map(PathBuf::from);
-        let tasks =
-            [(Kind::View(None), &a), (Kind::View(None), &b), (Kind::Thumb, &a), (Kind::Thumb, &c), (Kind::Quick((1, 1)), &c)];
+        let view = Kind::View((1, 1));
+        let tasks = [(view, &a), (view, &b), (Kind::Thumb, &a), (Kind::Thumb, &c), (Kind::Quick((1, 1)), &c)];
         let next = |wanted: &[&PathBuf], preparing, only_quick| {
             let wanted: Vec<_> = wanted.iter().copied().cloned().collect();
-            choose(tasks.iter().map(|(kind, path)| (*kind, path.as_path())), &wanted, preparing, only_quick)
+            let busy = Busy { preparing, parts: false };
+            choose(tasks.iter().map(|(kind, path)| (*kind, path.as_path())), &wanted, busy, only_quick)
         };
         assert_eq!(next(&[&b, &a], false, false), Some(1));
         assert_eq!(next(&[&c, &a, &b], false, false), Some(0), "the next file before the one after it");
         assert_eq!(next(&[&c, &a, &b], true, false), Some(3), "one at a time, and the latest thumbnail meanwhile");
         assert_eq!(next(&[&b], true, false), Some(1), "the file on screen does not wait");
         assert_eq!(next(&[&c], false, true), Some(4));
-        assert_eq!(choose([].into_iter(), &[], false, false), None);
+        assert_eq!(choose([].into_iter(), &[], Busy::default(), false), None);
+
+        let part = Kind::Part((0, 0), (1, 1));
+        let parts = [(part, a.as_path()), (Kind::Thumb, a.as_path()), (part, a.as_path())];
+        assert_eq!(choose(parts.into_iter(), &[], Busy::default(), false), Some(2), "the part asked for last");
+        assert_eq!(choose(parts.into_iter(), &[], Busy { parts: true, preparing: false }, false), Some(1));
     }
 
     #[test]

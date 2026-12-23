@@ -2,14 +2,8 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import type { FileInfo } from '../../lib/api'
-  import {
-    drop,
-    fullPicture,
-    picture,
-    quickPicture,
-    release,
-    type Picture as Loaded
-  } from '../../lib/pictures'
+  import { lookClosely } from '../../lib/closeup'
+  import { drop, picture, quickPicture, release, type Picture as Loaded } from '../../lib/pictures'
 
   interface Props {
     file: FileInfo
@@ -20,6 +14,7 @@
 
   let box: HTMLElement
   let view: HTMLElement
+  let parts: HTMLElement
   /** What is on screen: the file it belongs to, and whether it is only there until the picture is. */
   let shown = $state.raw<{ path: string; picture: Loaded; quick: boolean } | null>(null)
   let slow = $state(false)
@@ -63,25 +58,13 @@
 
   // Looking closely starts with the picture that is there, and every pixel follows.
   $effect(() => {
-    const fitted = shown
-    if (!close || !fitted || fitted.path !== path || fitted.quick || !isReduced(fitted.picture)) return
-    let full: Loaded | null = null
-    let current = true
-    fullPicture(untrack(() => file))
-      .then((found) => {
-        full = found
-        if (!found) return
-        if (current) box.replaceChildren(found.element)
-        else drop(found)
-      })
-      // It stays as sharp as it is.
-      .catch(() => {})
-    return () => {
-      current = false
-      if (!full) return
-      if (full.element.isConnected) box.replaceChildren(fitted.picture.element)
-      drop(full)
-    }
+    if (!close || !shown || shown.path !== path || shown.quick || !isReduced(shown.picture)) return
+    return lookClosely(
+      untrack(() => file),
+      shown.picture,
+      view,
+      parts
+    )
   })
 
   const isReduced = ({ element, width }: Loaded) =>
@@ -124,7 +107,10 @@
   onclick={toggle}
   title={close ? 'Fit to window' : 'Show at full size'}
 >
-  <span bind:this={box}></span>
+  <span class="whole">
+    <span class="fitted" bind:this={box}></span>
+    <span class="parts" bind:this={parts}></span>
+  </span>
 </button>
 {#if slow}<div class="loading mute">Loading</div>{/if}
 
@@ -140,13 +126,13 @@
   .picture span {
     display: contents;
   }
-  .picture :global(:is(img, canvas)) {
+  .fitted > :global(*) {
     display: block;
     width: 100%;
     height: 100%;
     object-fit: scale-down;
   }
-  .reduced :global(canvas) {
+  .reduced .fitted > :global(*) {
     object-fit: contain;
   }
   .close {
@@ -154,12 +140,20 @@
     overflow: auto;
     cursor: zoom-out;
   }
-  .close :global(:is(img, canvas)) {
+  .close .whole {
+    position: relative;
+    display: block;
     width: var(--width);
     height: var(--height);
-    max-width: none;
     margin: auto;
+  }
+  .close .fitted > :global(*) {
     object-fit: fill;
+  }
+  .close .parts {
+    position: absolute;
+    inset: 0;
+    display: block;
   }
   .loading {
     position: absolute;

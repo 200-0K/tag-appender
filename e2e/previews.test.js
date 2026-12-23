@@ -121,7 +121,18 @@ describe('previews', () => {
     assert.deepEqual(colour, [80, 140, 220, 255])
 
     await app.click('.stage .picture')
-    assert.deepEqual(await picture(app), [6000, 4000])
+    // The square under the pointer, which is in the middle of the picture.
+    const square = () =>
+      app.run(() => {
+        const { x, y, width, height } = document.querySelector('.stage').getBoundingClientRect()
+        const found = document.elementFromPoint(x + width / 2, y + height / 2)
+        if (!found.matches('.parts canvas')) return null
+        const box = found.getBoundingClientRect()
+        const [left, top] = [x + width / 2 - box.x, y + height / 2 - box.y]
+        const pixel = found.getContext('2d').getImageData(left, top, 1, 1).data
+        return [found.width, box.width, ...pixel]
+      })
+    assert.deepEqual(await app.until(square, 'every pixel'), [512, 512, 80, 140, 220, 255])
     const middle = await app.run(() => {
       const { scrollLeft, scrollWidth, clientWidth } = document.querySelector('.stage .picture')
       return (scrollLeft + clientWidth / 2) / scrollWidth
@@ -129,6 +140,7 @@ describe('previews', () => {
     assert.ok(Math.abs(middle - 0.5) < 0.02, `the clicked spot stays where it is, ${middle}`)
     await app.click('.stage .picture')
     assert.deepEqual(await picture(app, 'canvas'), [width, height])
+    assert.equal(await app.run(() => document.querySelectorAll('.stage canvas').length), 1)
   })
 
   it('has something to show at once when a picture is large', async () => {
@@ -138,7 +150,7 @@ describe('previews', () => {
         app.run(async () => {
           const path = document.querySelector('.stage .picture').dataset.path
           const base = document.querySelector('.row img').src.split('thumb')[0]
-          const answer = await fetch(`${base}quick%2F${encodeURIComponent(path)}?screen=1000x1000`)
+          const answer = await fetch(`${base}quick%2F${encodeURIComponent(path)}?screen=1000,1000`)
           return answer.headers.get('X-Whole') === '6000,4000'
         }),
       'a quick picture'

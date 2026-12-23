@@ -7,7 +7,7 @@ fn main() {
         let start = std::time::Instant::now();
         let early = quick(&file, (1920, 1080), None).map(|_| start.elapsed());
         let start = std::time::Instant::now();
-        let found = view(&file, Some((1920, 1080)));
+        let found = view(&file, (1920, 1080));
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         print!("{name:<14} in {:?}, first picture after {early:?}: ", start.elapsed());
         match found {

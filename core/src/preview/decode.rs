@@ -60,6 +60,28 @@ impl Open {
         image.apply_orientation(turned);
         (image, swapped(self.whole, turned))
     }
+
+    /// The same for a part of a picture that was opened without a limit.
+    pub fn part(&self, (x, y): Size, (width, height): Size) -> Result<DynamicImage> {
+        let ((w, h), seen) = (self.whole, swapped(self.whole, self.turn));
+        ensure!(x < seen.0 && y < seen.1 && width > 0 && height > 0, "This is outside of the picture.");
+        let last = (x.saturating_add(width).min(seen.0) - 1, y.saturating_add(height).min(seen.1) - 1);
+        // Where a pixel is in the file.
+        let origin = |(x, y): Size| match self.turn {
+            Orientation::NoTransforms => (x, y),
+            Orientation::Rotate90 => (y, h - 1 - x),
+            Orientation::Rotate180 => (w - 1 - x, h - 1 - y),
+            Orientation::Rotate270 => (w - 1 - y, x),
+            Orientation::FlipHorizontal => (w - 1 - x, y),
+            Orientation::FlipVertical => (x, h - 1 - y),
+            Orientation::Rotate90FlipH => (y, x),
+            Orientation::Rotate270FlipH => (w - 1 - y, h - 1 - x),
+        };
+        let (a, b) = (origin((x, y)), origin(last));
+        let image = self.image.crop_imm(a.0.min(b.0), a.1.min(b.1), a.0.abs_diff(b.0) + 1, a.1.abs_diff(b.1) + 1);
+        let part = Open { profile: self.profile.clone(), turn: self.turn, ..image.into() };
+        Ok(part.finish(None).0)
+    }
 }
 
 fn swapped((w, h): Size, turn: Orientation) -> Size {

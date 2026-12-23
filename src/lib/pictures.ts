@@ -16,7 +16,7 @@ const loaded = new Map<string, Promise<Picture | null>>()
 const old = new Set<HTMLImageElement | HTMLCanvasElement>()
 
 const screenSize = () =>
-  [screen.width, screen.height].map((side) => Math.round(side * devicePixelRatio)).join('x')
+  [screen.width, screen.height].map((side) => Math.round(side * devicePixelRatio)).join(',')
 
 /** Gives nothing if there is no such picture or it is no longer needed. */
 async function load(file: Row, address: string): Promise<Picture | null> {
@@ -61,8 +61,9 @@ export function picture(file: Row): Promise<Picture | null> {
 export const quickPicture = (file: Row) =>
   load(file, `${url(file.path, 'quick')}?screen=${screenSize()}`).catch(() => null)
 
-/** Every pixel, to look at closely. */
-export const fullPicture = (file: Row) => load(file, url(file.path, 'view'))
+/** Every pixel of a part. */
+export const part = (file: Row, area: [x: number, y: number, width: number, height: number]) =>
+  load(file, `${url(file.path, 'part')}?area=${area}`)
 
 /** Prepares the files around the current one and lets go of all others. */
 export function prepare(current: Row | null, near: readonly Row[]) {
