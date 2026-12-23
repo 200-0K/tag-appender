@@ -9,6 +9,15 @@ import { png } from './samples.js'
 const media = (name) => fs.readFileSync(path.join(import.meta.dirname, 'media', name))
 const seconds = (app) => app.run(() => Number(document.querySelector('[aria-label="Position"]')?.value ?? 0))
 
+/** How many strong colours the screen has where the video is. */
+const colours = async (app, name) => {
+  const area = await app.run(() => {
+    const { x, y, width, height } = document.querySelector('.screen').getBoundingClientRect()
+    return [screenX + x, screenY + y, width, height].map((n) => Math.round(n * devicePixelRatio))
+  })
+  return photograph(name, area)
+}
+
 /** The players that are running, each with the app it belongs to. */
 function players() {
   const script = `Get-CimInstance Win32_Process -Filter "Name='mpv.exe'" | ForEach-Object { $_.CommandLine }`
@@ -33,7 +42,7 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.waitForText('320 × 180', '.title')
     await app.waitForText('0:03', '.controls')
     await app.until(async () => (await seconds(app)) >= 1, 'the video to play')
-    assert.ok(photograph('video') >= 4, 'the colours of the test picture are on the screen')
+    assert.ok((await colours(app, 'video')) >= 4, 'the colours of the test picture are on the screen')
   })
 
   it('pauses with the space bar', async () => {
@@ -44,9 +53,10 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   it('makes room for menus and dialogs', async () => {
     await app.click('[title="Settings"]')
     await app.waitForText('Auto tagging program', 'dialog')
-    await app.until(() => photograph('dialog') < 4, 'the video to make room')
+    await app.until(async () => (await colours(app, 'dialog')) < 4, 'the video to make room')
     await app.key(Key.ESCAPE)
     await app.until(async () => !(await app.has('dialog')), 'the dialog to close')
+    await app.until(async () => (await colours(app, 'back')) >= 4, 'the video to come back')
   })
 
   it('plays HEVC and ProRes', async () => {

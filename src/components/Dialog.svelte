@@ -16,9 +16,8 @@
   const { title, width = 440, submit, children, buttons }: Props = $props()
 
   function show(node: HTMLDialogElement) {
-    app.overlays++
     node.show()
-    return () => void app.overlays--
+    return app.cover()
   }
 </script>
 

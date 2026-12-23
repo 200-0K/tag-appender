@@ -24,7 +24,7 @@
     place()
     const sized = new ResizeObserver(place)
     sized.observe(node)
-    app.overlays++
+    const uncover = app.cover()
     const outside = (e: Event) => node.contains(e.target as Node) || close()
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
@@ -37,7 +37,7 @@
     addEventListener('keydown', key, true)
     addEventListener('blur', close)
     return () => {
-      app.overlays--
+      uncover()
       sized.disconnect()
       clearTimeout(timer)
       removeEventListener('pointerdown', outside, true)

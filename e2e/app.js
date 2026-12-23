@@ -1,5 +1,6 @@
 /** Starts the real app with its own data and a folder of its own, and drives it like a user would. */
 
+import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
@@ -83,6 +84,11 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
   try {
     await app.until(() => app.has('header'), 'the window')
     if (typed && !(await app.text('header')).includes(root)) await app.openFolder(root)
+    await app.run(() => {
+      window.errors = []
+      addEventListener('error', (e) => window.errors.push(e.message))
+      addEventListener('unhandledrejection', (e) => window.errors.push(String(e.reason)))
+    })
     return app
   } catch (e) {
     if (windows) photograph(`failed-${path.basename(home)}`)
@@ -91,8 +97,11 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
   }
 }
 
-/** A picture of the real screen on Windows, for what is outside the web page. Tells how many strong colours it has. */
-export function photograph(name) {
+/**
+ * A picture of the real screen on Windows, for what is outside the web page. Tells how many strong colours there are in
+ * an area of it, which is given as in `CopyFromScreen`: left, top, width, height.
+ */
+export function photograph(name, [left, top, width, height] = [0, 0, 1, 1]) {
   const folder = path.join(import.meta.dirname, 'screens')
   fs.mkdirSync(folder, { recursive: true })
   const file = path.join(folder, `${name}.png`)
@@ -103,7 +112,7 @@ export function photograph(name) {
     [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
     $picture.Save('${file}')
     $colours = @{}
-    for ($x = 0; $x -lt $area.Width; $x += 8) { for ($y = 0; $y -lt $area.Height; $y += 8) {
+    for ($x = ${left}; $x -lt ${left + width}; $x += 8) { for ($y = ${top}; $y -lt ${top + height}; $y += 8) {
       $c = $picture.GetPixel($x, $y)
       if ([Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B)) -gt 150) { $colours["$($c.R -shr 6)$($c.G -shr 6)$($c.B -shr 6)"] = 1 }
     } }
@@ -146,11 +155,14 @@ class Driven {
     Object.assign(this, { driver, driverProcess, home, root })
   }
 
+  /** Also makes the test fail if something went wrong in the page without being seen. */
   async close({ keep = false } = {}) {
+    const errors = await this.run(() => window.errors ?? []).catch(() => [])
     await this.driver.quit().catch(() => {})
     this.driverProcess.kill()
     await sleep(windows ? 500 : 100)
     if (!keep) fs.rmSync(this.home, { recursive: true, force: true, maxRetries: 5 })
+    assert.deepEqual(errors, [], 'errors in the page')
   }
 
   // Looking

@@ -1,5 +1,6 @@
 /** The state of the interface and what the user can do. Components read from `app` and call its methods. */
 
+import { untrack } from 'svelte'
 import {
   api,
   on,
@@ -94,6 +95,11 @@ class App {
   playing = $state.raw<Playing | null>(null)
   /** Open menus and dialogs. The video is hidden meanwhile, because it lies above everything else. */
   overlays = $state(0)
+  /** For the time that a menu or dialog is open. Whoever calls this must not depend on the number it changes. */
+  cover = () => {
+    untrack(() => this.overlays++)
+    return () => void this.overlays--
+  }
   update = $state.raw<{ version: string; progress: number | null } | null>(null)
 
   known: Known = $derived(
