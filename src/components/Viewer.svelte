@@ -135,7 +135,7 @@
 <style>
   section {
     display: grid;
-    grid-template-rows: 56px minmax(0, 1fr);
+    grid-template: 56px minmax(0, 1fr) / minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
   }

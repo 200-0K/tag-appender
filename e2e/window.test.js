@@ -29,6 +29,37 @@ describe('the window', () => {
   })
 })
 
+describe('a small window', () => {
+  it('has room for everything', async () => {
+    const long = 'a very long name that does not fit into the small window, and goes on for a while.png'
+    const app = await openApp({ files: { [long]: png(), 'b.md': 'text' } })
+    try {
+      await app.waitForFile(long)
+      await app.driver.manage().window().setRect({ width: 880, height: 560 })
+      await app.until(() => app.run(() => innerWidth < 960), 'the small window')
+      const outside = () =>
+        app.run(() =>
+          ['main > *', 'main > * > *', 'header > *', '.title > *', '.stage > *'].flatMap((all) =>
+            [...document.querySelectorAll(all)]
+              .filter((e) => {
+                const [own, around] = [e, e.parentElement].map((e) => e.getBoundingClientRect())
+                return (
+                  own.left < around.left - 1 || own.right > around.right + 1 || own.bottom > around.bottom + 1
+                )
+              })
+              .map((e) => `${all}: ${e.className || e.localName}`)
+          )
+        )
+      assert.deepEqual(await outside(), [])
+      await app.key('g')
+      await app.until(() => app.has('.tile'), 'the grid')
+      assert.deepEqual(await outside(), [])
+    } finally {
+      await app.close()
+    }
+  })
+})
+
 describe('the title bar with a real mouse', { skip: process.platform !== 'win32' }, () => {
   let app
   before(async () => {

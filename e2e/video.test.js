@@ -7,11 +7,7 @@ import { Key, openApp, photograph } from './app.js'
 import { png } from './samples.js'
 
 const media = (name) => fs.readFileSync(path.join(import.meta.dirname, 'media', name))
-const seconds = (app) =>
-  app.run(() => {
-    const [m, s] = (document.querySelector('.controls span')?.innerText ?? '0:00').split(':')
-    return m * 60 + Number(s)
-  })
+const seconds = (app) => app.run(() => Number(document.querySelector('[aria-label="Position"]')?.value ?? 0))
 
 /** The players that are running, each with the app it belongs to. */
 function players() {

@@ -111,11 +111,29 @@ fn main() {
 #[cfg(all(windows, any(debug_assertions, feature = "webdriver")))]
 fn allow_webdriver(window: WebviewWindowBuilder<'_, tauri::Wry, AppHandle>) -> WebviewWindowBuilder<'_, tauri::Wry, AppHandle> {
     match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
-        Ok(switches) => window.additional_browser_args(&format!(
-            "{switches} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
-        )),
+        Ok(switches) => {
+            // Logging would open a console window on top of the app.
+            let switches: Vec<_> = switches.split(' ').filter(|s| !s.starts_with("--enable-logging")).collect();
+            window.additional_browser_args(&format!(
+                "{} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",
+                switches.join(" ")
+            ))
+        }
         Err(_) => window,
     }
+}
+
+/// Windows keeps an invisible frame around a window without decorations. Tauri does not count it, so the window would
+/// sit a little too far to the right, and stick out of a small screen.
+#[cfg(windows)]
+fn center(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.current_monitor()? else { return Ok(()) };
+    let (area, size) = (monitor.work_area(), window.inner_size()?);
+    let (outer, inner) = (window.outer_position()?, window.inner_position()?);
+    window.set_position(tauri::PhysicalPosition::new(
+        area.position.x + (area.size.width as i32 - size.width as i32) / 2 - (inner.x - outer.x),
+        area.position.y + (area.size.height as i32 - size.height as i32) / 2 - (inner.y - outer.y),
+    ))
 }
 
 fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Result<()> {
@@ -199,7 +217,12 @@ fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Res
     let window = allow_webdriver(window);
     let window = window.build()?;
     #[cfg(windows)]
-    snap::create(app)?;
+    {
+        if !maximized {
+            center(&window)?;
+        }
+        snap::create(app)?;
+    }
     let app = app.clone();
     window.clone().on_window_event(move |event| {
         if let WindowEvent::CloseRequested { .. } = event {

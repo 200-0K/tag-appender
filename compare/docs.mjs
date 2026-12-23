@@ -16,8 +16,8 @@ for (const n of names) {
       if (!document.querySelector('.title b')?.textContent.endsWith(n)) return false
       out.name ??= Math.round(performance.now() - t)
       const v = document.querySelector('.stage video'); if (v) return v.readyState >= 2 && v.currentTime > 0
-      const time = document.querySelector('.controls span')?.innerText
-      if (document.querySelector('.player')) { if (/×/.test(document.querySelector('.title p')?.innerText)) out.known ??= Math.round(performance.now() - t); return /[1-9]$/.test(time) }
+      const time = Number(document.querySelector('[aria-label="Position"]')?.value)
+      if (document.querySelector('.player')) { if (/×/.test(document.querySelector('.title p')?.innerText)) out.known ??= Math.round(performance.now() - t); return time > 0 }
       const c = document.querySelector('.pdf canvas'); if (!c || c.width === 300 || !c.width) return false
       const d = c.getContext('2d').getImageData(0, 0, c.width, c.height >> 1).data; let dark = 0
       for (let i = 0; i < d.length; i += 400) if (d[i + 3] && d[i] < 200) dark++
