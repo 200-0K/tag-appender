@@ -20,12 +20,17 @@
 
   onMount(() => {
     look()
+    // On a small screen the page keeps its size when the window is maximized, so the window has to tell.
+    const resized = frame.onResized(look)
     // Windows keeps the mouse to itself here, to offer its window layouts.
     const told = on('maximize', (what) => {
       over = what === 'over'
       if (what === 'click') frame.toggleMaximize()
     })
-    return () => told.then((stop) => stop())
+    return () => {
+      resized.then((stop) => stop())
+      told.then((stop) => stop())
+    }
   })
 </script>
 

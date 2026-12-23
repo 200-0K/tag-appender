@@ -173,8 +173,10 @@ class Driven {
     for (;;) {
       const value = await check()
       if (value) return value
-      if (Date.now() > end)
+      if (Date.now() > end) {
+        if (windows) photograph(`failed-${what.replace(/\W+/g, '-').slice(-40)}`)
         throw new Error(`Waited too long for ${what}. The window shows:\n${await this.text('body')}`)
+      }
       await sleep(20)
     }
   }

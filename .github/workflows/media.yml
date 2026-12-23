@@ -31,7 +31,9 @@ jobs:
         run: |
           $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1; $env:APP = "target/release/tag-appender.exe"
           "--- windows"; node compare/windows.mjs
-          "--- video"; node compare/docs.mjs $env:TEMP/video; node compare/docs.mjs $env:TEMP/video
+          "--- every pixel"; node compare/zoom.mjs $env:TEMP/media j024.jpg j100.jpg p100.png t100.tif
+          "--- documents"; node compare/docs.mjs $env:TEMP/docs
+          "--- transfer"; node compare/transfer.mjs $env:TEMP/media
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: media, path: e2e/screens }
