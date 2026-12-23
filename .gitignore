@@ -10,3 +10,4 @@ tag-appender.lock
 
 .DS_Store
 *.log
+e2e/screens

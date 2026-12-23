@@ -116,9 +116,9 @@ impl<'a> Psd<'a> {
                 fill(4, &|i, p| {
                     // The colours are stored blended with white. Take the white out again.
                     let a = at(3, i);
-                    for c in 0..3 {
+                    for (c, out) in p[..3].iter_mut().enumerate() {
                         let v = at(c, i) as i32;
-                        p[c] = if a == 0 { 0 } else { (255 - (255 - v) * 255 / a as i32).clamp(0, 255) as u8 };
+                        *out = if a == 0 { 0 } else { (255 - (255 - v) * 255 / a as i32).clamp(0, 255) as u8 };
                     }
                     p[3] = a;
                 }),

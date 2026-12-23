@@ -235,6 +235,17 @@ class Driven {
 
   // The folder
 
+  /** Turns moving on. The folder chooser belongs to the system, so this sets it the way the app does. */
+  async moveTo(folder) {
+    await this.run(async (moveTo) => {
+      const { invoke } = window.__TAURI_INTERNALS__
+      const { workspace } = await invoke('boot')
+      await invoke('save_workspace', { workspace: { ...workspace, moveTo, moveOn: true } })
+    }, folder)
+    await this.driver.navigate().refresh()
+    await this.waitForText(`Move to ${path.basename(folder)}`)
+  }
+
   read(name) {
     const file = path.join(this.root, name)
     return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null

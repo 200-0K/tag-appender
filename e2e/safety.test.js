@@ -6,30 +6,12 @@ import { Key, openApp } from './app.js'
 import { png } from './samples.js'
 
 /** Opens the app with a folder to move to that already holds `there`. */
-async function withDestination(files, there, settings = {}) {
+async function withDestination(files, there) {
   const app = await openApp({ files })
   app.done = path.join(app.home, 'done')
   fs.mkdirSync(app.done)
   for (const [name, content] of Object.entries(there)) fs.writeFileSync(path.join(app.done, name), content)
-  // The folder chooser belongs to the system, so the test sets the destination the way the app does.
-  await app.run(
-    (moveTo) =>
-      window.__TAURI_INTERNALS__.invoke('boot').then((b) =>
-        window.__TAURI_INTERNALS__.invoke('save_workspace', {
-          workspace: { ...b.workspace, moveTo, moveOn: true }
-        })
-      ),
-    app.done
-  )
-  for (const [key, value] of Object.entries(settings)) {
-    await app.run(
-      (key, value) => window.__TAURI_INTERNALS__.invoke('set_setting', { key, value }),
-      key,
-      value
-    )
-  }
-  await app.driver.navigate().refresh()
-  await app.waitForText('Move to done')
+  await app.moveTo(app.done)
   return app
 }
 
