@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
   import Badges from './Badges.svelte'
+  import Empty from './Empty.svelte'
   import Files from './Files.svelte'
   import FilterBar from './FilterBar.svelte'
   import Thumbnail from './Thumbnail.svelte'
@@ -16,24 +17,28 @@
 
 <section>
   <FilterBar />
-  <Files tile={172} height={(width) => width + 24} label="Files" bind:columns>
-    {#snippet item(file, position)}
-      <button
-        class={['tile', { selected: file.selected, current: position === app.focus.position }]}
-        role="option"
-        aria-selected={file.selected}
-        title={file.path}
-        onclick={(e) => click(e, position)}
-        ondblclick={() => app.showGrid(false)}
-      >
-        <span class="picture"><Thumbnail {file} icon={28} /></span>
-        <span class="caption">
-          <span class="ellipsis" dir="auto">{file.name}</span>
-          <Badges {file} />
-        </span>
-      </button>
-    {/snippet}
-  </Files>
+  {#if app.library.shown === 0}
+    <Empty />
+  {:else}
+    <Files tile={172} height={(width) => width + 24} label="Files" bind:columns>
+      {#snippet item(file, position)}
+        <button
+          class={['tile', { selected: file.selected, current: position === app.focus.position }]}
+          role="option"
+          aria-selected={file.selected}
+          title={file.path}
+          onclick={(e) => click(e, position)}
+          ondblclick={() => app.showGrid(false)}
+        >
+          <span class="picture"><Thumbnail {file} icon={28} /></span>
+          <span class="caption">
+            <span class="ellipsis" dir="auto">{file.name}</span>
+            <Badges {file} />
+          </span>
+        </button>
+      {/snippet}
+    </Files>
+  {/if}
 </section>
 
 <style>
@@ -45,7 +50,8 @@
   }
   .tile {
     display: grid;
-    grid-template-rows: minmax(0, 1fr) 24px;
+    /* Without a limit, the column would be as wide as the name. */
+    grid-template: minmax(0, 1fr) 24px / minmax(0, 1fr);
     min-width: 0;
     padding: 6px;
     outline-offset: -4px;

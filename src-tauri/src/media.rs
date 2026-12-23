@@ -34,6 +34,8 @@ struct Queue {
     tasks: Vec<Task>,
     /// The file on screen and then the ones around it.
     wanted: Vec<PathBuf>,
+    /// The part of the list that is on screen, with the place of each file in the order to make thumbnails.
+    listed: HashMap<PathBuf, usize>,
     /// What is being done of the work that is done one at a time.
     busy: Busy,
     /// The picture that is looked at closely.
@@ -67,10 +69,11 @@ enum Kind {
 
 type Size = (u32, u32);
 
-/// Which task to do next: the file on screen, then the ones around it, then the thumbnails asked for last.
+/// Which task to do next: the file on screen, then the ones around it, then the thumbnails in the order of the list.
 fn choose<'a>(
     tasks: impl DoubleEndedIterator<Item = (Kind, &'a Path)> + ExactSizeIterator,
     wanted: &[PathBuf],
+    listed: &HashMap<PathBuf, usize>,
     busy: Busy,
     only_quick: bool,
 ) -> Option<usize> {
@@ -82,7 +85,7 @@ fn choose<'a>(
             (place == 0 || !busy.preparing).then_some(place)
         }
         Kind::Part(..) => (!busy.parts).then_some(0),
-        Kind::Thumb => Some(usize::MAX),
+        Kind::Thumb => Some(listed.get(path).map_or(usize::MAX, |place| usize::MAX / 2 + place)),
     };
     tasks.enumerate().rev().filter_map(|(at, task)| Some((rank(task)?, at))).min_by_key(|(rank, _)| *rank).map(|(_, at)| at)
 }
@@ -90,8 +93,26 @@ fn choose<'a>(
 impl Queue {
     fn next(&mut self, only_quick: bool) -> Option<Task> {
         let tasks = self.tasks.iter().map(|t| (t.kind, t.path.as_path()));
-        let at = choose(tasks, &self.wanted, self.busy, only_quick)?;
+        let at = choose(tasks, &self.wanted, &self.listed, self.busy, only_quick)?;
         Some(self.tasks.remove(at))
+    }
+
+    /// Takes out the tasks that are no longer needed, to be refused once the queue is free again.
+    fn drop_unless(&mut self, needed: impl Fn(&Task) -> bool) -> Dropped {
+        let (needed, dropped) = std::mem::take(&mut self.tasks).into_iter().partition(needed);
+        self.tasks = needed;
+        Dropped(dropped)
+    }
+}
+
+#[must_use]
+struct Dropped(Vec<Task>);
+
+impl Dropped {
+    fn refuse(self) {
+        for task in self.0 {
+            task.answer.respond(refuse(StatusCode::GONE, "This picture is no longer needed."));
+        }
     }
 }
 
@@ -160,9 +181,7 @@ impl Media {
     /// Says which file is on screen and which ones may be next. Work for others that has not begun is dropped.
     pub fn expect(&self, wanted: Vec<PathBuf>) {
         let mut queue = self.queue.lock().unwrap();
-        let (keep, dropped): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut queue.tasks).into_iter().partition(|t| t.kind == Kind::Thumb || wanted.contains(&t.path));
-        queue.tasks = keep;
+        let dropped = queue.drop_unless(|t| t.kind == Kind::Thumb || wanted.contains(&t.path));
         // It takes a lot of memory.
         let closed = queue.close.take_if(|(path, _)| wanted.first() != Some(path));
         queue.wanted = wanted;
@@ -170,9 +189,19 @@ impl Media {
         drop(closed);
         // The file on screen may be one that waited to be prepared.
         self.ready.notify_all();
-        for task in dropped {
-            task.answer.respond(refuse(StatusCode::GONE, "This picture is no longer needed."));
-        }
+        dropped.refuse();
+    }
+
+    /// Says which files the list shows, in the order in which their thumbnails are needed.
+    pub fn list(&self, files: impl Iterator<Item = PathBuf>) {
+        let listed = files.enumerate().map(|(place, path)| (path, place)).collect();
+        self.queue.lock().unwrap().listed = listed;
+    }
+
+    /// Says which folder is open now. Nothing is made for files elsewhere any more.
+    pub fn enter(&self, folder: Option<&Path>) {
+        let dropped = self.queue.lock().unwrap().drop_unless(|t| folder.is_some_and(|f| t.path.starts_with(f)));
+        dropped.refuse();
     }
 
     fn picture(&self, kind: Kind, path: &Path) -> anyhow::Result<Response<Vec<u8>>> {
@@ -336,19 +365,31 @@ mod tests {
         let next = |wanted: &[&PathBuf], preparing, only_quick| {
             let wanted: Vec<_> = wanted.iter().copied().cloned().collect();
             let busy = Busy { preparing, parts: false };
-            choose(tasks.iter().map(|(kind, path)| (*kind, path.as_path())), &wanted, busy, only_quick)
+            choose(tasks.iter().map(|(kind, path)| (*kind, path.as_path())), &wanted, &HashMap::new(), busy, only_quick)
         };
         assert_eq!(next(&[&b, &a], false, false), Some(1));
         assert_eq!(next(&[&c, &a, &b], false, false), Some(0), "the next file before the one after it");
         assert_eq!(next(&[&c, &a, &b], true, false), Some(3), "one at a time, and the latest thumbnail meanwhile");
         assert_eq!(next(&[&b], true, false), Some(1), "the file on screen does not wait");
         assert_eq!(next(&[&c], false, true), Some(4));
-        assert_eq!(choose([].into_iter(), &[], Busy::default(), false), None);
+        assert_eq!(choose([].into_iter(), &[], &HashMap::new(), Busy::default(), false), None);
 
         let part = Kind::Part((0, 0), (1, 1));
         let parts = [(part, a.as_path()), (Kind::Thumb, a.as_path()), (part, a.as_path())];
-        assert_eq!(choose(parts.into_iter(), &[], Busy::default(), false), Some(2), "the part asked for last");
-        assert_eq!(choose(parts.into_iter(), &[], Busy { parts: true, preparing: false }, false), Some(1));
+        assert_eq!(choose(parts.into_iter(), &[], &HashMap::new(), Busy::default(), false), Some(2), "the part asked for last");
+        assert_eq!(choose(parts.into_iter(), &[], &HashMap::new(), Busy { parts: true, preparing: false }, false), Some(1));
+    }
+
+    #[test]
+    fn thumbnails_follow_the_order_of_the_list() {
+        let files = ["a", "b", "c", "d"].map(PathBuf::from);
+        let next = |listed: &[usize]| {
+            let listed = listed.iter().enumerate().map(|(place, file)| (files[*file].clone(), place)).collect();
+            choose(files.iter().map(|f| (Kind::Thumb, f.as_path())), &[], &listed, Busy::default(), false)
+        };
+        assert_eq!(next(&[0, 1, 2]), Some(0));
+        assert_eq!(next(&[2, 3, 1]), Some(2), "what is on screen comes before what is above it");
+        assert_eq!(next(&[]), Some(3), "the latest");
     }
 
     #[test]

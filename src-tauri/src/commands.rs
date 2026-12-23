@@ -136,7 +136,12 @@ pub async fn open_workspace(app: AppHandle, id: i64) -> Reply<Workspaces> {
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle) -> Reply<Option<String>> {
     run(app, |app| {
-        let picked = app.handle.dialog().file().blocking_pick_folder();
+        let mut dialog = app.handle.dialog().file();
+        // Keeps it in front of the window.
+        if let Some(window) = app.handle.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        let picked = dialog.blocking_pick_folder();
         Ok(picked.map(|p| p.to_string()))
     })
     .await
@@ -311,8 +316,14 @@ pub async fn selection_tags(app: AppHandle) -> Reply<Option<TagCounts>> {
 }
 
 #[tauri::command]
-pub async fn rows(app: AppHandle, start: usize, count: usize) -> Reply<Vec<Row>> {
-    run(app, move |app| Ok(app.view().library.rows(start, count.min(2000)))).await
+pub async fn rows(app: AppHandle, start: usize, count: usize, visible: usize) -> Reply<Vec<Row>> {
+    run(app, move |app| {
+        let rows = app.view().library.rows(start, count.min(2000));
+        let (above, from_here) = rows.split_at(visible.saturating_sub(start).min(rows.len()));
+        app.media.list(from_here.iter().chain(above.iter().rev()).map(|r| PathBuf::from(&r.path)));
+        Ok(rows)
+    })
+    .await
 }
 
 #[derive(Deserialize)]

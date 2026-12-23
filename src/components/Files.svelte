@@ -33,7 +33,8 @@
   const across = $derived(tile ? Math.max(1, Math.floor((width - 2 * PADDING) / tile)) : 1)
   const rowHeight = $derived(Math.max(1, Math.round(height((width - 2 * PADDING) / across))))
   const scale = $derived(new Scale(Math.ceil(count / across) * rowHeight + 2 * PADDING, view))
-  const from = $derived(Math.max(0, Math.floor(top / rowHeight) - SPARE) * across)
+  const visible = $derived(Math.floor(top / rowHeight) * across)
+  const from = $derived(Math.max(0, visible - SPARE * across))
   const wanted = $derived((Math.ceil(view / rowHeight) + 2 * SPARE + 1) * across)
 
   $effect(() => {
@@ -45,14 +46,21 @@
     void app.version
     const [start, amount, request] = [from, wanted, ++asked]
     if (!view) return
-    api.rows(start, amount).then((rows) => {
+    api.rows(start, amount, visible).then((rows) => {
       if (request !== asked) return
       files = rows
       first = start
     })
   })
 
+  /**
+   * A tile stays with its file, so the next folder never shows under the pictures of the last one. Names that
+   * are not valid text can look the same, so those files go by their number.
+   */
+  const key = (file: Row) => (file.path.includes('\uFFFD') ? file.id : file.path)
+
   let settle = 0
+  $effect(() => () => clearTimeout(settle))
   function scrolled() {
     const now = box.scrollTop
     const by = now - bar
@@ -103,7 +111,7 @@
       style:grid-template-columns="repeat({across}, minmax(0, 1fr))"
       style:grid-auto-rows="{rowHeight}px"
     >
-      {#each files as file, i (file.id)}
+      {#each files as file, i (key(file))}
         {@render item(file, first + i)}
       {/each}
     </div>
@@ -114,7 +122,8 @@
   .files {
     flex: 1;
     min-height: 0;
-    overflow: hidden auto;
+    /* Room for the scroll bar all the time. Its coming and going would change the size of the tiles. */
+    overflow: hidden scroll;
     /* The browser must not move the list by itself when rows are replaced. */
     overflow-anchor: none;
     outline: 0;

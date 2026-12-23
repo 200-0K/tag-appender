@@ -119,7 +119,9 @@ impl App {
             };
         }
         self.tell_library();
-        let Some(folder) = workspace.folder.map(PathBuf::from) else { return Ok(()) };
+        let folder = workspace.folder.map(PathBuf::from);
+        self.media.enter(folder.as_deref());
+        let Some(folder) = folder else { return Ok(()) };
         let handle = self.handle.clone();
         thread::spawn(move || {
             let app = handle.state::<App>();

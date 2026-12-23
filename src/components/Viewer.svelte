@@ -2,6 +2,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
   import { day, extension, moment, number, size } from '../lib/format'
+  import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
   import Details from './preview/Details.svelte'
   import Pdf from './preview/Pdf.svelte'
@@ -111,22 +112,7 @@
       {/if}
     </div>
   {:else}
-    <div class="empty">
-      {#if !app.workspace.folder}
-        <h2>Choose a folder to start tagging</h2>
-        <p class="mute">Tags are saved as small text files next to your files.</p>
-        <button class="button primary" onclick={app.chooseFolder}>Choose a folder</button>
-      {:else if app.library.scanning}
-        <p class="mute">Reading the folder</p>
-      {:else if app.library.total > 0}
-        <h2>No file matches the filter</h2>
-        <button class="button" onclick={app.clearFilter}>Show all files</button>
-      {:else}
-        <h2>There are no files in this folder</h2>
-        <p class="mute">{app.workspace.folder}</p>
-        <button class="button" onclick={app.chooseFolder}>Choose another folder</button>
-      {/if}
-    </div>
+    <div class="nothing"><Empty /></div>
   {/if}
 </section>
 
@@ -177,17 +163,8 @@
     min-height: 0;
     margin: 0 18px 18px;
   }
-  .empty {
+  .nothing {
     grid-row: 1 / -1;
     display: grid;
-    place-content: center;
-    justify-items: center;
-    gap: 10px;
-    padding: 24px;
-    text-align: center;
-  }
-  h2 {
-    font-size: 16px;
-    font-weight: 600;
   }
 </style>

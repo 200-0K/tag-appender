@@ -216,6 +216,8 @@ class App {
 
   #open(workspace: Workspace) {
     this.#untouched = workspace.current === null
+    // It was about the folder before.
+    if (this.toast?.errors) this.toast = null
     return api.openWorkspace(workspace.id)
   }
 

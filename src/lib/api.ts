@@ -202,7 +202,8 @@ export const api = {
 
   go: (target: Target) => invoke<Focus>('go', { target }),
   selectionTags: () => invoke<TagCounts | null>('selection_tags'),
-  rows: (start: number, count: number) => invoke<Row[]>('rows', { start, count }),
+  /** Pictures are made from the row at `visible` on. */
+  rows: (start: number, count: number, visible: number) => invoke<Row[]>('rows', { start, count, visible }),
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
   setBookmark: (id: number, on: boolean) => invoke<void>('set_bookmark', { id, on }),
