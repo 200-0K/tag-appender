@@ -178,17 +178,25 @@ describe('previews', () => {
       }
       const look = () => {
         const shown = document.querySelector('.stage .picture[data-path$="moving.gif"] .fitted > *')
-        const pixel = shown?.localName === 'canvas' && shown.getContext('2d').getImageData(9, 9, 1, 1).data
-        const now = pixel ? `first picture ${pixel}` : shown?.localName
+        const now =
+          shown?.localName === 'canvas'
+            ? `${shown.getContext('2d').getImageData(9, 9, 1, 1).data.slice(0, 3)}`
+            : shown?.localName
         if (now && window.seen.at(-1) !== now) window.seen.push(now)
-        if (now !== 'img') requestAnimationFrame(look)
+        if (now !== 'img' && window.seen.length < 4) requestAnimationFrame(look)
       }
       look()
     })
+    const [red, green, blue] = ['200,30,30', '30,160,30', '30,30,200']
     await next('92 moving.gif')
     await app.waitForText('1600 × 1200', '.title')
-    assert.deepEqual(await picture(app), [1600, 1200])
-    assert.deepEqual(await app.run(() => window.seen), ['first picture 200,30,30,255', 'img'])
-    assert.equal(await app.run(() => window.size), moving.length, 'the whole file')
+    if (await app.run(() => 'ImageDecoder' in window)) {
+      await app.until(() => app.run(() => window.seen.length === 4), 'the second round')
+      assert.deepEqual(await app.run(() => window.seen), [red, green, blue, red])
+    } else {
+      assert.deepEqual(await picture(app), [1600, 1200])
+      assert.deepEqual(await app.run(() => window.seen), [red, 'img'])
+      assert.equal(await app.run(() => window.size), moving.length, 'the whole file')
+    }
   })
 })

@@ -30,7 +30,7 @@ pub enum View {
     /// The web view decodes this itself.
     File(Picture),
     /// The same for an animation. It can be huge, so only the size of the file is told here.
-    Moving { bytes: u64 },
+    Moving { mime: &'static str, bytes: u64 },
     /// Pixels to draw as they are, which is quickest. `whole` is the size of the full picture.
     Pixels { image: RgbaImage, whole: Size },
 }
@@ -38,7 +38,7 @@ pub enum View {
 /// What was found in a file.
 enum Source {
     Packed(Picture),
-    Moving,
+    Moving(ImageFormat),
     /// The direction the picture has to be turned in is written elsewhere in the file.
     Turned(Picture, Orientation),
     Open(Open),
@@ -64,7 +64,7 @@ pub fn view(path: &Path, screen: Size) -> Result<View> {
                 None => return Ok(View::File(picture)),
             }
         }
-        Source::Moving => return Ok(View::Moving { bytes: path.metadata()?.len() }),
+        Source::Moving(format) => return Ok(View::Moving { mime: format.to_mime_type(), bytes: path.metadata()?.len() }),
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(Some(screen), turn)?,
         Source::Open(open) => open,
     };
@@ -83,7 +83,7 @@ pub struct Whole(Open);
 pub fn whole(path: &Path) -> Result<Whole> {
     Ok(Whole(match source(path)? {
         Source::Packed(picture) => Packed::new(&picture.bytes)?.open(None, Orientation::NoTransforms)?,
-        Source::Moving => decode::first(path)?,
+        Source::Moving(_) => decode::first(path)?,
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(None, turn)?,
         Source::Open(open) => open,
     }))
@@ -100,9 +100,11 @@ fn source(path: &Path) -> Result<Source> {
     let name = path.file_name().unwrap_or_default().as_encoded_bytes();
     let extension = split_name(name).1.to_ascii_lowercase();
     let found = match extension.as_slice() {
-        e if formats::mime(e).starts_with("image/") && decode::is_animation(path)? => return Ok(Source::Moving),
         e if formats::mime(e).starts_with("image/") => {
-            return Ok(Source::Packed(Picture { mime: formats::mime(e), bytes: fs::read(path)? }))
+            return Ok(match decode::animation(path)? {
+                Some(format) => Source::Moving(format),
+                None => Source::Packed(Picture { mime: formats::mime(e), bytes: fs::read(path)? }),
+            })
         }
         b"tif" | b"tiff" | b"tga" | b"exr" | b"hdr" | b"qoi" | b"dds" | b"jxl" | b"jp2" | b"j2k" | b"heic" | b"heif" => {
             decode::open(path).or_else(|e| system_codec(path).map_err(|_| e)).map(Source::Open)
@@ -132,7 +134,7 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
             (_, Err(_) | Ok(ImageFormat::Avif)) => return Ok(p),
             (Err(e), _) => return Err(e),
         },
-        Source::Moving => decode::first(path)?,
+        Source::Moving(_) => decode::first(path)?,
         Source::Turned(p, turn) => Packed::new(&p.bytes)?.open(limit, turn)?,
         Source::Open(open) => open,
     };
@@ -143,7 +145,7 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
 /// before. There is nothing for pictures that are quick anyway, and for files without a small picture inside. An
 /// animation begins with its first picture.
 pub fn quick(path: &Path, screen: Size, known: Option<&Picture>) -> Option<View> {
-    if decode::is_animation(path).ok()? {
+    if decode::animation(path).ok()?.is_some() {
         return Some(pixels(decode::first(path).ok()?, screen));
     }
     let mut start = vec![];

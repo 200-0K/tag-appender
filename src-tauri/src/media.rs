@@ -226,7 +226,9 @@ impl Media {
 fn show(view: View) -> Response<Vec<u8>> {
     match view {
         View::File(picture) => reply(StatusCode::OK).header(header::CONTENT_TYPE, picture.mime).body(picture.bytes),
-        View::Moving { bytes } => reply(StatusCode::OK).header("X-Moving", bytes).body(vec![]),
+        View::Moving { mime, bytes } => {
+            reply(StatusCode::OK).header(header::CONTENT_TYPE, mime).header("X-Moving", bytes).body(vec![])
+        }
         View::Pixels { image, whole } => reply(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header("X-Size", format!("{},{}", image.width(), image.height()))

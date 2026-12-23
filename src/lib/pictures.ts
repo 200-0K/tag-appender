@@ -1,5 +1,6 @@
 /** Gets pictures from the app and loads those around the current file early, so that they show at once. */
 
+import { canPlay, play } from './animation'
 import { url, type Row } from './api'
 import { pdfReader } from './pdf'
 import { pieces } from './pieces'
@@ -10,14 +11,21 @@ export interface Picture {
   /** The size of the full picture. The element may hold a smaller version of it. */
   width: number
   height: number
+  /** Ends an animation. */
+  stop?: () => void
 }
 
 const loaded = new Map<string, Promise<Picture | null>>()
 /** Pictures that are no longer needed, but may still be on screen until the next one is ready. */
-const old = new Set<HTMLImageElement | HTMLCanvasElement>()
+const old = new Set<Picture>()
 
 const screenSize = () =>
   [screen.width, screen.height].map((side) => Math.round(side * devicePixelRatio)).join(',')
+
+function describe(element: HTMLCanvasElement, file: Row) {
+  element.role = 'img'
+  element.ariaLabel = file.name
+}
 
 /** Gives nothing if there is no such picture or it is no longer needed. */
 async function load(file: Row, address: string, needed = () => true): Promise<Picture | null> {
@@ -32,13 +40,18 @@ async function load(file: Row, address: string, needed = () => true): Promise<Pi
     element.width = pixels.width
     element.height = pixels.height
     element.getContext('2d')!.putImageData(pixels, 0, 0)
-    element.role = 'img'
-    element.ariaLabel = file.name
+    describe(element, file)
     const [width, height] = numbers('X-Whole')!
     return { element, width: width!, height: height! }
   }
-  // An animation is read piece by piece. In one answer, a large one would hold up everything else.
+  const type = answer.headers.get('Content-Type') ?? ''
   const [length] = numbers('X-Moving') ?? []
+  if (length !== undefined && (await canPlay(type))) {
+    const { element, stop } = await play(file, length, type)
+    describe(element, file)
+    return { element, stop, width: element.width, height: element.height }
+  }
+  // In one answer, a large animation would hold up everything else.
   const data: Blob[] = []
   if (length === undefined) data.push(await answer.blob())
   else {
@@ -50,7 +63,7 @@ async function load(file: Row, address: string, needed = () => true): Promise<Pi
   const element = new Image()
   element.alt = file.name
   element.draggable = false
-  element.src = URL.createObjectURL(new Blob(data, { type: answer.headers.get('Content-Type') ?? '' }))
+  element.src = URL.createObjectURL(new Blob(data, { type }))
   await element.decode()
   return { element, width: element.naturalWidth, height: element.naturalHeight }
 }
@@ -100,16 +113,18 @@ export function forget(except: readonly (Row | null)[] = []) {
 }
 
 /** Lets go of a picture as soon as it is off the screen. */
-export function drop({ element }: Picture) {
-  old.add(element)
+export function drop(picture: Picture) {
+  old.add(picture)
   release()
 }
 
 /** Frees the memory of old pictures now. The web view would only do so some time later. */
 export function release() {
-  for (const element of old) {
+  for (const picture of old) {
+    const { element, stop } = picture
     if (element.isConnected) continue
-    old.delete(element)
+    old.delete(picture)
+    stop?.()
     if (element instanceof HTMLImageElement) {
       URL.revokeObjectURL(element.src)
       element.removeAttribute('src')

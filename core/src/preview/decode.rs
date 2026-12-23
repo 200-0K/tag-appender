@@ -125,15 +125,17 @@ fn to_srgb(image: DynamicImage, profile: &[u8]) -> DynamicImage {
     DynamicImage::from(if done { result } else { source })
 }
 
-/// Whether a picture moves. Reads no more of the file than this takes.
-pub fn is_animation(path: &Path) -> Result<bool> {
+/// The format of a picture that moves, and nothing for others. Reads no more of the file than this takes.
+pub fn animation(path: &Path) -> Result<Option<ImageFormat>> {
     let reader = ImageReader::open(path)?.with_guessed_format()?;
-    Ok(match reader.format() {
-        Some(ImageFormat::Gif) => true,
-        Some(ImageFormat::Png) => PngDecoder::new(reader.into_inner()).and_then(|d| d.is_apng()).unwrap_or(false),
-        Some(ImageFormat::WebP) => WebPDecoder::new(reader.into_inner()).is_ok_and(|d| d.has_animation()),
+    let Some(format) = reader.format() else { return Ok(None) };
+    let moves = match format {
+        ImageFormat::Gif => true,
+        ImageFormat::Png => PngDecoder::new(reader.into_inner()).and_then(|d| d.is_apng()).unwrap_or(false),
+        ImageFormat::WebP => WebPDecoder::new(reader.into_inner()).is_ok_and(|d| d.has_animation()),
         _ => false,
-    })
+    };
+    Ok(moves.then_some(format))
 }
 
 /// The first picture of an animation. The rest of the file, which can be huge, is not read.

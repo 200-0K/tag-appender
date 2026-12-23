@@ -496,7 +496,7 @@ fn animations_are_left_to_the_web_view() {
     image::codecs::gif::GifEncoder::new(&mut gif).encode_frames([frame(), frame()]).unwrap();
     let dir = Dir::new();
     let path = dir.file("a.gif", &gif);
-    assert!(matches!(view(&path, (10, 10)), Ok(View::Moving { bytes }) if bytes == gif.len() as u64));
+    assert!(matches!(view(&path, (10, 10)), Ok(View::Moving { mime: "image/gif", bytes }) if bytes == gif.len() as u64));
     // The first picture is there at once, even if the rest is not.
     let cut = dir.file("cut.gif", &gif[..gif.len() / 2 + 20]);
     for path in [&path, &cut] {
