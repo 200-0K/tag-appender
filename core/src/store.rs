@@ -706,7 +706,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("test.db");
         let mut s = Store::open(&file).unwrap();
-        for name in ["/x/new.png", "/x/secret name.png", "/x/sub/c.png", "/xy.png"] {
+        let native = |path: &str| path.replace('/', std::path::MAIN_SEPARATOR_STR);
+        for name in ["/x/new.png", "/x/secret name.png", "/x/sub/c.png", "/xy.png"].map(native) {
+            let name = name.as_str();
             s.follow(&[Journey { from: Path::new("/from").join(&name[1..]), to: name.into(), moved: true }]).unwrap();
             s.add_viewed(name).unwrap();
             s.set_bookmark(name, true).unwrap();
@@ -724,10 +726,10 @@ mod tests {
         for (table, column) in [("viewed", "path"), ("moved", "path"), ("bookmark", "path"), ("operation", "label")] {
             s.db.execute(&format!("UPDATE {table} SET time = time - 7200 WHERE {column} NOT LIKE '%new%'"), []).unwrap();
         }
-        let mut inside = s.inside(Path::new("/x"), "viewed").unwrap();
+        let mut inside = s.inside(Path::new(&native("/x")), "viewed").unwrap();
         inside.sort();
-        assert_eq!(inside, ["/x/new.png", "/x/secret name.png", "/x/sub/c.png"]);
-        assert_eq!(s.inside(Path::new("/"), "viewed").unwrap().len(), 4);
+        assert_eq!(inside, ["/x/new.png", "/x/secret name.png", "/x/sub/c.png"].map(native));
+        assert_eq!(s.inside(Path::new(&native("/")), "viewed").unwrap().len(), 4);
 
         assert_eq!(s.history(Some(60)).unwrap(), History { viewed: 1, moved: 1, changes: 1, bookmarks: 1 });
         s.clear_history(&History { bookmarks: false, ..EVERYTHING }, Some(60)).unwrap();

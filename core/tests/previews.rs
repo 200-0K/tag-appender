@@ -24,8 +24,9 @@ impl Dir {
         Dir(tempfile::tempdir().unwrap())
     }
 
+    /// Each gets a new place, because a virus scanner can still be busy with an earlier file of the same name.
     fn file(&self, name: &str, content: &[u8]) -> PathBuf {
-        let path = self.0.path().join(name);
+        let path = tempfile::tempdir_in(&self.0).unwrap().keep().join(name);
         fs::write(&path, content).unwrap();
         path
     }
@@ -481,8 +482,9 @@ fn colour_profiles_are_applied() {
     let planes = [200, 30, 30].map(|v| vec![v; 800]);
     let dir = Dir::new();
     for (name, content) in [("a.png", out), ("a.psd", photoshop(false, 8, 3, false, &planes, &resources, false))] {
-        let pixel = seen(&dir.file(name, &content), (10, 10)).0.get_pixel(5, 2);
-        let close = *whole(&dir.0.path().join(name)).unwrap().part((9, 9), (2, 2)).unwrap().get_pixel(1, 1);
+        let path = dir.file(name, &content);
+        let pixel = seen(&path, (10, 10)).0.get_pixel(5, 2);
+        let close = *whole(&path).unwrap().part((9, 9), (2, 2)).unwrap().get_pixel(1, 1);
         for pixel in [pixel, close] {
             assert!(pixel[0].abs_diff(30) < 3 && pixel[1].abs_diff(200) < 3, "{name}: {pixel:?}");
         }

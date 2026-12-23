@@ -653,13 +653,17 @@ impl Step {
         }
     }
 
-    /// The folders it writes to.
-    fn folders(&self) -> impl Iterator<Item = &Path> {
+    /// The files it changes.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
         let paths = match self {
             Step::Write { path, .. } | Step::Recycle { path } => [Some(path), None],
             Step::Move { from, to } => [Some(from), Some(to)],
         };
-        paths.into_iter().flatten().filter_map(|p| p.parent())
+        paths.into_iter().flatten().map(|p| p.as_path())
+    }
+
+    fn folders(&self) -> impl Iterator<Item = &Path> {
+        self.paths().filter_map(Path::parent)
     }
 
     fn happened(&self) -> bool {
