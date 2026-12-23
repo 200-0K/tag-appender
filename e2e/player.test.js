@@ -77,6 +77,8 @@ describe('playing', () => {
   it('loops and changes the speed, also for the next file', async () => {
     await app.key('r')
     await app.until(() => app.has('.controls [title^="Loop"][aria-pressed=true]'), 'the loop')
+    const { time } = await now()
+    await until((s) => s.name === 'c.wav' && s.plays && s.time > time + 0.2, 'it to go on meanwhile')
     await app.run(() => {
       const select = document.querySelector('[aria-label="Speed"]')
       select.value = '2'

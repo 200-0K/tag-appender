@@ -1,5 +1,6 @@
 <!-- Video and sound by the web view, for systems without the bundled player. -->
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { url, type FileInfo, type PlayerSetting, type Playing } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
   import Controls from './Controls.svelte'
@@ -34,8 +35,10 @@
   function setUp(node: HTMLVideoElement) {
     media = node
     const usual = { volume: 100, muted: false, loop: false, speed: 1 }
+    // Only for the start. A change later must not set up everything again.
+    const settings = untrack(() => $state.snapshot(app.settings))
     for (const name of ['volume', 'muted', 'loop', 'speed'] as const) {
-      set(name, (app.settings[name] as number | boolean | undefined) ?? usual[name])
+      set(name, (settings[name] as number | boolean | undefined) ?? usual[name])
     }
     node.onloadedmetadata = () => {
       tell()
