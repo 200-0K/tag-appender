@@ -104,7 +104,9 @@
     border-bottom: 1px solid var(--line);
   }
   .where {
-    display: flex;
+    display: grid;
+    /* The name takes the room it needs, and the path what is left. */
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
     min-width: 0;
   }
@@ -120,9 +122,8 @@
     font-weight: 600;
   }
   .path {
-    /* The path gives way before the name does. */
-    flex-shrink: 1000;
-    min-width: 0;
+    justify-self: start;
+    max-width: 100%;
     height: 32px;
     padding: 0 6px;
     border-radius: 6px;

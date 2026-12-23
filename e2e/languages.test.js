@@ -165,7 +165,21 @@ it('long names stay in their place, also in the smallest window', async () => {
       if (menu && menu.scrollWidth > menu.clientWidth) faults.push('the menu scrolls sideways')
       return faults
     })
+  /** Whether the name of the workspace is cut off, even by a part of a pixel. */
+  const cut = () =>
+    app.run(() => {
+      const name = document.querySelector('header .name b')
+      const text = document.createRange()
+      text.selectNodeContents(name)
+      return text.getBoundingClientRect().width > name.getBoundingClientRect().width + 0.01
+    })
+  const resize = async (width, height) => {
+    await app.driver.manage().window().setRect({ x: 0, y: 0, width, height })
+    await app.until(() => app.run((w) => Math.abs(innerWidth - w) < 20, width), `${width} pixels`)
+  }
   try {
+    await resize(880, 560)
+    assert.equal(await cut(), false, 'a short name is there in full')
     await app.click('[title="Workspace and folder"]')
     await app.clickText('Rename Default', '.menu .item')
     await fill(app, 'dialog input', long.german, true)
@@ -174,8 +188,7 @@ it('long names stay in their place, also in the smallest window', async () => {
       [1200, 760],
       [880, 560]
     ]) {
-      await app.driver.manage().window().setRect({ x: 0, y: 0, width, height })
-      await app.until(() => app.run((w) => innerWidth <= w, width), 'the new size')
+      await resize(width, height)
       assert.deepEqual(await faults(), [])
       await app.click('[title="Workspace and folder"]')
       await app.until(() => app.has('.menu'), 'the menu')
