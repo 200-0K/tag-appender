@@ -22,6 +22,6 @@
     "category": "Utility",
     "shortDescription": "Tag files quickly, from folders of any size",
     "macOS": { "signingIdentity": "-" },
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" }, "nsis": { "installMode": "currentUser" } }
+    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" }, "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico" } }
   }
 }
