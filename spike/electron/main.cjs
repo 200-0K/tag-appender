@@ -1,0 +1,10 @@
+const {app,BrowserWindow,ipcMain,protocol,net}=require('electron'),fs=require('fs'),path=require('path'),{pathToFileURL}=require('url')
+protocol.registerSchemesAsPrivileged([{scheme:'media',privileges:{standard:true,secure:true,supportFetchAPI:true}}])
+const names=Array.from({length:1e6},(_,i)=>`IMG_${String(i).padStart(7,'0')}.jpg`),out=process.env.SPIKE_OUT
+ipcMain.handle('rows',(_,{start,count})=>names.slice(start,start+count))
+ipcMain.handle('photo',()=>'media://x/photo')
+ipcMain.handle('ready',()=>fs.writeFileSync(out+'.ready',String(Date.now())))
+ipcMain.handle('done',(_,{result})=>fs.writeFileSync(out,JSON.stringify(result)))
+app.whenReady().then(()=>{protocol.handle('media',()=>net.fetch(pathToFileURL(process.env.SPIKE_PHOTO).href))
+new BrowserWindow({width:1400,height:860,webPreferences:{preload:path.join(__dirname,'preload.cjs')}}).loadFile(path.join(__dirname,'page/index.html'))})
+app.on('window-all-closed',()=>app.quit())

@@ -1,0 +1,1 @@
+{"name":"spike-electron","version":"1.0.0","main":"main.cjs","devDependencies":{"electron":"45.8.2","electron-builder":"26.18.0"},"build":{"appId":"spike.electron","files":["main.cjs","preload.cjs","page/**"],"win":{"target":"nsis"}}}

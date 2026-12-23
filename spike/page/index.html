@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>spike</title>
+<style>body{margin:0;font:13px sans-serif;display:flex;height:100vh;background:#16171a;color:#ddd}#l{width:300px;overflow:auto;position:relative}#s{height:10000000px}.r{position:absolute;left:0;right:0;height:28px;padding:4px 8px}img{flex:1;min-width:0;object-fit:contain}</style>
+<div id="l"><div id="s"></div></div><img id="p">
+<script type="module">
+const T=window.__TAURI__, call=T?T.core.invoke:(c,a)=>window.api.call(c,a)
+const l=document.getElementById('l'), paint=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))
+async function draw(top){const start=Math.floor(top/28);const rows=await call('rows',{start,count:60});l.querySelectorAll('.r').forEach(e=>e.remove());rows.forEach((n,i)=>{const d=document.createElement('div');d.className='r';d.style.top=(start+i)*28+'px';d.textContent=n;l.append(d)})}
+await draw(0);await paint();await call('ready',{})
+const img=document.getElementById('p');const t0=performance.now();img.src=await call('photo',{});await img.decode();await paint();const photo=performance.now()-t0
+const lat=[];for(let i=0;i<300;i++){const t=performance.now();await call('rows',{start:i*3001,count:200});lat.push(performance.now()-t)}lat.sort((a,b)=>a-b)
+const fr=[];let last=performance.now();for(let i=0;i<120;i++){l.scrollTop+=700;await draw(l.scrollTop);await new Promise(requestAnimationFrame);const n=performance.now();fr.push(n-last);last=n}fr.sort((a,b)=>a-b)
+await call('done',{result:{photo_ms:photo,fetch200_p50_ms:lat[150],fetch200_p99_ms:lat[297],scroll_frame_p50_ms:fr[60],scroll_frame_p95_ms:fr[114],ua:navigator.userAgent}})
+</script>
