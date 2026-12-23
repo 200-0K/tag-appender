@@ -2,6 +2,7 @@
 
 import { url, type Row } from './api'
 import { pdfReader } from './pdf'
+import { pieces } from './pieces'
 
 /** A picture that can be put on screen right away. */
 export interface Picture {
@@ -19,7 +20,7 @@ const screenSize = () =>
   [screen.width, screen.height].map((side) => Math.round(side * devicePixelRatio)).join(',')
 
 /** Gives nothing if there is no such picture or it is no longer needed. */
-async function load(file: Row, address: string): Promise<Picture | null> {
+async function load(file: Row, address: string, needed = () => true): Promise<Picture | null> {
   const answer = await fetch(address)
   if (answer.status === 204 || answer.status === 410) return null
   if (!answer.ok) throw new Error(await answer.text())
@@ -36,10 +37,20 @@ async function load(file: Row, address: string): Promise<Picture | null> {
     const [width, height] = numbers('X-Whole')!
     return { element, width: width!, height: height! }
   }
+  // An animation is read piece by piece. In one answer, a large one would hold up everything else.
+  const [length] = numbers('X-Moving') ?? []
+  const data: Blob[] = []
+  if (length === undefined) data.push(await answer.blob())
+  else {
+    for await (const piece of pieces(file.path, 0, length)) {
+      if (!needed()) return null
+      data.push(new Blob([piece]))
+    }
+  }
   const element = new Image()
   element.alt = file.name
   element.draggable = false
-  element.src = URL.createObjectURL(await answer.blob())
+  element.src = URL.createObjectURL(new Blob(data, { type: answer.headers.get('Content-Type') ?? '' }))
   await element.decode()
   return { element, width: element.naturalWidth, height: element.naturalHeight }
 }
@@ -50,9 +61,10 @@ export function picture(file: Row): Promise<Picture | null> {
   const key = `${size}/${file.path}`
   const known = loaded.get(key)
   if (known) return known
-  const loading = load(file, `${url(file.path, 'view')}?screen=${size}`)
+  const needed = () => loaded.get(key) === loading
+  const loading: Promise<Picture | null> = load(file, `${url(file.path, 'view')}?screen=${size}`, needed)
   loaded.set(key, loading)
-  const failed = () => loaded.get(key) === loading && loaded.delete(key)
+  const failed = () => needed() && loaded.delete(key)
   loading.then((found) => found ?? failed(), failed)
   return loading
 }

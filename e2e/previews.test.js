@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
 import { Key, openApp } from './app.js'
-import { pdf, png, psd, wav } from './samples.js'
+import { gif, pdf, png, psd, wav } from './samples.js'
 
 /** The size of the picture on screen, once it is there. */
 const picture = (app, kind = 'img') =>
@@ -14,6 +14,13 @@ const picture = (app, kind = 'img') =>
       }, kind),
     'a picture'
   )
+
+// Larger than what the app sends at once.
+const moving = gif(1600, 1200, [
+  [200, 30, 30],
+  [30, 160, 30],
+  [30, 30, 200]
+])
 
 describe('previews', () => {
   let app
@@ -30,7 +37,8 @@ describe('previews', () => {
           '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40"/></svg>',
         '8 broken.png': 'not a picture',
         '9 unknown.xyz': 'data',
-        '91 large.png': png(6000, 4000)
+        '91 large.png': png(6000, 4000),
+        '92 moving.gif': moving
       }
     })
     await app.waitForFile('1 photo.png')
@@ -155,5 +163,32 @@ describe('previews', () => {
         }),
       'a quick picture'
     )
+  })
+
+  it('starts a large animation with its first picture, and then plays all of it', async () => {
+    assert.ok(moving.length > 5e6)
+    // Writes down what is on screen from the first moment on, and how much of the file arrives.
+    await app.run(() => {
+      window.seen = []
+      const make = URL.createObjectURL
+      URL.createObjectURL = (data) => {
+        window.size = data.size
+        URL.createObjectURL = make
+        return make(data)
+      }
+      const look = () => {
+        const shown = document.querySelector('.stage .picture[data-path$="moving.gif"] .fitted > *')
+        const pixel = shown?.localName === 'canvas' && shown.getContext('2d').getImageData(9, 9, 1, 1).data
+        const now = pixel ? `first picture ${pixel}` : shown?.localName
+        if (now && window.seen.at(-1) !== now) window.seen.push(now)
+        if (now !== 'img') requestAnimationFrame(look)
+      }
+      look()
+    })
+    await next('92 moving.gif')
+    await app.waitForText('1600 × 1200', '.title')
+    assert.deepEqual(await picture(app), [1600, 1200])
+    assert.deepEqual(await app.run(() => window.seen), ['first picture 200,30,30,255', 'img'])
+    assert.equal(await app.run(() => window.size), moving.length, 'the whole file')
   })
 })

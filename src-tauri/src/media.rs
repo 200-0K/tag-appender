@@ -226,6 +226,7 @@ impl Media {
 fn show(view: View) -> Response<Vec<u8>> {
     match view {
         View::File(picture) => reply(StatusCode::OK).header(header::CONTENT_TYPE, picture.mime).body(picture.bytes),
+        View::Moving { bytes } => reply(StatusCode::OK).header("X-Moving", bytes).body(vec![]),
         View::Pixels { image, whole } => reply(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header("X-Size", format!("{},{}", image.width(), image.height()))
@@ -300,7 +301,7 @@ fn reply(status: StatusCode) -> tauri::http::response::Builder {
     Response::builder()
         .status(status)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Range, Content-Length, Accept-Ranges, X-Size, X-Whole")
+        .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Content-Range, Content-Length, Accept-Ranges, X-Moving, X-Size, X-Whole")
         // Files change on disk, so the web view must not keep old copies.
         .header(header::CACHE_CONTROL, "no-store")
         // An SVG opened from the folder must not be able to run anything.

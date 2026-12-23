@@ -11,6 +11,7 @@ fn main() {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         print!("{name:<14} in {:?}, first picture after {early:?}: ", start.elapsed());
         match found {
+            Ok(View::Moving { bytes }) => println!("an animation of {bytes} bytes"),
             Ok(View::File(p)) => println!("{} as it is, {} KB", p.mime, p.bytes.len() >> 10),
             Ok(View::Pixels { image, whole }) => {
                 println!("{:?} of {whole:?}", image.dimensions());

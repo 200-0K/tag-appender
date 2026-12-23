@@ -1,7 +1,7 @@
 /** The reader for PDF files. It is loaded on first use, because most folders have none, and then kept. */
 
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
-import { url } from './api'
+import { pieces } from './pieces'
 
 const load = async () => {
   const [lib, script] = await Promise.all([
@@ -13,11 +13,11 @@ const load = async () => {
   /** Reads only the parts of the file that are needed, so its size does not matter. */
   class Parts extends lib.PDFDataRangeTransport {
     task?: PDFDocumentLoadingTask
-    #address: string
+    #path: string
 
     constructor(path: string, size: number) {
       super(size, null)
-      this.#address = url(path, 'file')
+      this.#path = path
     }
 
     override requestDataRange(from: number, to: number) {
@@ -27,13 +27,10 @@ const load = async () => {
 
     async #read(from: number, to: number) {
       const bytes = new Uint8Array(to - from)
-      for (let at = from; at < to;) {
-        // The app sends a few megabytes at most, whatever is asked for.
-        const answer = await fetch(this.#address, { headers: { Range: `bytes=${at}-${to - 1}` } })
-        const part = new Uint8Array(await answer.arrayBuffer())
-        if (answer.status !== 206 || !part.length) throw new Error('The file cannot be read.')
-        bytes.set(part, at - from)
-        at += part.length
+      let at = 0
+      for await (const piece of pieces(this.#path, from, to)) {
+        bytes.set(new Uint8Array(piece), at)
+        at += piece.byteLength
       }
       this.onDataRange(from, bytes)
     }

@@ -51,6 +51,7 @@ impl Dir {
 #[track_caller]
 fn seen(path: &Path, screen: (u32, u32)) -> (DynamicImage, (u32, u32)) {
     match view(path, screen).unwrap_or_else(|e| panic!("{}: {e:#}", path.display())) {
+        View::Moving { .. } => panic!("{} is an animation", path.display()),
         View::File(picture) => {
             let image = image::load_from_memory(&picture.bytes).unwrap();
             let size = image.dimensions();
@@ -495,6 +496,12 @@ fn animations_are_left_to_the_web_view() {
     image::codecs::gif::GifEncoder::new(&mut gif).encode_frames([frame(), frame()]).unwrap();
     let dir = Dir::new();
     let path = dir.file("a.gif", &gif);
-    assert!(matches!(view(&path, (10, 10)), Ok(View::File(p)) if p.mime == "image/gif" && p.bytes == gif));
+    assert!(matches!(view(&path, (10, 10)), Ok(View::Moving { bytes }) if bytes == gif.len() as u64));
+    // The first picture is there at once, even if the rest is not.
+    let cut = dir.file("cut.gif", &gif[..gif.len() / 2 + 20]);
+    for path in [&path, &cut] {
+        let Some(View::Pixels { image, whole }) = quick(path, (500, 500), None) else { panic!("no first picture") };
+        assert_eq!((image.dimensions(), whole), (sample().dimensions(), sample().dimensions()));
+    }
     assert_eq!(image::load_from_memory(&thumbnail(&path, 10).unwrap().bytes).unwrap().dimensions(), (10, 5));
 }

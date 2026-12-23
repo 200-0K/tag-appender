@@ -125,6 +125,22 @@ fn to_srgb(image: DynamicImage, profile: &[u8]) -> DynamicImage {
     DynamicImage::from(if done { result } else { source })
 }
 
+/// Whether a picture moves. Reads no more of the file than this takes.
+pub fn is_animation(path: &Path) -> Result<bool> {
+    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    Ok(match reader.format() {
+        Some(ImageFormat::Gif) => true,
+        Some(ImageFormat::Png) => PngDecoder::new(reader.into_inner()).and_then(|d| d.is_apng()).unwrap_or(false),
+        Some(ImageFormat::WebP) => WebPDecoder::new(reader.into_inner()).is_ok_and(|d| d.has_animation()),
+        _ => false,
+    })
+}
+
+/// The first picture of an animation. The rest of the file, which can be huge, is not read.
+pub fn first(path: &Path) -> Result<Open> {
+    open_with(ImageReader::open(path)?.with_guessed_format()?)
+}
+
 /// A picture file of a common kind, looked at but not decoded yet.
 pub struct Packed<'a> {
     bytes: &'a [u8],
@@ -136,17 +152,10 @@ pub struct Packed<'a> {
 }
 
 impl<'a> Packed<'a> {
-    /// Fails for animations and for formats that only the web view knows.
+    /// Fails for formats that only the web view knows.
     pub fn new(bytes: &'a [u8]) -> Result<Self> {
         let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
         let format = reader.format().context("This is not a picture.")?;
-        let moves = match format {
-            ImageFormat::Gif => true,
-            ImageFormat::Png => PngDecoder::new(Cursor::new(bytes))?.is_apng()?,
-            ImageFormat::WebP => WebPDecoder::new(Cursor::new(bytes))?.has_animation(),
-            _ => false,
-        };
-        ensure!(!moves, "This picture is an animation.");
         let mut decoder = reader.into_decoder()?;
         check_size(decoder.dimensions())?;
         Ok(Packed {

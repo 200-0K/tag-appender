@@ -51,9 +51,9 @@ pub struct Boot {
 pub async fn boot(app: AppHandle) -> Reply<Boot> {
     let version = app.package_info().version.to_string();
     let (player, updates) = (Player::is_available(&app), crate::updates::are_available(&app));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let stream = Some(app.state::<crate::stream::Stream>().0.clone());
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     let stream = None;
     run(app, move |app| {
         let workspace = app.workspace()?;

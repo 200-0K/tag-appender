@@ -20,7 +20,7 @@ pub struct Stream(pub String);
 pub fn start(app: AppHandle) -> io::Result<Stream> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
     let secret: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let address = format!("http://{}/{secret}/", listener.local_addr()?);
     let prefix = format!("/{secret}/");
