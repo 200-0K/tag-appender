@@ -4341,6 +4341,7 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bytemuck",
  "fast_image_resize",
  "hayro-jpeg2000",
  "image",

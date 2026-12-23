@@ -111,10 +111,11 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
     let open = match source(path)? {
         Source::Packed(p) => match (Packed::new(&p.bytes), image::guess_format(&p.bytes)) {
             (Ok(packed), _) => packed.open(limit, Orientation::NoTransforms)?,
+            // Only the web view knows these.
+            (_, Err(_) | Ok(ImageFormat::Avif)) => return Ok(p),
             // The first picture of an animation.
             (_, Ok(ImageFormat::Gif | ImageFormat::Png | ImageFormat::WebP)) => image::load_from_memory(&p.bytes)?.into(),
-            // Only the web view knows these, such as SVG.
-            _ => return Ok(p),
+            (Err(e), _) => return Err(e),
         },
         Source::Turned(p, turn) => Packed::new(&p.bytes)?.open(limit, turn)?,
         Source::Open(open) => open,

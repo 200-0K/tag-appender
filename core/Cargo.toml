@@ -8,6 +8,7 @@ description = "Folder index, tag files, safe file operations and previews. No us
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 fast_image_resize = { version = "5", features = ["image", "rayon"] }
 hayro-jpeg2000 = "0.6.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "png", "qoi", "rayon", "tga", "tiff", "webp"] }

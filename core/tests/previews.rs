@@ -163,6 +163,15 @@ fn damaged_files_give_an_error_instead_of_a_crash() {
         let path = dir.file("cut.jpg", &photo[..cut]);
         let _ = (view(&path, Some((10, 10))), quick(&path, (10, 10), None), thumbnail(&path, 10));
     }
+    // Sizes that no computer has room for.
+    let (mut photo, mut design) = (photo, whole.clone());
+    let frame = photo.windows(4).rposition(|w| w == [0xff, 0xc0, 0, 17]).unwrap();
+    photo[frame + 5..frame + 9].fill(0xff);
+    design[14..22].copy_from_slice(&[0, 0, 0x50, 0, 0, 0, 0x50, 0]);
+    for (name, content) in [("huge.jpg", photo), ("huge.psd", design)] {
+        let path = dir.file(name, &content);
+        assert!(!matches!(view(&path, Some((10, 10))), Ok(View::Pixels { .. })) && thumbnail(&path, 10).is_err(), "{name}");
+    }
     let tiles = tiff(true, (16, 16), 8);
     for cut in (0..tiles.len()).step_by(11) {
         let _ = view(&dir.file("tiles.tif", &tiles[..cut]), Some((10, 10)));

@@ -1,6 +1,6 @@
 //! Photoshop files. Photoshop saves the finished picture inside them, so no layers need drawing.
 
-use super::decode::{Open, Size};
+use super::decode::{room, Open, Size};
 use super::{finished, Picture, Source};
 use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
@@ -168,7 +168,7 @@ impl Psd {
         let data = take(&mut self.file, ends.last().copied().unwrap_or(0))?;
         let row = |at: usize| &data[if at == 0 { 0 } else { ends[at - 1] }..ends[at]];
 
-        let mut out = vec![0; w * h * TO];
+        let mut out = room(w * h * TO)?;
         out.par_chunks_mut(w * TO).enumerate().for_each_init(
             || std::array::from_fn::<Vec<u8>, FROM, _>(|_| Vec::with_capacity(w * bytes)),
             |lines, (y, out)| {

@@ -1,7 +1,7 @@
 <!-- PDF and Illustrator files. Only the pages in view and right next to them are drawn and take up memory. -->
 <script lang="ts">
   import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist'
-  import { url, type FileInfo } from '../../lib/api'
+  import { type FileInfo } from '../../lib/api'
   import { plural } from '../../lib/format'
   import { pdfReader } from '../../lib/pdf'
 
@@ -17,7 +17,7 @@
     const open = async () => {
       const read = await pdfReader()
       if (closed) return
-      task = read(url(file.path, 'file'))
+      task = read(file.path, file.size ?? 0)
       const loaded = await task.promise
       const page = await loaded.getPage(1)
       shape = page.getViewport({ scale: 1 })

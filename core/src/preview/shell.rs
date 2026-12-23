@@ -1,6 +1,6 @@
 //! Thumbnails and picture codecs from Windows itself, including those of installed programs.
 
-use super::decode::Open;
+use super::decode::{room, Open};
 use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, RgbaImage};
 use std::path::Path;
@@ -54,7 +54,7 @@ pub fn decode(path: &Path) -> Result<Open> {
         let (mut w, mut h) = (0, 0);
         picture.GetSize(&mut w, &mut h)?;
         ensure!((w as u64 * h as u64) < 600_000_000, "This picture is too large to show.");
-        let mut data = vec![0u8; w as usize * h as usize * 4];
+        let mut data = room(w as usize * h as usize * 4)?;
         picture.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
         let image = DynamicImage::from(RgbaImage::from_raw(w, h, data).context("Windows returned no picture.")?);
         Ok(Open { profile: profile(&factory, &frame).ok(), ..image.into() })
@@ -93,7 +93,7 @@ unsafe fn pixels(bitmap: HBITMAP) -> Result<DynamicImage> {
         },
         ..Default::default()
     };
-    let mut data = vec![0u8; w as usize * h as usize * 4];
+    let mut data = room(w as usize * h as usize * 4)?;
     let screen = GetDC(None);
     let rows = GetDIBits(screen, bitmap, 0, h as u32, Some(data.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
     ReleaseDC(None, screen);

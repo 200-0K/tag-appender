@@ -19,6 +19,16 @@ pub type Size = (u32, u32);
 
 const MAX_PIXELS: u64 = 600_000_000;
 
+/// Room for pixels. An ordinary allocation that fails would end the app, and damaged files can claim any size.
+pub fn room(bytes: usize) -> Result<Vec<u8>> {
+    bytemuck::allocation::try_zeroed_vec(bytes).ok().context("There is not enough memory for this picture.")
+}
+
+fn check_size((w, h): Size) -> Result<()> {
+    ensure!(w > 0 && h > 0 && w as u64 * h as u64 <= MAX_PIXELS, "This picture is too large to show.");
+    Ok(())
+}
+
 /// A decoded picture. It may already be smaller than the one in the file.
 pub struct Open {
     pub image: DynamicImage,
@@ -116,6 +126,7 @@ impl<'a> Packed<'a> {
         };
         ensure!(!moves, "This picture is an animation.");
         let mut decoder = reader.into_decoder()?;
+        check_size(decoder.dimensions())?;
         Ok(Packed {
             bytes,
             format,
@@ -151,6 +162,9 @@ fn jpeg(bytes: &[u8], (w, h): Size) -> Result<DynamicImage> {
     use jpeg_decoder::{Decoder, PixelFormat};
     let mut decoder = Decoder::new(bytes);
     decoder.read_info()?;
+    let info = decoder.info().context("This file cannot be read.")?;
+    // What a progressive file takes, with 16 bits for every colour.
+    room(info.width as usize * info.height as usize * 6)?;
     let (w, h) = decoder.scale(w.try_into()?, h.try_into()?)?;
     let data = decoder.decode()?;
     let image = match decoder.info().map(|i| i.pixel_format) {
@@ -187,18 +201,22 @@ fn open_with(mut reader: ImageReader<impl BufRead + Seek>) -> Result<Open> {
     let mut decoder = reader.into_decoder()?;
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let profile = decoder.icc_profile().ok().flatten();
+    check_size(decoder.dimensions())?;
+    room(decoder.total_bytes() as usize)?;
     Ok(Open { turn, profile, ..DynamicImage::from_decoder(decoder)?.into() })
 }
 
 /// TIFF pictures are stored in strips or tiles, so all processor cores can work on one. Fails for the rarer
 /// kinds of TIFF, which the usual decoder may still know.
 fn tiff(path: &Path) -> Result<Open> {
-    let start = || -> Result<_> {
-        Ok(tiff::decoder::Decoder::new(BufReader::new(File::open(path)?))?.with_limits(tiff::decoder::Limits::unlimited()))
-    };
+    let mut limits = tiff::decoder::Limits::default();
+    // No part can be larger than the file.
+    limits.intermediate_buffer_size = path.metadata()?.len() as usize;
+    let start =
+        || -> Result<_> { Ok(tiff::decoder::Decoder::new(BufReader::new(File::open(path)?))?.with_limits(limits.clone())) };
     let mut decoder = start()?;
     let (w, h) = decoder.dimensions()?;
-    ensure!(w as u64 * h as u64 <= MAX_PIXELS, "This picture is too large to show.");
+    check_size((w, h))?;
     let (channels, wide) = match decoder.colortype()? {
         ColorType::Gray(bits @ (8 | 16)) => (1, bits == 16),
         ColorType::RGB(bits @ (8 | 16)) => (3, bits == 16),
@@ -213,7 +231,7 @@ fn tiff(path: &Path) -> Result<Open> {
     let (part_w, part_h) = decoder.chunk_dimensions();
     let (across, pixel) = (w.div_ceil(part_w), channels * if wide { 2 } else { 1 });
     let row = w as usize * pixel;
-    let mut data = vec![0u8; row * h as usize];
+    let mut data = room(row * h as usize)?;
     data.par_chunks_mut(row * part_h as usize).enumerate().try_for_each_init(start, |decoder, (down, out)| -> Result<()> {
         let decoder = decoder.as_mut().ok().context("This file cannot be read.")?;
         for column in 0..across {
@@ -224,7 +242,7 @@ fn tiff(path: &Path) -> Result<Open> {
             }
             let (w, h) = decoder.chunk_data_dimensions(part);
             let line = w as usize * pixel;
-            let mut tile = vec![0; line * h as usize];
+            let mut tile = room(line * h as usize)?;
             decoder.read_chunk_bytes(part, &mut tile)?;
             let left = (column * part_w) as usize * pixel;
             for (from, to) in tile.chunks_exact(line).zip(out.chunks_exact_mut(row)) {

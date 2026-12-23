@@ -13,7 +13,8 @@ describe('the window', () => {
       await app.click('[title="Settings"]')
       await app.waitForText('Auto tagging program', 'dialog')
       assert.ok(await app.run(() => document.querySelector('main').inert))
-      await app.click('.buttons [title="Close"]')
+      // The app may be gone before it answers.
+      await app.click('.buttons [title="Close"]').catch(() => {})
       const ended = () =>
         app
           .run(() => true)
