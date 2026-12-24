@@ -1,64 +1,65 @@
 name: Release
 
+# Pushing a tag such as v3.0.1 builds the installers and puts them into a draft release.
+# Updates are only offered by builds that were signed, see "Releases" in the README.
+
 on:
   push:
-    tags: ['*']
+    tags: ['v*']
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: true
-
-defaults:
-  run:
-    shell: bash
+permissions:
+  contents: read
 
 jobs:
-  draft_release:
+  build:
     strategy:
-      fail-fast: true
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        include:
+          - os: windows-latest
+          - os: ubuntu-24.04
+          - os: macos-latest
+            args: --target universal-apple-darwin
     runs-on: ${{ matrix.os }}
-
+    timeout-minutes: 60
+    env:
+      PUBLIC_KEY: ${{ vars.UPDATER_PUBLIC_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
-      - uses: actions/checkout@v3
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: node scripts/release.js configure
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev patchelf file
+      - if: runner.os == 'Windows'
+        run: npm run mpv
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: npx tauri build --config release.json ${{ matrix.args }}
+      - uses: actions/upload-artifact@v6
         with:
-          node-version: 22
-          cache: npm
-
-      - name: Cache Electron downloads
-        uses: actions/cache@v4
-        with:
+          name: ${{ runner.os }}
+          if-no-files-found: error
           path: |
-            .cache/electron
-            .cache/electron-builder
-          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+            target/**/bundle/nsis/*.exe*
+            target/**/bundle/deb/*.deb*
+            target/**/bundle/appimage/*.AppImage*
+            target/**/bundle/dmg/*.dmg
+            target/**/bundle/macos/*.tar.gz*
 
-      - name: npm install (retry)
-        uses: nick-fields/retry@v2
-        with:
-          timeout_minutes: 15
-          max_attempts: 3
-          retry_on: error
-          command: npm install
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-          electron_config_cache: ${{ github.workspace }}/.cache/electron
-          ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
-
-      - run: npm run build
-
-      - name: Compile artifacts and upload them to github release
-        uses: nick-fields/retry@v2
-        with:
-          timeout_minutes: 15
-          max_attempts: 3
-          retry_on: error
-          command: npx --no-install electron-builder --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ELECTRON_CACHE: ${{ github.workspace }}/.cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { path: built }
+      - run: node scripts/release.js collect built files
+      - run: gh release create "$GITHUB_REF_NAME" files/* --draft --title "$GITHUB_REF_NAME" --generate-notes

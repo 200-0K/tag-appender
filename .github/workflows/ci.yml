@@ -1,0 +1,89 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, cache: npm }
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/tauri-driver*
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.os }}-
+      - run: npm ci
+
+      - name: Install system packages
+        if: runner.os == 'Linux'
+        run: >
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb
+          gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+
+      - name: Get mpv
+        if: runner.os == 'Windows'
+        run: npm run mpv
+
+      - name: Check the code
+        if: runner.os == 'Linux'
+        run: |
+          npx prettier --check src e2e scripts
+          npm run check
+          npm test
+          cargo fmt --check
+
+      - run: npm run build:ui
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The ignored tests use the real Recycle Bin, which macOS does not let the app restore from.
+      - run: cargo test --workspace --no-fail-fast -- ${{ runner.os != 'macOS' && '--include-ignored' || '' }}
+      - name: Test the bundled video player
+        if: runner.os == 'Windows'
+        run: cargo test -p tag-appender plays_a_file
+        env:
+          MPV: ${{ github.workspace }}/src-tauri/mpv/mpv.exe
+          MPV_FILE: ${{ github.workspace }}/e2e/media/old.avi
+      - name: Build the app
+        id: build
+        if: ${{ !cancelled() }}
+        run: npx tauri build --debug --no-bundle
+
+      - name: Install the test driver
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os != 'macOS' }}
+        run: tauri-driver --help || cargo install tauri-driver --locked
+        shell: bash
+
+      - name: Test the app on Linux
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
+        run: xvfb-run -a -s "-screen 0 1400x900x24" npm run test:app
+
+      - name: Test the app on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
+        run: |
+          $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1
+          # As on a usual PC. This machine allows every program to use long paths.
+          Set-ItemProperty HKLM:/SYSTEM/CurrentControlSet/Control/FileSystem LongPathsEnabled 0
+          npm run test:app
+
+      - uses: actions/upload-artifact@v6
+        if: always() && runner.os == 'Windows'
+        with: { name: screens, path: e2e/screens, if-no-files-found: ignore }

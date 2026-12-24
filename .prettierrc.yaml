@@ -1,4 +1,5 @@
 singleQuote: true
 semi: false
-printWidth: 100
+printWidth: 110
 trailingComma: none
+plugins: [prettier-plugin-svelte]

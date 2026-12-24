@@ -1,0 +1,264 @@
+/** The commands and events of the app's core. Mirrors `src-tauri/src/commands.rs`. */
+
+import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+
+export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
+export type Viewer = 'picture' | 'player' | 'pdf' | 'text' | 'details'
+
+export interface Workspace {
+  id: number
+  name: string
+  folder: string | null
+  subfolders: boolean
+  current: string | null
+  moveTo: string | null
+  moveOn: boolean
+  listId: number | null
+  autoTag: string
+}
+
+export interface Named {
+  id: number
+  name: string
+}
+
+export interface Tag extends Named {
+  group: number | null
+  locked: boolean
+}
+
+export interface TagList extends Named {
+  groups: Named[]
+  tags: Tag[]
+}
+
+export interface Row {
+  id: number
+  name: string
+  folder: string
+  path: string
+  kind: Kind
+  viewer: Viewer
+  tagged: boolean
+  moved: boolean
+  bookmarked: boolean
+  seen: boolean
+  selected: boolean
+}
+
+export interface FileInfo extends Row {
+  size: number | null
+  created: number | null
+  modified: number | null
+  /** Where the file was before it was moved. */
+  movedFrom: string | null
+}
+
+export interface TagCounts {
+  total: number
+  tags: [string, number][]
+  without_tag_file: number
+}
+
+export interface Focus {
+  position: number | null
+  shown: number
+  selected: number
+  /** Files looked at since the folder was opened. */
+  seen: number
+  file: FileInfo | null
+  tags: TagCounts | null
+  near: Row[]
+}
+
+export interface Library {
+  total: number
+  shown: number
+  tagged: number
+  bookmarked: number
+  scanning: boolean
+  unreadable: string[]
+}
+
+export interface Filter {
+  text: string
+  kind: Kind | null
+  tagged: boolean | null
+  bookmarked: boolean
+  tag: string | null
+}
+
+export type Target =
+  | { to: 'stay' | 'first' | 'next' | 'all' | 'none' }
+  | { to: 'step'; by: number }
+  | { to: 'at' | 'toggle' | 'range'; position: number }
+  | { to: 'bookmark'; forward: boolean }
+
+/** One value for each kind of history. */
+export type History<T> = Record<'viewed' | 'moved' | 'changes' | 'bookmarks', T>
+
+export type Shared = 'rename' | 'share'
+export type Clash = 'keepBoth' | 'replace' | 'skip'
+
+export interface Change {
+  edit: { kind: 'set'; on: string[]; keep: string[] } | null
+  moveFiles: boolean
+  shared?: Shared
+  clash?: Clash
+}
+
+export interface Questions {
+  shared: { tag_file: string; notes: boolean; renames: [string, string][] }[]
+  sharedCount: number
+  clashes: { name: string; keep_both: string }[]
+  clashCount: number
+  replaceable: number
+}
+
+export interface Summary {
+  label: string
+  canUndo: boolean
+  failed: number
+  errors: string[]
+  untaggable: number
+  notMoved: number
+  cancelled: boolean
+}
+
+export type Changed = { state: 'ask'; questions: Questions } | ({ state: 'done' } & Summary)
+
+export type ListEdit =
+  | { do: 'read' }
+  | { do: 'rename' | 'addGroup'; name: string }
+  | { do: 'addTags'; names: string[]; group: number | null }
+  | { do: 'deleteTags'; ids: number[] }
+  | { do: 'restoreTags'; tags: Tag[]; order: number[] }
+  | { do: 'renameTag' | 'renameGroup'; id: number; name: string }
+  | { do: 'lockTags'; ids: number[]; locked: boolean }
+  | { do: 'moveTags'; ids: number[]; group: number | null; before: number | null }
+  | { do: 'deleteGroup'; id: number }
+  | { do: 'restoreGroup'; group: Named; before: number | null; tags: number[] }
+  | { do: 'moveGroup'; id: number; before: number | null }
+
+export interface Boot {
+  version: string
+  dataFile: string
+  settings: Record<string, unknown>
+  workspace: Workspace
+  workspaces: Workspace[]
+  lists: Named[]
+  messages: string[]
+  player: boolean
+  /** Where the web view has to get video and sound from, if not from `media:`. */
+  stream: string | null
+  updates: boolean
+  canReplace: boolean
+}
+
+export interface Workspaces {
+  all: Workspace[]
+  active: Workspace
+}
+
+export interface Job {
+  label: string
+  done: number
+  total: number
+}
+
+export interface Bounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface Playing {
+  path: string
+  time: number
+  duration: number
+  paused: boolean
+  ended: boolean
+  /** Nothing is open, because the file is being moved or was let go of. */
+  idle: boolean
+  width: number
+  height: number
+  error: string | null
+}
+
+/** All but the first two stay as they are for the next file. */
+export type PlayerSetting = 'pause' | 'time' | 'volume' | 'muted' | 'loop' | 'speed'
+
+export const api = {
+  boot: () => invoke<Boot>('boot'),
+  setSetting: (key: string, value: unknown) => invoke<void>('set_setting', { key, value }),
+
+  saveWorkspace: (workspace: Workspace) => invoke<Workspaces>('save_workspace', { workspace }),
+  addWorkspace: (name: string) => invoke<Workspaces>('add_workspace', { name }),
+  deleteWorkspace: (id: number) => invoke<Workspaces>('delete_workspace', { id }),
+  openWorkspace: (id: number) => invoke<Workspaces>('open_workspace', { id }),
+  pickFolder: () => invoke<string | null>('pick_folder'),
+
+  go: (target: Target) => invoke<Focus>('go', { target }),
+  selectionTags: () => invoke<TagCounts | null>('selection_tags'),
+  /** Pictures are made from the row at `visible` on. */
+  rows: (start: number, count: number, visible: number) => invoke<Row[]>('rows', { start, count, visible }),
+  setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
+  countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
+  setBookmark: (id: number, on: boolean) => invoke<void>('set_bookmark', { id, on }),
+  /** How much there is from the last `minutes`, or from all time. */
+  history: (minutes: number | null) => invoke<History<number>>('history', { minutes }),
+  clearHistory: (what: History<boolean>, minutes: number | null) =>
+    invoke<void>('clear_history', { what, minutes }),
+  readText: (id: number) => invoke<[string, boolean]>('read_text', { id }),
+  openFile: (id: number, inFolder: boolean) => invoke<void>('open_file', { id, inFolder }),
+
+  apply: (change: Change) => invoke<Changed>('apply', { change }),
+  changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
+  undoable: () => invoke<string | null>('undoable'),
+  undo: () => invoke<{ label: string; errors: string[] }>('undo'),
+  returnFile: (id: number) => invoke<Summary>('return_file', { id }),
+  autoTag: () => invoke<Summary>('auto_tag'),
+  cancel: () => invoke<void>('cancel'),
+
+  editList: (list: number, edit: ListEdit) => invoke<TagList>('edit_list', { list, edit }),
+  lists: () => invoke<Named[]>('lists'),
+  addList: (name: string) => invoke<number>('add_list', { name }),
+  deleteList: (id: number) => invoke<void>('delete_list', { id }),
+  importLists: () => invoke<number | null>('import_lists'),
+
+  play: (id: number) => invoke<void>('play', { id }),
+  playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
+  playerSet: (name: PlayerSetting, value: number | boolean) => invoke<void>('player_set', { name, value }),
+  stopPlayer: () => invoke<void>('stop_player'),
+  maximizeButton: (bounds: Bounds) => invoke<void>('maximize_button', { bounds }),
+
+  checkUpdate: () => invoke<{ version: string; notes: string | null } | null>('check_update'),
+  installUpdate: () => invoke<void>('install_update')
+}
+
+interface Events {
+  library: Library
+  job: Job | null
+  player: Playing
+  /** A click on the video, which is a window of its own above the interface. */
+  tap: null
+  update: number
+  /** What the mouse does on the maximize button, where only Windows can see it. */
+  maximize: 'over' | 'out' | 'click'
+}
+
+export const on = <K extends keyof Events>(name: K, handler: (value: Events[K]) => void) =>
+  listen<Events[K]>(name, (event) => handler(event.payload))
+
+/** Where an element is in the window, in real pixels. */
+export function boundsOf(node: Element): Bounds {
+  const { x, y, width, height } = node.getBoundingClientRect()
+  const real = (n: number) => Math.round(n * devicePixelRatio)
+  return { x: real(x), y: real(y), width: real(width), height: real(height) }
+}
+
+/** The address of a file (`file`) or of a picture of it. `src-tauri/src/media.rs` answers. */
+export const url = (path: string, as: 'file' | 'view' | 'quick' | 'part' | 'thumb') =>
+  convertFileSrc(`${as}/${path}`, 'media')

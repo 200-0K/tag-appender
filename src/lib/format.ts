@@ -1,0 +1,29 @@
+export const number = (n: number) => n.toLocaleString('en')
+
+export const plural = (n: number, one: string, many = `${one}s`) => `${number(n)} ${n === 1 ? one : many}`
+
+export function size(bytes: number): string {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
+  let unit = 0
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024
+    unit++
+  }
+  return `${unit === 0 || bytes >= 100 ? Math.round(bytes) : bytes.toFixed(1)} ${units[unit]}`
+}
+
+export const day = (millis: number) =>
+  new Date(millis).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+
+export const moment = (millis: number) => new Date(millis).toLocaleString('en-GB')
+
+export const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
+
+export const extension = (name: string) => (/[^.]\.([^.]+)$/.exec(name)?.[1] ?? '').toLowerCase()
+
+export function clock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  const two = (n: number) => String(n).padStart(2, '0')
+  const [h, m] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60)]
+  return h > 0 ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`
+}

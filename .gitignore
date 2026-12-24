@@ -1,26 +1,14 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-config.json
-config.*.json
-*.ta
+node_modules
+dist
+target
+src-tauri/gen
+src-tauri/mpv
 
-# dependencies
-/node_modules
-/.pnp
-.pnp.js
+# Data the app keeps next to itself when started with --current
+tag-appender.db*
+tag-appender.lock
 
-# testing
-/coverage
-
-# production
-/build
-/dist
-/out
-
-# misc
 .DS_Store
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
-
-*.log*
+*.log
+e2e/screens
+release.json
