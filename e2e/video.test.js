@@ -10,9 +10,12 @@ const seconds = (app) => app.run(() => Number(document.querySelector('[aria-labe
 
 /** Takes a picture of the screen, and tells what is seen of the video and of something else. */
 async function look(app, name, above) {
+  // The corners of a menu are round, and what is behind it is seen there.
   const area = (selector) => {
     const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect()
-    return [screenX + x, screenY + y, width, height].map((n) => Math.round(n * devicePixelRatio))
+    return [screenX + x + 12, screenY + y + 12, width - 24, height - 24].map((n) =>
+      Math.round(n * devicePixelRatio)
+    )
   }
   const areas = [await app.run(area, '.screen')]
   if (above) areas.push(await app.run(area, above))
@@ -114,6 +117,9 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(() => app.has('dialog input'), 'the name dialog')
     await app.driver.findElement(By.css('dialog input')).sendKeys('日本語', Key.ENTER)
     await app.waitForText('日本語', '.tags')
+    // On a small screen, the settings would lie over all of it otherwise.
+    await app.key('l')
+    await app.until(async () => !(await app.has('.row')), 'the list to go')
     // It is a short one.
     await app.key('r')
     await app.until(() => app.has('.loop.on'), 'the loop')
@@ -138,10 +144,10 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(async () => (await seconds(app)) >= 3, 'the end')
     await app.until(() => app.has('.controls [title^="Play"]'), 'the player to stop')
     await app.click('[title="Settings"]')
-    await app.select('theme', 'Light')
+    await app.select('set-theme', 'Light')
     const { video, other } = await look(app, 'light', 'dialog')
     assert.deepEqual([isSeen(video), isSeen(other)], [true, false])
-    await app.select('theme', 'Dark')
+    await app.select('set-theme', 'Dark')
     await app.key(Key.ESCAPE)
     await app.click('[title="Tag lists"]')
     assert.ok(isSeen((await look(app, 'end', '.menu')).video))
@@ -149,14 +155,11 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   })
 
   it('follows its place when the list or the window changes', async () => {
-    await app.key('l')
-    await app.until(async () => !(await app.has('.row')), 'the list to go')
-    assert.ok(isSeen((await look(app, 'without the list')).video))
-    await app.driver.manage().window().setRect({ width: 900, height: 600 })
-    await app.until(() => app.run(() => innerWidth < 960), 'the small window')
+    await app.driver.manage().window().setRect({ x: 0, y: 0, width: 890, height: 570 })
+    await app.until(() => app.run(() => innerWidth < 900), 'the small window')
     assert.ok(isSeen((await look(app, 'small window')).video))
-    await app.driver.manage().window().setRect({ width: 1200, height: 800 })
-    await app.until(() => app.run(() => innerWidth > 1100), 'the large window')
+    await app.driver.manage().window().setRect({ x: 0, y: 0, width: 1020, height: 700 })
+    await app.until(() => app.run(() => innerWidth > 1000), 'the large window')
     await app.key('l')
     await app.until(() => app.has('.row'), 'the list')
     assert.ok(isSeen((await look(app, 'large window')).video))
