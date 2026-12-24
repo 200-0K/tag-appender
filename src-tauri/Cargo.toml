@@ -1,6 +1,6 @@
 [package]
 name = "tag-appender"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "Tag files quickly, from folders of any size"

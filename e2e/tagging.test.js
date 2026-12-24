@@ -186,6 +186,31 @@ describe('tagging one file at a time', () => {
     await app.until(async () => (await rows()).length === 8, 'all files')
   })
 
+  it('leaves out what is tagged when the same filter is chosen again', async () => {
+    const rows = () => app.run(() => document.querySelectorAll('.row').length)
+    const untagged = async () => {
+      await app.click('[title="Show only some files"]')
+      await app.clickText('Untagged')
+      await app.key(Key.ESCAPE)
+    }
+    await untagged()
+    await app.until(async () => (await rows()) === 4, 'the untagged files')
+    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.clickTag('cat')
+    await app.key(Key.ENTER)
+    await app.says('Tagged')
+    assert.equal(await rows(), 4)
+    await untagged()
+    await app.until(async () => (await rows()) === 3, 'the others')
+    await app.clickUndo()
+    await app.click('[title="Show only some files"]')
+    await app.clickText('Any')
+    await app.key(Key.ESCAPE)
+    await app.until(async () => (await rows()) === 8, 'all files')
+    await app.clickTag('cat')
+    assert.equal((await app.marks()).cat, undefined)
+  })
+
   it('goes to what the filter finds, however fast the next key is', async () => {
     await app.clickOn(await app.run(() => document.querySelector('.row')))
     await app.clickTag('cat')

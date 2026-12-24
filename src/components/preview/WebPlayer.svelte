@@ -51,11 +51,12 @@
    * arrived, and would wait forever. Only a new start wakes it up.
    */
   function hasMore() {
-    const { buffered, currentTime, duration, ended, seeking } = media
-    if (ended || seeking) return false
+    const { buffered, currentTime, duration, ended } = media
+    if (ended) return false
     const wanted = Math.min(duration, currentTime + 2) - 0.1
     return [...Array(buffered.length).keys()].some(
-      (i) => buffered.start(i) <= currentTime && buffered.end(i) > wanted
+      // Some files begin a little later than at 0.
+      (i) => buffered.start(i) <= currentTime + 0.1 && buffered.end(i) > wanted
     )
   }
 
