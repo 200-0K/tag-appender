@@ -282,6 +282,16 @@ class App {
     return this.#queue as Promise<void>
   }
 
+  /** Selects only this file, unless it is selected already. */
+  include = (position: number) => {
+    this.#queue = this.#queue
+      .then(async () => {
+        const focus = await api.include(position)
+        if (focus) await this.#receive(focus)
+      })
+      .catch(this.fail)
+  }
+
   async #receive(focus: Focus) {
     const before = this.focus
     const same =

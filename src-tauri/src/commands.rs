@@ -264,59 +264,72 @@ fn focus(app: &App) -> Focus {
     Focus { position, shown: library.view_len(), selected, seen, file, tags, near }
 }
 
+fn go_to(app: &App, target: Target) -> Focus {
+    let mut view = app.view();
+    let len = view.library.view_len();
+    let here = view.cursor.and_then(|id| view.library.view_position(id));
+    let settling = matches!(target, Target::First);
+    let mut only = None;
+    match target {
+        Target::Stay => {}
+        Target::File { path } => only = view.library.find(&path).and_then(|id| view.library.view_position(id)),
+        Target::First => only = Some(0),
+        Target::Step { by } => only = Some(here.unwrap_or(0).saturating_add_signed(by as isize)),
+        Target::At { position } => only = Some(position),
+        Target::Next => {
+            let last = view.chosen().into_iter().rev().find_map(|id| view.library.view_position(id));
+            only = last.map(|at| at + 1);
+        }
+        Target::Toggle { position } => {
+            if let Some(id) = view.library.view_id(position) {
+                let on = !view.library.has(id, mark::SELECTED);
+                view.library_mut().set(id, mark::SELECTED, on);
+                (view.cursor, view.anchor) = (Some(id), position);
+            }
+        }
+        Target::Range { position } if len > 0 => {
+            let (from, to) = (view.anchor.min(position), view.anchor.max(position).min(len - 1));
+            view.library_mut().select(from.min(to)..to + 1);
+            view.cursor = view.library.view_id(position.min(len - 1));
+        }
+        Target::Range { .. } => {}
+        Target::All => view.library_mut().select(0..len),
+        Target::None => view.library_mut().select(0..0),
+        Target::Bookmark { forward } => {
+            let marks: Vec<usize> =
+                view.library.marked(mark::BOOKMARKED).into_iter().filter_map(|id| view.library.view_position(id)).collect();
+            let here = here.unwrap_or(0);
+            only = if forward {
+                marks.iter().find(|p| **p > here).or(marks.first())
+            } else {
+                marks.iter().rev().find(|p| **p < here).or(marks.last())
+            }
+            .copied();
+        }
+    }
+    if let Some(id) = only.filter(|_| len > 0).and_then(|at| view.library.view_id(at.min(len - 1))) {
+        view.look_at(id);
+        if !(settling && view.scanning) {
+            app.saw(&mut view, id);
+        }
+    }
+    drop(view);
+    focus(app)
+}
+
 #[tauri::command]
 pub async fn go(app: AppHandle, target: Target) -> Reply<Focus> {
+    run(app, move |app| Ok(go_to(app, target))).await
+}
+
+/// Selects only this file, unless it is selected already. The interface may not know yet what the last click selected.
+#[tauri::command]
+pub async fn include(app: AppHandle, position: usize) -> Reply<Option<Focus>> {
     run(app, move |app| {
-        let mut view = app.view();
-        let len = view.library.view_len();
-        let here = view.cursor.and_then(|id| view.library.view_position(id));
-        let settling = matches!(target, Target::First);
-        let mut only = None;
-        match target {
-            Target::Stay => {}
-            Target::File { path } => only = view.library.find(&path).and_then(|id| view.library.view_position(id)),
-            Target::First => only = Some(0),
-            Target::Step { by } => only = Some(here.unwrap_or(0).saturating_add_signed(by as isize)),
-            Target::At { position } => only = Some(position),
-            Target::Next => {
-                let last = view.chosen().into_iter().rev().find_map(|id| view.library.view_position(id));
-                only = last.map(|at| at + 1);
-            }
-            Target::Toggle { position } => {
-                if let Some(id) = view.library.view_id(position) {
-                    let on = !view.library.has(id, mark::SELECTED);
-                    view.library_mut().set(id, mark::SELECTED, on);
-                    (view.cursor, view.anchor) = (Some(id), position);
-                }
-            }
-            Target::Range { position } if len > 0 => {
-                let (from, to) = (view.anchor.min(position), view.anchor.max(position).min(len - 1));
-                view.library_mut().select(from.min(to)..to + 1);
-                view.cursor = view.library.view_id(position.min(len - 1));
-            }
-            Target::Range { .. } => {}
-            Target::All => view.library_mut().select(0..len),
-            Target::None => view.library_mut().select(0..0),
-            Target::Bookmark { forward } => {
-                let marks: Vec<usize> =
-                    view.library.marked(mark::BOOKMARKED).into_iter().filter_map(|id| view.library.view_position(id)).collect();
-                let here = here.unwrap_or(0);
-                only = if forward {
-                    marks.iter().find(|p| **p > here).or(marks.first())
-                } else {
-                    marks.iter().rev().find(|p| **p < here).or(marks.last())
-                }
-                .copied();
-            }
-        }
-        if let Some(id) = only.filter(|_| len > 0).and_then(|at| view.library.view_id(at.min(len - 1))) {
-            view.look_at(id);
-            if !(settling && view.scanning) {
-                app.saw(&mut view, id);
-            }
-        }
+        let view = app.view();
+        let selected = view.library.view_id(position).is_some_and(|id| view.library.has(id, mark::SELECTED));
         drop(view);
-        Ok(focus(app))
+        Ok((!selected).then(|| go_to(app, Target::At { position })))
     })
     .await
 }

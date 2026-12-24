@@ -260,15 +260,19 @@ describe('exporting', () => {
     assert.deepEqual(widths, [400, 40, 40], 'nothing gets larger')
     await app.undo()
 
-    // Right click on one that is not selected takes only that.
-    const tile = (nth) => app.run((nth) => document.querySelectorAll('.tile')[nth], nth)
-    await app.clickOn(await tile(0))
-    await app.clickOn(await tile(1), { ctrl: true })
-    await app.clickOn(await tile(1), { right: true })
-    const menu = await app.run(() =>
-      [...document.querySelectorAll('.menu .item')].map((e) => e.innerText.replace(/\s+/g, ' ').trim())
-    )
-    assert.deepEqual(menu, [
+    // Faster than the window can show what is selected.
+    await app.run(() => {
+      const [first, second] = document.querySelectorAll('.tile')
+      first.click()
+      second.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }))
+      second.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 300, clientY: 300 }))
+    })
+    const menu = () =>
+      app.run(() =>
+        [...document.querySelectorAll('.menu .item')].map((e) => e.innerText.replace(/\s+/g, ' ').trim())
+      )
+    await app.until(async () => (await menu())[0]?.startsWith('Export 2 files'), 'the menu for both')
+    assert.deepEqual(await menu(), [
       'Export 2 files… Ctrl+E',
       'Open in its own app O',
       'Show in folder',

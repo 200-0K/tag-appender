@@ -76,6 +76,7 @@ fn main() {
             commands::open_workspace,
             commands::pick_folder,
             commands::go,
+            commands::include,
             commands::selection_tags,
             commands::rows,
             commands::rows_on_screen,

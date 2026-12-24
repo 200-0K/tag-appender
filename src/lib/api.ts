@@ -353,6 +353,8 @@ export const api = {
   pickFolder: () => invoke<string | null>('pick_folder'),
 
   go: (target: Target) => invoke<Focus>('go', { target }),
+  /** `null` if the file was selected already. */
+  include: (position: number) => invoke<Focus | null>('include', { position }),
   selectionTags: () => invoke<TagCounts | null>('selection_tags'),
   rows: (start: number, count: number) => invoke<Row[]>('rows', { start, count }),
   /** Says which rows are there. Their thumbnails are made first, beginning with the row at `visible`. */

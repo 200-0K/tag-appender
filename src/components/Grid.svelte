@@ -11,7 +11,7 @@
 
   /** Like in other programs, a right click selects a file that is not selected yet. */
   function menu(e: MouseEvent, file: Row, position: number) {
-    if (!file.selected) app.go({ to: 'at', position })
+    app.include(position)
     app.openMenu(e, file)
   }
 
