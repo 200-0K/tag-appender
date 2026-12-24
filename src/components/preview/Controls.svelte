@@ -103,8 +103,7 @@
 
   function key(e: KeyboardEvent) {
     const target = e.target as HTMLElement
-    if (app.overlays || e.ctrlKey || e.metaKey || e.altKey || target.matches('input, select, textarea'))
-      return
+    if (app.overlays || e.ctrlKey || e.metaKey || e.altKey || target.matches('input, textarea')) return
     const keys: Record<string, () => void> = {
       ' ': toggle,
       r: () => keep('loop', !loop),

@@ -25,7 +25,7 @@
   button {
     height: 28px;
     padding: 0 6px;
-    border-radius: 4px;
+    border-radius: calc(var(--round) - 2px);
     color: var(--mute);
     white-space: nowrap;
   }

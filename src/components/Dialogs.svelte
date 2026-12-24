@@ -94,7 +94,7 @@
 {/snippet}
 
 {#if app.dialog?.kind === 'settings'}
-  <Settings />
+  <Settings page={app.dialog.page} />
 {:else if app.dialog?.kind === 'listText'}
   <ListText />
 {:else if app.dialog?.kind === 'questions'}
@@ -313,11 +313,6 @@
   label input {
     margin-top: 1px;
   }
-  small {
-    display: block;
-    color: var(--mute);
-    font-size: 12px;
-  }
   .always {
     color: var(--mute);
   }
@@ -333,7 +328,7 @@
   }
   code,
   textarea {
-    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-family: var(--mono);
     font-size: 12.5px;
   }
   textarea {

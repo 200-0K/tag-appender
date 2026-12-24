@@ -52,7 +52,7 @@
 <Menu at={menu.at} {close}>
   {#each quick as option, nth (option.text)}
     <Item
-      icon={nth === 0 ? 'save' : 'files'}
+      icon="save"
       key={nth === 0 && keys && !exporting.open && 'Ctrl+S'}
       main={nth === 0}
       disabled={option.files.length === 0}

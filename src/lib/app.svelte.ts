@@ -58,7 +58,7 @@ const REMEMBERED = 8
 
 export type Dialog =
   | { kind: 'questions'; questions: Questions; change: Change }
-  | { kind: 'settings' }
+  | { kind: 'settings'; page: 'general' | 'keys' | 'about' }
   | { kind: 'history' }
   | { kind: 'autoTag' }
   | { kind: 'errors'; title: string; errors: string[] }
@@ -573,7 +573,7 @@ class App {
   async duplicateList({ id, name }: TagList) {
     try {
       await this.openList(await api.duplicateList(id))
-      this.say(`Copied ${named(name)} to ${named(this.list!.name)}`)
+      this.say(`Duplicated ${named(name)} as ${named(this.list!.name)}`)
     } catch (e) {
       this.fail(e)
     }
@@ -777,7 +777,7 @@ class App {
       await api.installUpdate()
     } catch (e) {
       this.updateAnswer = String(e)
-      if (this.dialog?.kind !== 'settings') this.fail(e)
+      if (this.dialog?.kind !== 'settings' || this.dialog.page !== 'about') this.fail(e)
     } finally {
       this.update = this.update && { ...this.update, progress: null }
     }

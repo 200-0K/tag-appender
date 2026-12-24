@@ -4,6 +4,7 @@
   import { app } from '../lib/app.svelte'
   import { newGroup, renameGroup, renameTag } from '../lib/ask'
   import { number, plural } from '../lib/format'
+  import { UNGROUPED } from '../lib/listText'
   import { below, type Place } from '../lib/menu'
   import { fold, mark, split, type Mark } from '../lib/tags'
   import { keyName } from '../lib/keys'
@@ -55,7 +56,7 @@
       .sort()
   )
   const sections = $derived(
-    [...(app.list?.groups ?? []), { id: null, name: 'Ungrouped' }].map((group) => ({
+    [...(app.list?.groups ?? []), { id: null, name: UNGROUPED }].map((group) => ({
       ...group,
       tags: visible.filter((t) => t.group === group.id)
     }))
@@ -279,12 +280,12 @@
         disabled={!app.list}
         onclick={() => (editing = true)}
       >
-        <Icon name="edit" />
+        <Icon name="select" />
       </button>
     {/if}
   </div>
 
-  <form class="add" onsubmit={enter}>
+  <form class="field add" onsubmit={enter}>
     <Icon name="search" />
     <input
       type="text"
@@ -397,7 +398,7 @@
           label="Group"
           empty="Move to"
           disabled={!chosen.size}
-          options={[...(app.list?.groups ?? []).map((g) => [g.id, g.name] as const), [null, 'Ungrouped']]}
+          options={[...(app.list?.groups ?? []).map((g) => [g.id, g.name] as const), [null, UNGROUPED]]}
           choose={(group) =>
             app.editList({ do: 'moveTags', ids: picked.map((t) => t.id), group, before: null })}
         />
@@ -442,26 +443,14 @@
     color: var(--text);
   }
   .add {
-    display: flex;
-    align-items: center;
     gap: 8px;
-    height: 32px;
     flex: none;
     margin: 10px 12px 6px;
     padding-left: 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--round);
-    background: var(--bg);
     color: var(--mute);
   }
-  .add:focus-within {
-    border-color: var(--blue);
-  }
   .add input {
-    min-height: 30px;
     padding: 0 10px 0 0;
-    border: 0;
-    background: none;
     color: var(--text);
   }
   .hint {
@@ -539,10 +528,6 @@
   }
   .name {
     flex: 1;
-  }
-  small {
-    color: var(--mute);
-    font-size: 12px;
   }
   .side {
     display: grid;

@@ -80,7 +80,7 @@ describe('pages of documents', () => {
       'Open in its own app O'
     ])
     await app.choose('Save page 2 as PNG')
-    assert.deepEqual(await app.saved('Saved 1 契約書 - page 2.png'), [
+    assert.deepEqual(await app.saved('1 契約書 - page 2.png'), [
       '1 契約書 - page 2.png',
       '1 契約書 - page 2.txt'
     ])
@@ -96,11 +96,11 @@ describe('pages of documents', () => {
     await goTo(3)
     await app.clickOn(await page(3), { right: true })
     await app.choose('Save page 3 as PDF')
-    await app.saved('Saved 1 契約書 - page 3.pdf')
+    await app.saved('1 契約書 - page 3.pdf')
     assert.deepEqual(colours('1 契約書 - page 3.pdf'), [COLOURS[2]])
     await app.undo()
     await app.key(Key.CONTROL, 's')
-    await app.saved('Saved 1 契約書 - page 3.png')
+    await app.saved('1 契約書 - page 3.png')
     assert.deepEqual(readPng(app.bytes('1 契約書 - page 3.png')).at(0.5, 0.5).slice(0, 3), COLOURS[2])
     await app.undo()
     await app.key(Key.CONTROL, 'c')
@@ -123,7 +123,7 @@ describe('pages of documents', () => {
     assert.deepEqual(await chosen(), [2, 3, 4, 7])
     assert.equal(await app.run(() => document.getElementById('pages').value), '2-4, 7')
     await app.clickText('Export PDF')
-    assert.deepEqual(await app.saved('Saved 1 契約書 - pages 2-4, 7.pdf'), [
+    assert.deepEqual(await app.saved('1 契約書 - pages 2-4, 7.pdf'), [
       '1 契約書 - pages 2-4, 7.pdf',
       '1 契約書 - pages 2-4, 7.txt'
     ])
@@ -151,7 +151,7 @@ describe('pages of documents', () => {
     await app.waitForText('One picture for each page.', PANEL)
     await app.clickText('Export 3 JPG files')
     assert.deepEqual(
-      await app.saved('Saved 3 files'),
+      await app.saved('3 files'),
       [1, 2, 8].flatMap((n) => [`1 契約書 - page ${n}.jpg`, `1 契約書 - page ${n}.txt`])
     )
     assert.deepEqual([...app.bytes('1 契約書 - page 8.jpg').subarray(0, 3)], [0xff, 0xd8, 0xff])
@@ -163,7 +163,7 @@ describe('pages of documents', () => {
     await app.waitForText('page 1 of 2', '.title')
     await app.clickText('PNG', `${PANEL} button`)
     await app.clickText('Export PNG')
-    await app.saved('Saved 2 عقد - page 1.png')
+    await app.saved('2 عقد - page 1.png')
     const picture = readPng(app.bytes('2 عقد - page 1.png'))
     assert.deepEqual([picture.width, picture.height], [400, 600])
     const seen = [0.5, 0.15, 0.85].map((down) => picture.at(0.5, down).slice(0, 3))
@@ -182,7 +182,7 @@ describe('pages of documents', () => {
     await app.waitForText('1 picture', PANEL)
     await app.clickText('Export 4 files')
     const made = await app.saved(
-      'Saved 11 of 12 files. Could not save 3 broken - page 1.png: This PDF cannot be shown'
+      '11 of 12 files. Could not save 3 broken - page 1.png: This PDF cannot be shown'
     )
     assert.equal(made.filter((name) => name.endsWith('.png')).length, 10)
     assert.ok(made.includes('2 عقد - page 2.png') && made.includes('4 photo - copy.jpg'))

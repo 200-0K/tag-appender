@@ -31,6 +31,7 @@
   /** The corners of everything that can be clicked, and of what opens on top. */
   --round: 6px;
   --round-panel: 10px;
+  --mono: 'Cascadia Mono', Consolas, monospace;
 }
 
 :root[data-theme='light'] {
@@ -116,6 +117,26 @@ textarea {
   background: var(--bg);
 }
 
+/* A text field together with something else that belongs to it. */
+.field {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: var(--bg);
+}
+
+.field:focus-within {
+  border-color: var(--blue);
+}
+
+.field input {
+  min-width: 0;
+  min-height: 30px;
+  border: 0;
+  background: none;
+}
+
 /* Like the marks in the tag list. */
 input[type='checkbox'],
 input[type='radio'] {
@@ -127,6 +148,7 @@ input[type='radio'] {
   margin: 0;
   border: 1.5px solid var(--edge);
   border-radius: 4px;
+  outline-offset: 2px;
   appearance: none;
 }
 
@@ -157,7 +179,7 @@ input[type='radio']:checked::after {
   background: var(--blue-text);
 }
 
-input:focus-visible,
+input:is([type='text'], [type='search']):focus-visible,
 textarea:focus-visible {
   outline: 0;
   border-color: var(--blue);
@@ -255,6 +277,13 @@ button {
   font-weight: 600;
 }
 
+/* What a whole panel is there for. */
+.button.large {
+  height: 38px;
+  font-size: 14px;
+  outline-offset: 2px;
+}
+
 /* What cannot be undone. */
 .button.danger {
   background: var(--red-ground);
@@ -293,6 +322,18 @@ button {
 
 .mute {
   color: var(--mute);
+}
+
+/* More about what stands above it. */
+small {
+  display: block;
+  color: var(--mute);
+  font-size: 12px;
+}
+
+kbd {
+  color: var(--mute);
+  font: inherit;
 }
 
 .ellipsis {

@@ -308,7 +308,7 @@
         {@render picture(file.nature)}
       {/if}
       <section>
-        <div class="name wide">
+        <div class="field name wide">
           <input
             type="text"
             aria-label="Name of the new file"
@@ -354,7 +354,7 @@
         </span>
       </p>
     {/if}
-    <button class="button primary" id="export" disabled={!exporting.ready} onclick={exporting.save}>
+    <button class="button primary large" id="export" disabled={!exporting.ready} onclick={exporting.save}>
       Export {action}
     </button>
     <div class="sum">
@@ -421,21 +421,9 @@
     text-align: right;
   }
   .name {
-    display: flex;
-    align-items: center;
     padding-right: 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--round);
-    background: var(--bg);
-  }
-  .name:focus-within {
-    border-color: var(--blue);
   }
   .name input {
-    min-width: 0;
-    min-height: 30px;
-    border: 0;
-    background: none;
     text-overflow: ellipsis;
   }
   footer {
@@ -444,11 +432,6 @@
     flex: none;
     padding: 12px;
     border-top: 1px solid var(--line);
-  }
-  .primary {
-    height: 38px;
-    font-size: 14px;
-    outline-offset: 2px;
   }
   .note {
     background: var(--green-soft);

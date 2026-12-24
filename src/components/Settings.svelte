@@ -9,7 +9,7 @@
     ['keys', 'Shortcuts'],
     ['about', 'About']
   ] as const
-  let page = $state<(typeof PAGES)[number][0]>('general')
+  const { page }: { page: (typeof PAGES)[number][0] } = $props()
 
   const themes = [
     ['dark', 'Dark'],
@@ -73,7 +73,12 @@
 </script>
 
 <Dialog title="Settings" wide submit={() => (app.dialog = null)}>
-  <Choice label="Page" options={PAGES} value={page} choose={(chosen) => (page = chosen)} />
+  <Choice
+    label="Page"
+    options={PAGES}
+    value={page}
+    choose={(page) => (app.dialog = { kind: 'settings', page })}
+  />
   <div class="page">
     {#if page === 'general'}
       <section>
@@ -179,19 +184,10 @@
     font-size: 12px;
     font-weight: 400;
   }
-  small {
-    display: block;
-    color: var(--mute);
-    font-size: 12px;
-  }
   .path {
     grid-column: 1 / -1;
     overflow-wrap: anywhere;
     user-select: text;
-  }
-  kbd {
-    font: inherit;
-    color: var(--mute);
   }
   progress {
     width: 100%;

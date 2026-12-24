@@ -88,7 +88,7 @@
     align-items: center;
     gap: 6px;
     padding-right: 8px;
-    border-radius: 6px;
+    border-radius: var(--round);
   }
   .row:hover {
     background: var(--hover);
@@ -104,7 +104,7 @@
     min-width: 0;
     height: 100%;
     padding-left: 8px;
-    border-radius: 6px;
+    border-radius: var(--round);
     text-align: left;
   }
   .seen .text {

@@ -69,7 +69,7 @@ describe('saving', () => {
 
   it('saves the picture that Photoshop made, beside the original and with its tags', async () => {
     await app.key(Key.CONTROL, 's')
-    assert.deepEqual(await app.saved('Saved 1 ملصق 夏 - copy.png'), [
+    assert.deepEqual(await app.saved('1 ملصق 夏 - copy.png'), [
       '1 ملصق 夏 - copy.png',
       '1 ملصق 夏 - copy.txt'
     ])
@@ -90,7 +90,7 @@ describe('saving', () => {
     await app.click('[aria-label="Hide 空"]')
     await app.click('.stage .picture', { right: true })
     await app.choose('Save this view as PNG')
-    await app.saved('Saved 1 ملصق 夏 - 1 layer.png. The shadow of “Солнце / "1"” is not drawn')
+    await app.saved('1 ملصق 夏 - 1 layer.png. The shadow of “Солнце / "1"” is not drawn')
     const picture = readPng(app.bytes('1 ملصق 夏 - 1 layer.png'))
     assert.deepEqual([picture.at(0.2, 0.5), picture.at(0.8, 0.5)], [SUN, NOTHING])
     await app.undo()
@@ -101,7 +101,7 @@ describe('saving', () => {
     await app.clickOn(await layer('Notes'), { right: true })
     assert.deepEqual(await app.menu(), ['Save “Notes” as PNG', 'Copy layer', 'Show only this'])
     await app.choose('Save “Notes” as PNG')
-    await app.saved('Saved 1 ملصق 夏 - Notes.png')
+    await app.saved('1 ملصق 夏 - Notes.png')
     const picture = readPng(app.bytes('1 ملصق 夏 - Notes.png'))
     assert.deepEqual(picture.at(0.5, 0.5), [0, 0, 0, 255])
     await app.undo()
@@ -118,14 +118,14 @@ describe('saving', () => {
       'Show only these'
     ])
     await app.choose('Save 2 layers in one PNG')
-    await app.saved('Saved 1 ملصق 夏 - 2 layers.png')
+    await app.saved('1 ملصق 夏 - 2 layers.png')
     const both = readPng(app.bytes('1 ملصق 夏 - 2 layers.png'))
     assert.deepEqual([both.at(0.2, 0.5), both.at(0.8, 0.5)], [SUN, SKY])
     await app.undo()
 
     await app.clickOn(await layer('空'), { right: true })
     await app.choose('Save as 2 separate PNGs')
-    const [sun, , sky] = await app.saved('Saved 2 files')
+    const [sun, , sky] = await app.saved('2 files')
     assert.deepEqual([sun, sky], ['1 ملصق 夏 - Солнце - 1.png', '1 ملصق 夏 - 空.png'])
     const colours = [sun, sky].map((name) => readPng(app.bytes(name)).at(0.8, 0.5))
     assert.deepEqual(colours, [NOTHING, SKY])
@@ -138,7 +138,7 @@ describe('saving', () => {
     await app.waitForText('1 of 2', '.title')
     await app.run(() => document.activeElement.blur())
     await app.key(Key.CONTROL, 's')
-    await app.saved('Saved 1 ملصق 夏 - copy.png')
+    await app.saved('1 ملصق 夏 - copy.png')
     await app.waitForText('1 of 2', '.title')
     await app.clickText('Show', '.status button')
     await app.waitForFile('1 ملصق 夏 - copy.png')
@@ -154,7 +154,7 @@ describe('saving', () => {
     for (const name of ['2 photo - copy.jpg', '2 photo - copy (2).jpg']) {
       await app.click('.stage .picture', { right: true })
       await app.choose('Save as JPG')
-      await app.saved(`Saved ${name}`)
+      await app.saved(`${name}`)
       assert.equal(app.bytes(name).readUInt16BE(0), 0xffd8)
     }
     assert.deepEqual((await rows()).slice(1, 5), [
@@ -175,7 +175,7 @@ describe('saving', () => {
       app.run((n) => [...document.querySelectorAll('aside .row')].find((r) => r.innerText.includes(n)), name)
     await app.clickOn(await row('3 moving.gif'), { right: true })
     await app.choose('Save first picture as PNG')
-    await app.saved('Saved 3 moving - first picture.png')
+    await app.saved('3 moving - first picture.png')
     const picture = readPng(app.bytes('3 moving - first picture.png'))
     assert.deepEqual(picture.at(0.5, 0.5), [200, 30, 30])
     assert.equal(await app.title(), '2 photo.png')
@@ -208,7 +208,7 @@ describe('saving', () => {
     const tile = () => app.run(() => document.querySelectorAll('.tile')[5])
     await app.clickOn(await tile(), { right: true })
     await app.choose('Save as PNG')
-    await app.saved('Saved 6 other - copy.png')
+    await app.saved('6 other - copy.png')
     await app.until(() => app.run(() => !!document.querySelector('.tile .new')), 'the dot')
     await app.undo()
     await app.key('g')

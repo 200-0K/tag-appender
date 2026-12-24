@@ -53,7 +53,7 @@
     <Icon name="left" />
   </button>
   <button
-    class="button primary"
+    class="button primary large"
     id="tag"
     title="Save the tags and go to the next file (Enter)"
     disabled={count === 0 || app.occupied || (textFile && !moves)}
@@ -134,11 +134,6 @@
     gap: 6px;
   }
   .go .button {
-    height: 38px;
     padding: 0;
-    outline-offset: 2px;
-  }
-  .go .primary {
-    font-size: 14px;
   }
 </style>

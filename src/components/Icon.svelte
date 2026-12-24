@@ -26,6 +26,7 @@
   import folder from '@tabler/icons/outline/folder.svg?raw'
   import folders from '@tabler/icons/outline/folders.svg?raw'
   import text from '@tabler/icons/outline/forms.svg?raw'
+  import select from '@tabler/icons/outline/list-check.svg?raw'
   import grid from '@tabler/icons/outline/layout-grid.svg?raw'
   import sidebar from '@tabler/icons/outline/layout-sidebar.svg?raw'
   import unlock from '@tabler/icons/outline/lock-open.svg?raw'
@@ -101,6 +102,7 @@
     right,
     save,
     search,
+    select,
     settings,
     shown,
     sidebar,

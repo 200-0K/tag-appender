@@ -51,7 +51,11 @@
       <Icon name="grid" />
     </button>
     <span class="gap"></span>
-    <button class="icon-button" onclick={() => (app.dialog = { kind: 'settings' })} title="Settings">
+    <button
+      class="icon-button"
+      onclick={() => (app.dialog = { kind: 'settings', page: 'general' })}
+      title="Settings"
+    >
       <Icon name="settings" />
     </button>
   </div>

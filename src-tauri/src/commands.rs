@@ -1227,47 +1227,18 @@ fn name_of(path: &Path) -> String {
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum ListEdit {
     Read,
-    Rename {
-        name: String,
-    },
-    AddTags {
-        names: Vec<String>,
-        group: Option<i64>,
-    },
-    DeleteTags {
-        ids: Vec<i64>,
-    },
-    RenameTag {
-        id: i64,
-        name: String,
-    },
-    LockTags {
-        ids: Vec<i64>,
-        locked: bool,
-    },
-    MoveTags {
-        ids: Vec<i64>,
-        group: Option<i64>,
-        before: Option<i64>,
-    },
-    AddGroup {
-        name: String,
-    },
-    RenameGroup {
-        id: i64,
-        name: String,
-    },
-    DeleteGroup {
-        id: i64,
-    },
-    MoveGroup {
-        id: i64,
-        before: Option<i64>,
-    },
-    /// Everything at once, as it was written in a text.
-    Rewrite {
-        sections: Vec<Section>,
-    },
+    Rename { name: String },
+    AddTags { names: Vec<String>, group: Option<i64> },
+    DeleteTags { ids: Vec<i64> },
+    RenameTag { id: i64, name: String },
+    LockTags { ids: Vec<i64>, locked: bool },
+    MoveTags { ids: Vec<i64>, group: Option<i64>, before: Option<i64> },
+    AddGroup { name: String },
+    RenameGroup { id: i64, name: String },
+    DeleteGroup { id: i64 },
+    MoveGroup { id: i64, before: Option<i64> },
+    // Everything at once, as it was written in a text.
+    Rewrite { sections: Vec<Section> },
 }
 
 #[derive(Serialize)]

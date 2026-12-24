@@ -8,7 +8,6 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -39,7 +38,7 @@ CREATE INDEX step_by_target ON step (b) WHERE kind = 'move';
 ";
 
 /// What later versions added, in order. Things from before have no time, so only clearing everything clears them.
-const CHANGES: [&str; 2] = [
+const CHANGES: [&str; 3] = [
     "
 CREATE TABLE viewed (path TEXT PRIMARY KEY, time INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE moved (path TEXT PRIMARY KEY, origin TEXT NOT NULL, time INTEGER NOT NULL) WITHOUT ROWID;
@@ -63,6 +62,14 @@ DROP TABLE tag_group;
 ALTER TABLE new_group RENAME TO tag_group;
 ALTER TABLE new_tag RENAME TO tag;
 CREATE INDEX tag_by_group ON tag (group_id);
+CREATE TABLE deletion (
+  operation_id INTEGER PRIMARY KEY REFERENCES operation ON DELETE CASCADE,
+  list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, deleted TEXT NOT NULL);
+",
+    // Only trial versions have written into the old one.
+    "
+DELETE FROM operation WHERE id IN (SELECT operation_id FROM deletion);
+DROP TABLE deletion;
 CREATE TABLE list_change (
   operation_id INTEGER PRIMARY KEY REFERENCES operation ON DELETE CASCADE,
   list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, change TEXT NOT NULL);
@@ -272,27 +279,30 @@ impl Store {
         let used: HashSet<String> = self.lists()?.into_iter().map(|l| l.name).collect();
         let numbered = name.strip_suffix(')').and_then(|n| n.rsplit_once(" (")).filter(|(_, n)| n.parse::<u32>().is_ok());
         let stem = numbered.map_or(name, |(stem, _)| stem);
-        let mut names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{stem} ({n})")));
-        names.find(|n| !used.contains(n)).context("There is no name left for the tag list.")
+        let (mut free, mut number) = (name.to_owned(), 2);
+        while used.contains(&free) {
+            free = format!("{stem} ({number})");
+            number += 1;
+        }
+        Ok(free)
     }
 
     /// Makes a list with the same groups and tags.
     pub fn duplicate_list(&mut self, id: i64) -> Result<i64> {
-        let TagList { name, groups, tags, .. } = self.list(id)?;
-        let name = self.free_list_name(&name)?;
+        let name = self.free_list_name(&self.list(id)?.name)?;
         self.in_transaction(|tx| {
             tx.execute("INSERT INTO tag_list (name) VALUES (?)", [name])?;
             let copy = tx.last_insert_rowid();
-            let mut add_group = tx.prepare("INSERT INTO tag_group (list_id, name, position) VALUES (?, ?, ?)")?;
-            let mut copies = HashMap::new();
-            for (at, group) in groups.iter().enumerate() {
-                copies.insert(group.id, add_group.insert(params![copy, group.name, at as i64 + 1])?);
-            }
-            let mut add_tag = tx.prepare("INSERT INTO tag (list_id, group_id, name, position, locked) VALUES (?, ?, ?, ?, ?)")?;
-            for (at, tag) in tags.iter().enumerate() {
-                let group = tag.group.and_then(|g| copies.get(&g));
-                add_tag.execute(params![copy, group, tag.name, at as i64 + 1, tag.locked])?;
-            }
+            tx.execute(
+                "INSERT INTO tag_group (list_id, name, position) SELECT ?2, name, position FROM tag_group WHERE list_id = ?1",
+                [id, copy],
+            )?;
+            tx.execute(
+                "INSERT INTO tag (list_id, group_id, name, position, locked)
+                 SELECT ?2, (SELECT new.id FROM tag_group new JOIN tag_group old USING (name) WHERE new.list_id = ?2 AND old.id = group_id),
+                        name, position, locked FROM tag WHERE list_id = ?1",
+                [id, copy],
+            )?;
             Ok(copy)
         })
     }
@@ -403,7 +413,7 @@ impl Store {
     /// same tag or group, so tags stay locked. A name that is there twice counts where it is first.
     pub fn rewrite_list(&mut self, list: i64, sections: &[Section], label: &str) -> Result<()> {
         let TagList { groups, tags, .. } = self.list(list)?;
-        let known_groups: HashMap<_, i64> = groups.iter().map(|g| (unified(&g.name), g.id)).collect();
+        let mut group_ids: HashMap<_, i64> = groups.iter().map(|g| (unified(&g.name).into_owned(), g.id)).collect();
         let known_tags: HashMap<_, &Tag> = tags.iter().map(|t| (unified(&t.name), t)).collect();
         let group_of: HashMap<i64, Option<i64>> = tags.iter().map(|t| (t.id, t.group)).collect();
         let before: (Vec<i64>, Vec<i64>) = (groups.iter().map(|g| g.id).collect(), tags.iter().map(|t| t.id).collect());
@@ -412,28 +422,27 @@ impl Store {
             let mut add_tag = tx.prepare("INSERT INTO tag (list_id, group_id, name, position) VALUES (?, ?, ?, 0)")?;
             let mut join = tx.prepare("UPDATE tag SET group_id = ? WHERE id = ?")?;
             let mut change = ListChange::default();
-            // The ids by name, and in the order of the text.
-            let (mut group_ids, mut seen) = (HashMap::new(), HashSet::new());
+            // In the order of the text.
             let mut after: (Vec<i64>, Vec<i64>) = Default::default();
+            let (mut kept, mut seen) = (HashSet::new(), HashSet::new());
             for section in sections {
-                let group = match section.group.as_deref().map(required).transpose()? {
-                    None => None,
-                    Some(name) => Some(match group_ids.entry(unified(name)) {
-                        Entry::Occupied(known) => *known.get(),
-                        Entry::Vacant(new) => {
-                            let id = match known_groups.get(new.key()) {
-                                Some(id) => *id,
-                                None => {
-                                    let id = add_group.insert(params![list, new.key()])?;
-                                    change.new_groups.push(id);
-                                    id
-                                }
-                            };
-                            after.0.push(id);
-                            *new.insert(id)
+                let mut group = None;
+                if let Some(name) = &section.group {
+                    let name = unified(required(name)?);
+                    let id = match group_ids.get(&*name) {
+                        Some(id) => *id,
+                        None => {
+                            let id = add_group.insert(params![list, name])?;
+                            change.new_groups.push(id);
+                            group_ids.insert(name.into_owned(), id);
+                            id
                         }
-                    }),
-                };
+                    };
+                    if kept.insert(id) {
+                        after.0.push(id);
+                    }
+                    group = Some(id);
+                }
                 for name in section.tags.iter().flat_map(|t| crate::tagfile::split(t)) {
                     if seen.contains(&name) {
                         continue;
@@ -464,9 +473,8 @@ impl Store {
             if change.moved.is_empty() && before.0 == after.0 && in_groups(&before.1) == in_groups(&after.1) {
                 return Ok(());
             }
-            let kept: (HashSet<i64>, HashSet<i64>) = (after.0.iter().copied().collect(), after.1.iter().copied().collect());
-            change.groups = with_the_one_before(&groups, |g| g.id).filter(|(g, _)| !kept.0.contains(&g.id)).collect();
-            change.tags = with_the_one_before(&tags, |t| t.id).filter(|(t, _)| !kept.1.contains(&t.id)).collect();
+            change.groups = with_the_one_before(&groups, |g| g.id).filter(|(g, _)| !kept.contains(&g.id)).collect();
+            change.tags = with_the_one_before(&tags, |t| t.id).filter(|(t, _)| !seen.contains(&*unified(&t.name))).collect();
             change.order = Some(before);
             delete(tx, "tag", change.tags.iter().map(|(t, _)| t.id))?;
             delete(tx, "tag_group", change.groups.iter().map(|(g, _)| g.id))?;
@@ -792,6 +800,12 @@ fn note_list_change(tx: &Transaction, list: i64, label: &str, change: &ListChang
 }
 
 fn take_back(tx: &Transaction, list: i64, change: &ListChange) -> Result<()> {
+    // By now, a new group can have the name of one that comes back. Nobody can write a name with a line break.
+    let mut step_aside = tx.prepare("UPDATE tag_group SET name = char(10) || id WHERE id = ?")?;
+    for id in &change.new_groups {
+        step_aside.execute([id])?;
+    }
+
     let mut add_group = tx.prepare("INSERT INTO tag_group (id, list_id, name, position) VALUES (?, ?, ?, 0)")?;
     for (group, _) in &change.groups {
         add_group.execute(params![group.id, list, group.name]).map_err(taken("A group with this name already exists."))?;
@@ -1116,6 +1130,39 @@ mod tests {
         s.delete_group(1, 4, "").unwrap();
         assert_eq!(s.list(1).unwrap().tags[1].group, None);
         assert_eq!(s.add_group(1, "Light").unwrap(), 5);
+    }
+
+    #[test]
+    fn goes_on_with_the_data_of_a_trial_version() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "{SCHEMA} {} {} INSERT INTO tag_list VALUES (1, 'Main'); INSERT INTO tag VALUES (6, 1, NULL, 'sea', 1, 0);
+             INSERT INTO operation VALUES (3, 'Tagged a.png', 'done', 1, 5), (4, 'Deleted dawn', 'done', 1, 6);
+             INSERT INTO deletion VALUES (4, 1, '{{}}'); PRAGMA user_version = 3;",
+            CHANGES[0], CHANGES[1]
+        ))
+        .unwrap();
+        let mut s = Store::prepare(db).unwrap();
+        assert_eq!(s.last_operation().unwrap().unwrap().label, "Tagged a.png");
+        s.delete_tags(1, &[6], "Deleted sea").unwrap();
+        let last = s.last_operation().unwrap().unwrap();
+        assert_eq!(s.undo_list_change(&last).unwrap(), Some(1));
+        assert_eq!(s.list(1).unwrap().tags[0].name, "sea");
+    }
+
+    #[test]
+    fn a_new_group_makes_room_for_the_old_one_with_its_name() {
+        let mut s = Store::prepare(Connection::open_in_memory().unwrap()).unwrap();
+        let list = s.add_list("Main").unwrap();
+        let light = s.add_group(list, "Light").unwrap();
+        s.add_tags(list, Some(light), &["dawn".into(), "朝".into()]).unwrap();
+        let before = s.list(list).unwrap();
+        let sections = [Section { group: Some("Lights".into()), tags: vec!["dawn".into()] }];
+        s.rewrite_list(list, &sections, "Edited Main").unwrap();
+        s.rename_group(s.list(list).unwrap().groups[0].id, "Light").unwrap();
+        let last = s.last_operation().unwrap().unwrap();
+        assert_eq!(s.undo_list_change(&last).unwrap(), Some(list));
+        assert_eq!(s.list(list).unwrap(), before);
     }
 
     #[test]

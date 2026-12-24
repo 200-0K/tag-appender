@@ -50,7 +50,6 @@
     appearance: none;
   }
   input:focus-visible {
-    outline: 2px solid var(--blue);
     outline-offset: 2px;
   }
 </style>

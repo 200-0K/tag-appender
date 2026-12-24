@@ -227,7 +227,7 @@
     right: 0;
     bottom: 0;
     padding: 4px 10px;
-    border-radius: 6px;
+    border-radius: var(--round);
     background: var(--panel);
   }
 </style>

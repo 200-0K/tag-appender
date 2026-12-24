@@ -149,7 +149,6 @@ describe('a long list', () => {
     app = await openApp({
       files: Object.fromEntries(Array.from({ length: COUNT }, (_, i) => [name(i), 'x']))
     })
-    await app.waitForText(`of ${COUNT.toLocaleString('en')}`, '.position')
     // Whatever file was found first.
     await app.waitForText(`1 of ${COUNT.toLocaleString('en')}`, '.position')
     assert.match(await app.title(), /^0000/)
@@ -188,7 +187,7 @@ describe('a long list', () => {
       item
     )
 
-  /** The current file in the grid, and how far it is from the middle, where 1 is the edge. */
+  /** How far the current file is from the middle of the grid, where 1 is the edge. */
   const current = () =>
     app.run(() => {
       const [list, tile] = ['.files', '.tile.current'].map((s) =>
@@ -196,7 +195,7 @@ describe('a long list', () => {
       )
       if (!tile) return null
       const middle = (box) => box.top + box.height / 2
-      return Math.abs(middle(tile) - middle(list)) / ((list.height - tile.height) / 2)
+      return { off: Math.abs(middle(tile) - middle(list)) / ((list.height - tile.height) / 2) }
     })
 
   it('opens the grid where the current file is, every time', async () => {
@@ -227,8 +226,8 @@ describe('a long list', () => {
       await app.waitForFile(name)
       for (const again of [1, 2, 3]) {
         await app.click('[title="Grid (G)"]')
-        const seen = await app.until(current, `${name} in the grid, opened ${again} times`)
-        assert.ok(seen <= 1.01, `${name} is out of sight, opened ${again} times: ${seen}`)
+        const { off } = await app.until(current, `${name} in the grid, opened ${again} times`)
+        assert.ok(off <= 1.01, `${name} is out of sight, opened ${again} times: ${off}`)
         await app.click('[title="One file at a time (G)"]')
         await app.waitForFile(name)
       }

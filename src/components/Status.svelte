@@ -59,7 +59,7 @@
 
   function act() {
     if (status.action === 'cancel') api.cancel()
-    else if (status.action === 'update') app.dialog = { kind: 'settings' }
+    else if (status.action === 'update') app.dialog = { kind: 'settings', page: 'about' }
     else if (message) look(message)
   }
 

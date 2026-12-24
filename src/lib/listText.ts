@@ -12,24 +12,30 @@ const LIKE_A_GROUP = /^\\*[#＃]+\s/
 
 type Tags = Pick<TagList, 'groups' | 'tags'>
 
+const lineOf = ({ name }: { name: string }) => (LIKE_A_GROUP.test(name) ? `\\${name}` : name)
+
 export function write({ groups, tags }: Tags): string {
-  const lines = (group: number | null) =>
-    tags.filter((t) => t.group === group).map(({ name }) => (LIKE_A_GROUP.test(name) ? `\\${name}` : name))
+  const lines = (group: number | null) => tags.filter((t) => t.group === group).map(lineOf)
   return [lines(null), ...groups.map(({ id, name }) => [`# ${name}`, ...lines(id)])]
     .filter((block) => block.length > 0)
     .map((block) => `${block.join('\n')}\n`)
     .join('\n')
 }
 
-export function read(text: string): Section[] {
+/** The lines that are one tag, even with a comma of another language in it. */
+export const linesOf = ({ tags }: Tags) => new Set(tags.map((tag) => lineOf(tag).normalize('NFC')))
+
+/** Commas separate tags, except in lines that are `known` to be one. */
+export function read(text: string, known: ReadonlySet<string> = new Set()): Section[] {
+  const tagsOf = (line: string) => (known.has(line) ? [line] : split(line))
   const sections: Section[] = [{ group: null, tags: [] }]
   for (const line of text.normalize('NFC').split(/[\r\n]+/)) {
     const group = GROUP.exec(line.trim())?.[1]
     if (group) sections.push({ group, tags: [] })
-    else
-      sections
-        .at(-1)!
-        .tags.push(...split(line).map((tag) => (LIKE_A_GROUP.test(tag) ? tag.replace(/^\\/, '') : tag)))
+    else {
+      const tags = tagsOf(line.trim()).map((tag) => (LIKE_A_GROUP.test(tag) ? tag.replace(/^\\/, '') : tag))
+      sections.at(-1)!.tags.push(...tags)
+    }
   }
   return sections
 }
@@ -68,15 +74,13 @@ export function compare({ groups, tags }: Tags, sections: readonly Section[]): C
   const groupsBefore = [...nameOf.values()]
   const groupsAfter = [...new Set(sections.flatMap(({ group }) => group ?? []))]
 
-  const isMoved = new Set(moved.map(([tag]) => tag))
   const groupAt = new Map<string | null, number>(groupsBefore.map((name, at) => [name, at]))
   /** The tags that stay in their group, group by group. */
   const order = (all: Map<string, string | null>, other: Map<string, string | null>) =>
-    [...all.keys()]
-      .filter((tag) => other.has(tag) && !isMoved.has(tag))
-      .map((tag) => ({ tag, group: groupAt.get(all.get(tag)!) ?? -1 }))
-      .sort((a, b) => a.group - b.group)
-      .map(({ tag }) => tag)
+    [...all]
+      .filter(([tag, group]) => other.get(tag) === group)
+      .sort(([, a], [, b]) => (groupAt.get(a) ?? -1) - (groupAt.get(b) ?? -1))
+      .map(([tag]) => tag)
   const differ = (a: readonly string[], b: readonly string[]) => a.some((name, at) => name !== b[at])
   return {
     added: [...after.keys()].filter((tag) => !before.has(tag)),

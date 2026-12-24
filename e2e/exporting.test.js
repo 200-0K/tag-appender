@@ -84,7 +84,7 @@ describe('exporting', () => {
     assert.deepEqual(await place(), ['52.5%', '5%'], 'it ends at the edge of the picture')
     await app.select('share', 'Half')
     await app.clickText('Export PNG')
-    assert.deepEqual(await saved('Saved 1 夏の海 - part.png'), ['1 夏の海 - part.png', '1 夏の海 - part.txt'])
+    assert.deepEqual(await saved('1 夏の海 - part.png'), ['1 夏の海 - part.png', '1 夏の海 - part.txt'])
     const picture = readPng(app.bytes('1 夏の海 - part.png'))
     assert.deepEqual([picture.width, picture.height, picture.at(0.5, 0.5)], [95, 95, [80, 140, 220]])
     assert.equal(app.read('1 夏の海 - part.txt'), '海, море')
@@ -108,7 +108,7 @@ describe('exporting', () => {
     assert.equal(await left(), '22.25%')
     assert.equal(await app.title(), '1 夏の海.png', 'the arrow keys are for the frame now')
     await app.key(Key.ENTER)
-    await saved('Saved 1 夏の海 - part.png')
+    await saved('1 夏の海 - part.png')
     await app.undo()
     await app.next('2 ملصق.psd')
     await app.until(async () => (await sizes())[0] === 'Full, 80 × 40', 'a frame of its own')
@@ -152,7 +152,7 @@ describe('exporting', () => {
     await app.select('place', 'Exports')
     assert.equal(await app.newName(), '1 夏の海', 'there, it can have the same name')
     await app.clickText('Export WebP')
-    assert.deepEqual(await saved('Saved 1 夏の海.webp in Exports'), [
+    assert.deepEqual(await saved('1 夏の海.webp in Exports'), [
       'Exports/1 夏の海.txt',
       'Exports/1 夏の海.webp'
     ])
@@ -164,7 +164,7 @@ describe('exporting', () => {
     await app.clickOn(field)
     await app.key(process.platform === 'darwin' ? Key.META : Key.CONTROL, 'a')
     await field.sendKeys('Été / صيف.webp', Key.chord(Key.CONTROL, 's'))
-    assert.deepEqual(await saved('Saved Été - صيف.webp in Exports'), [
+    assert.deepEqual(await saved('Été - صيف.webp in Exports'), [
       'Exports/Été - صيف.txt',
       'Exports/Été - صيف.webp'
     ])
@@ -175,7 +175,7 @@ describe('exporting', () => {
     await app.waitForText('Empty areas turn white in a JPG.', PANEL)
     await app.waitForText('90%', PANEL)
     await app.key(Key.CONTROL, 's')
-    assert.deepEqual(await saved('Saved 1 夏の海 - copy.jpg'), ['1 夏の海 - copy.jpg', '1 夏の海 - copy.txt'])
+    assert.deepEqual(await saved('1 夏の海 - copy.jpg'), ['1 夏の海 - copy.jpg', '1 夏の海 - copy.txt'])
     await app.undo()
     await app.clickText('PNG', `${PANEL} button`)
   })
@@ -192,7 +192,7 @@ describe('exporting', () => {
     await app.click('[aria-label="Show 空"]')
     await app.waitForText('Drawn from the layers, same as Photoshop.', PANEL)
     await app.key(Key.ENTER)
-    await saved('Saved 2 ملصق - 1 layer.png')
+    await saved('2 ملصق - 1 layer.png')
     assert.deepEqual(readPng(app.bytes('2 ملصق - 1 layer.png')).at(0.2, 0.5), [...SKY, 255])
     await app.undo()
     await app.clickText('Reset')
@@ -203,7 +203,7 @@ describe('exporting', () => {
     await app.until(async () => (await sizes())[1] === '2 times, 80 × 40', 'the sizes')
     await app.select('share', '16 times')
     await app.clickText('Export PNG')
-    await saved('Saved 3 icon - copy.png')
+    await saved('3 icon - copy.png')
     const picture = readPng(app.bytes('3 icon - copy.png'))
     assert.deepEqual(
       [picture.width, picture.at(0.499, 0.5), picture.at(0.501, 0.5)],
@@ -225,7 +225,7 @@ describe('exporting', () => {
     await app.until(async () => (await sizes())[1] === '2 times, 80 × 40', 'the sizes')
     await app.select('share', '8 times')
     await app.clickText('Export PNG')
-    await saved('Saved 7 スタイル - copy.png')
+    await saved('7 スタイル - copy.png')
     let picture = readPng(app.bytes('7 スタイル - copy.png'))
     assert.deepEqual(
       [picture.width, picture.height, picture.at(0.249, 0.5), picture.at(0.251, 0.5)],
@@ -235,7 +235,7 @@ describe('exporting', () => {
     await app.select('share', 'As it is')
     await app.select('shape', 'Square')
     await app.clickText('Export PNG')
-    await saved('Saved 7 スタイル - part.png')
+    await saved('7 スタイル - part.png')
     picture = readPng(app.bytes('7 スタイル - part.png'))
     assert.deepEqual([picture.width, picture.height, picture.at(0, 0)], [20, 20, GREEN.slice(0, 3)])
     await app.undo()
@@ -253,7 +253,7 @@ describe('exporting', () => {
     await app.select('limit', 'At most 1080')
     await app.clickText('Export 6 files')
     const names = ['1 夏の海', '2 ملصق', '3 icon', '4 moving', '7 スタイル'].map((n) => `${n} - 1080.png`)
-    const made = await saved('Saved 5 of 6 files. Could not save 6 broken - 1080.png')
+    const made = await saved('5 of 6 files. Could not save 6 broken - 1080.png')
     assert.deepEqual(made, [names[0], '1 夏の海 - 1080.txt', ...names.slice(1)])
     const widths = [names[0], names[2], names[4]].map((name) => readPng(app.bytes(name)).width)
     assert.deepEqual(widths, [400, 40, 40], 'nothing gets larger')

@@ -19,15 +19,12 @@
   .text {
     overflow: auto;
     padding: 14px 18px;
-    border-radius: 8px;
+    border-radius: var(--round);
     background: var(--panel);
     user-select: text;
   }
   pre {
-    font:
-      12.5px/1.55 'Cascadia Mono',
-      Consolas,
-      monospace;
+    font: 12.5px/1.55 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }

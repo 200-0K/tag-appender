@@ -222,11 +222,7 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
 
     await app.clickText('GIF')
     await app.waitForText('Without sound, and larger than MP4.', PANEL)
-    await app.run(() => {
-      const size = document.getElementById('gif')
-      size.value = '320'
-      size.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await app.select('gif', 'Small')
     await app.clickText('Export GIF')
     await app.saved('1 夏の歌 - part.gif')
     const gif = app.bytes('1 夏の歌 - part.gif')
@@ -316,7 +312,7 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     await app.waitForText('1 picture', PANEL)
     await app.clickText('Export 4 files')
     // The formats of the last time.
-    assert.deepEqual(await app.saved('Saved 4 files'), [
+    assert.deepEqual(await app.saved('4 files'), [
       '1 夏の歌 - copy.gif',
       '1 夏の歌 - copy.txt',
       '2 صوت - copy.mp3',

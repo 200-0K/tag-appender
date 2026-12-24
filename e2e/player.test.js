@@ -120,11 +120,14 @@ describe('playing', () => {
     await app.until(() => app.has('.controls [title^="Loop"][aria-pressed=true]'), 'the loop')
     const { time } = await now()
     await until((s) => s.name === 'c.wav' && s.plays && s.time > time + 0.2, 'it to go on meanwhile')
-    await app.run(() => {
-      const select = document.querySelector('[aria-label="Speed"]')
-      select.value = '2'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await app.click('[aria-label^="Speed"]')
+    const [button, menu] = await app.run(() =>
+      ['[aria-label^="Speed"]', '.menu'].map((s) =>
+        document.querySelector(s).getBoundingClientRect().toJSON()
+      )
+    )
+    assert.ok(Math.abs(menu.left - button.left) < 2 && menu.bottom <= button.top, 'the menu is at its button')
+    await app.choose('2×')
     await open('b')
     await until((s) => s.name === 'b.wav' && s.plays && s.time > 2, 'the first round')
     for (let i = 0; i < 2; i++) {

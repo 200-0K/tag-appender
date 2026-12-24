@@ -142,7 +142,7 @@
 <style>
   .bar {
     position: relative;
-    border-radius: 6px;
+    border-radius: var(--round);
     background: var(--panel);
   }
   /* Room for the handles, which are beside the part. */
@@ -218,13 +218,13 @@
     width: 2px;
     height: 14px;
     border-radius: 1px;
-    background: #fff;
+    background: var(--blue-text);
   }
   .start {
     margin-left: -14px;
-    border-radius: 6px 0 0 6px;
+    border-radius: var(--round) 0 0 var(--round);
   }
   .end {
-    border-radius: 0 6px 6px 0;
+    border-radius: 0 var(--round) var(--round) 0;
   }
 </style>

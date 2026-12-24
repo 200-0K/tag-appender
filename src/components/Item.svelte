@@ -61,8 +61,6 @@
     font-weight: 600;
   }
   kbd {
-    color: var(--mute);
-    font: inherit;
     font-size: 12px;
     font-weight: 400;
   }

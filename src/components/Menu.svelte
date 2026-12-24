@@ -17,6 +17,8 @@
 
   /** Keeps the panel inside the window, on top of everything, and closes it on a click elsewhere. */
   function open(node: HTMLElement) {
+    // Some web views count from the player or another container around it, and not from the window.
+    document.body.append(node)
     // After a click, the keys are for the files again, not for the button that was clicked.
     const before = document.activeElement?.matches(':focus-visible') ? document.activeElement : null
     const place = () => {
@@ -61,6 +63,7 @@
       removeEventListener('keydown', key, true)
       removeEventListener('blur', close)
       if (before instanceof HTMLElement && node.contains(document.activeElement)) before.focus()
+      node.remove()
     }
   }
 </script>
@@ -83,7 +86,8 @@
 <style>
   .menu {
     position: fixed;
-    z-index: 20;
+    /* Also above the dialog that it opens from. */
+    z-index: 35;
     max-height: calc(100vh - 12px);
     overflow: auto;
     padding: 4px;

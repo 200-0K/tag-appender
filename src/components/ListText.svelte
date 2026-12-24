@@ -3,7 +3,7 @@
   import { api, type TagList } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { number, plural } from '../lib/format'
-  import { compare, read, write } from '../lib/listText'
+  import { compare, linesOf, read, write } from '../lib/listText'
   import { keyName } from '../lib/keys'
   import { named } from '../lib/status'
   import Dialog from './Dialog.svelte'
@@ -17,7 +17,8 @@
   let copied = $state('')
   let saving = $state(false)
 
-  const sections = $derived(read(text))
+  const known = linesOf(list)
+  const sections = $derived(read(text, known))
   const changes = $derived(compare(list, sections))
   /** Only so many that there is something to see in one line. */
   const names = (all: readonly string[]) => all.slice(0, 40).map(named).join(', ')

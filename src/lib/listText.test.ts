@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TagList } from './api'
-import { compare, read, write } from './listText'
+import { compare, linesOf, read, write } from './listText'
 
 /** A list from groups with their tags, where the first one has none. */
 function list(...sections: [string | null, string[]][]): TagList {
@@ -27,6 +27,13 @@ describe('a list as text', () => {
     )
     const { added, deleted, moved, newGroups, deletedGroups, sorted } = compare(odd, read(write(odd)))
     expect([added, deleted, moved, newGroups, deletedGroups, sorted]).toEqual([[], [], [], [], [], false])
+  })
+
+  it('keeps a tag that has commas of its own', () => {
+    const odd = list([null, ['朝、夜', 'a，b', '# 朝、夜']], ['Light', ['صبح، مساء']])
+    const { added, deleted } = compare(odd, read(write(odd), linesOf(odd)))
+    expect([added, deleted]).toEqual([[], []])
+    expect(read('朝、夜\n朝、昼', linesOf(odd))[0]!.tags).toEqual(['朝、夜', '朝', '昼'])
   })
 
   it('reads what people and other apps write', () => {

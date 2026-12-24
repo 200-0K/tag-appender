@@ -75,8 +75,8 @@
     const name = keyName(e)
     // Holding a key down moves through the files, but never changes one after another.
     if (e.repeat && !name.startsWith('Arrow')) return e.preventDefault()
-    // Sliders and lists use the other keys themselves, and a focused button uses Enter.
-    if (target.matches('input, select') && name !== 'Escape' && (!ctrl || name.startsWith('Arrow'))) return
+    // Sliders use the other keys themselves, and a focused button uses Enter.
+    if (target.matches('input') && name !== 'Escape' && (!ctrl || name.startsWith('Arrow'))) return
     if (name === 'Enter' && target.matches('button')) return
     const action = ctrl && !name.startsWith('Arrow') ? withCtrl[name] : plain[name]
     // Text that is selected is copied by the web view.

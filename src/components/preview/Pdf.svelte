@@ -173,7 +173,7 @@
     align-content: start;
     gap: 14px;
     overflow: auto;
-    border-radius: 8px;
+    border-radius: var(--round);
   }
   .picking {
     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -219,7 +219,7 @@
     height: 20px;
     border-radius: 50%;
     background: var(--blue);
-    color: #fff;
+    color: var(--blue-text);
   }
   p {
     grid-column: 1 / -1;

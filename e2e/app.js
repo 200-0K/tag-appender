@@ -476,8 +476,9 @@ class Driven {
     return this.files().filter((name) => !this.start.includes(name))
   }
 
-  async saved(text) {
-    await this.says(text)
+  /** Waits until this has been saved. While it is written, the status has its name too. */
+  async saved(what) {
+    await this.says(`Saved ${what}`)
     return this.added()
   }
 
