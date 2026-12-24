@@ -278,7 +278,8 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     const drag = app.driver.actions()
     const frame = await app.driver.findElement(By.css(FRAME))
     // As far to the left as it goes, where everything has the colour of that second.
-    await drag.move({ origin: frame }).press().move({ origin: frame, x: -600, y: 0 }).release().perform()
+    const x = await app.run((frame) => -20 - document.querySelector(frame).offsetLeft, FRAME)
+    await drag.move({ origin: frame }).press().move({ origin: frame, x, y: 0 }).release().perform()
     await app.clickText('Export PNG')
     await saved('1 夏の歌 - 0m02.5s')
     const [file] = added()

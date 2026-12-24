@@ -184,6 +184,10 @@ fn write(
     match problem {
         Some(p) if p.starts_with("No video or audio streams") && format.has_picture() => bail!("There is no video in it."),
         Some(p) if p.starts_with("No video or audio streams") => bail!("There is no sound in it."),
+        // The encoders of Windows itself.
+        Some(p) if p.contains("_mf") || p.to_lowercase().contains("mfplat") => {
+            bail!("Windows could not make it: {p}. If this is an N edition of Windows, install its Media Feature Pack.")
+        }
         Some(p) => bail!("The video player says: {p}"),
         None => bail!("The video player gave up."),
     }

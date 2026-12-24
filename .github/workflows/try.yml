@@ -1,0 +1,26 @@
+name: Try
+on:
+  push:
+    branches: [claude/quirky-euler-48mo4w]
+jobs:
+  try:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - run: npm run mpv
+      - shell: bash
+        run: |
+          mkdir out; M=src-tauri/mpv/mpv.exe; F=e2e/media/old.avi
+          $M --no-config --oac=help > out/encoders.txt 2>&1 || true
+          t() { n=$1; shift; echo "== $n"; $M --no-config --msg-level=all=v --term-status-msg= "$@" > out/$n.txt 2>&1; echo "exit $?"; grep -iE "error|fail|mf|lavc|warn|fatal" out/$n.txt | head -25; }
+          t mp3 $F --no-video --o=out/a.mp3 --of=mp3 --oac=mp3_mf --oacopts=b=192k --audio-channels=stereo,mono --audio-samplerate=44100
+          t mp3s16 $F --no-video --o=out/b.mp3 --of=mp3 --oac=mp3_mf --oacopts=b=192k --audio-channels=stereo --audio-samplerate=44100 --audio-format=s16
+          t mp3plain $F --no-video --o=out/c.mp3 --of=mp3 --oac=mp3_mf --audio-channels=stereo --audio-samplerate=48000
+          t mp3mka $F --no-video --o=out/d.mka --of=matroska --oac=mp3_mf --oacopts=b=192k --audio-channels=stereo --audio-samplerate=44100
+          t mp3mono $F --no-video --o=out/e.mp3 --of=mp3 --oac=mp3_mf --oacopts=b=128k --audio-channels=mono --audio-samplerate=44100
+          t m4a $F --no-video --o=out/f.m4a --of=ipod --oac=aac --oacopts=b=192k
+          grep -iE "mp3|lame|shine" out/encoders.txt; ls -la out
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with: { name: try, path: out }

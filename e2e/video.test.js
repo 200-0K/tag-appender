@@ -61,6 +61,9 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   })
 
   it('stays behind menus and dialogs', async (t) => {
+    // It is a short one.
+    await app.key('r')
+    await app.until(() => app.has('.loop.on'), 'the loop')
     mouse(await app.middle('.screen'), 'right')
     await app.waitForText('Save this frame as PNG', '.menu')
     await app.until(() => app.has('.area img'), 'a picture of the video')
@@ -85,6 +88,7 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.key(Key.ESCAPE)
     await app.until(async () => !(await app.has('dialog')), 'the dialog to close')
     await app.until(async () => (await colours(app, 'back')) >= 4, 'the video to come back')
+    await app.key('r')
   })
 
   it('saves the picture that was clicked', async () => {
