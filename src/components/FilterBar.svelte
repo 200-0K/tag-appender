@@ -40,12 +40,20 @@
   let timer = 0
 
   $effect(() => {
-    text = app.filter.text
+    const now = app.filter.text
+    // Not while someone types.
+    if (!timer) text = now
   })
 
   function typed() {
     clearTimeout(timer)
-    timer = setTimeout(() => app.setFilter({ text }), 120)
+    timer = setTimeout(apply, 120)
+  }
+
+  function apply() {
+    clearTimeout(timer)
+    timer = 0
+    if (text !== app.filter.text) app.setFilter({ text })
   }
 
   /** Goes back to the files, either with what was typed or without it. */
@@ -56,8 +64,7 @@
     e.currentTarget.blur()
     if (name === 'Escape') text = ''
     // At once, because the next key is about the files that match.
-    clearTimeout(timer)
-    if (text !== app.filter.text) app.setFilter({ text })
+    apply()
   }
 </script>
 

@@ -276,8 +276,20 @@ describe('undo', () => {
     await app.until(() => app.run(() => document.querySelector('#filter').value === ''), 'the text to go')
     assert.equal(await app.text('.chip'), 'sea')
     assert.equal(await app.title(), 'a.png')
+    // Tagging right after that is not about the file that is still on screen.
+    await app.clickTag('sea')
+    await app.run(() => {
+      const field = document.querySelector('#filter')
+      field.value = 'x'
+      field.dispatchEvent(new InputEvent('input', { bubbles: true }))
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      document.querySelector('#tag').click()
+    })
+    await app.until(() => app.run(() => document.querySelector('#filter').value === ''), 'the text to go')
     await app.click('.status .action')
     await app.says('Cancelled, nothing was changed')
+    await app.clickTag('sea')
+    assert.equal(app.read('a.txt'), 'sea')
     await app.click('.chip')
     await app.clickUndo()
     await app.says('Undone: Tagged a.png')

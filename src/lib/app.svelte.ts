@@ -409,7 +409,7 @@ class App {
     })
     this.#queue = next.catch((e) => {
       // Looking for the files with a tag can be cancelled. Never show another filter than the one the list has.
-      this.filter = this.#applied
+      if (this.filter === wanted) this.filter = this.#applied
       this.fail(e)
     })
     await this.#queue
@@ -651,9 +651,12 @@ class App {
   }
 
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
-  tag = () =>
-    this.#changeFiles(async () => {
+  tag = () => {
+    const { filter } = this
+    return this.#changeFiles(async () => {
       await this.#queue
+      // It is about the files of this filter, which can fail or change meanwhile.
+      if (this.filter !== filter) return
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
       await this.#apply({
@@ -661,6 +664,7 @@ class App {
         moveFiles: this.workspace.moveOn && this.workspace.moveTo !== null
       })
     })
+  }
 
   /** Goes on with a change after its questions were answered. */
   answer = (change: Change) => this.#changeFiles(() => this.#apply(change))

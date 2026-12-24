@@ -46,6 +46,16 @@
     }
   }
 
+  /**
+   * Whether there is something to play from here on. The web view of Linux sometimes does not notice that it has
+   * arrived, and would wait forever. Only a new start wakes it up.
+   */
+  function hasMore() {
+    const { buffered, currentTime, duration, ended } = media
+    const end = buffered.length && buffered.end(buffered.length - 1)
+    return !ended && end > 0 && end > Math.min(duration, currentTime + 2) - 0.1
+  }
+
   function setUp(node: HTMLVideoElement) {
     media = node
     const usual = { volume: 100, muted: false, loop: false, speed: 1 }
@@ -67,8 +77,15 @@
       set('pause', false)
     }
     let frame = 0
-    const tick = () => {
+    let last = { time: -1, at: 0 }
+    const tick = (at = performance.now()) => {
       tell()
+      if (node.currentTime !== last.time) last = { time: node.currentTime, at }
+      else if (at - last.at > 500 && hasMore()) {
+        last.at = at
+        node.pause()
+        set('pause', false)
+      }
       if (!node.paused) frame = requestAnimationFrame(tick)
     }
     node.onplay = () => {

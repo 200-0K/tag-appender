@@ -28,7 +28,7 @@
 - A paused video always looks paused. Before, it sometimes looked as if it still played on Windows.
 - If the video player crashes on a broken file, the next video plays right away. Before, it did not start on Windows.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
-- On Linux, every video starts by itself. Before, a large one sometimes did not.
+- On Linux, every video and sound starts by itself and plays to its end. Before, one sometimes stood still.
 - On Linux, a picture is always there when you come back to it. Before, a large one or a Photoshop file sometimes stayed empty.
 - A filter by tags stays correct when it is set while a folder is still being read.
 
