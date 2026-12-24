@@ -126,8 +126,13 @@ class App {
   choice = $state.raw<Choice>(NOTHING)
 
   job = $state.raw<Job | null>(null)
-  /** Whether a long task with many steps is running. What is pressed while a single file is slow waits its turn. */
-  occupied = $derived((this.job?.total ?? 0) > 1)
+  /** The user has cancelled it, but what is being written at this moment still has to come to an end. */
+  stopping = $state(false)
+  /**
+   * Whether a long task with many steps is running. What is pressed while a single file is slow, or while the task is
+   * about to end, waits its turn.
+   */
+  occupied = $derived((this.job?.total ?? 0) > 1 && !this.stopping)
   /** What undo would take back. */
   undoable = $state<string | null>(null)
 
@@ -174,7 +179,7 @@ class App {
   async start() {
     await Promise.all([
       on('library', (info) => this.#libraryChanged(info)),
-      on('job', (job) => (this.job = job)),
+      on('job', (job) => this.#jobChanged(job)),
       on('player', (playing) => {
         const now = this.playing
         if (playing.path !== now?.path || playing.asked >= now.asked) this.playing = playing
@@ -246,11 +251,21 @@ class App {
         this.fail(e)
       } finally {
         this.#busy = false
-        this.job = null
+        this.#jobChanged(null)
         await this.#readUndoable()
       }
     })
     return this.#last
+  }
+
+  #jobChanged(job: Job | null) {
+    this.job = job
+    if (!job) this.stopping = false
+  }
+
+  cancel = () => {
+    this.stopping = true
+    api.cancel()
   }
 
   /** Once everything is done that was asked for. */

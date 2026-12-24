@@ -91,6 +91,14 @@ describe('saving', () => {
     await app.click('.stage .picture', { right: true })
     await app.choose('Save this view as PNG')
     await app.saved('1 ملصق 夏 - 1 layer.png. The shadow of “Солнце / "1"” is not drawn')
+    // That is longer than the line at the top. Its parts give way, but never cover each other.
+    const parts = await app.run(() =>
+      [...document.querySelectorAll('.status .words, .status bdi span')]
+        .map((part) => part.getBoundingClientRect())
+        .map(({ left, right }) => ({ left, right }))
+        .sort((a, b) => a.left - b.left)
+    )
+    for (const [i, { left }] of parts.slice(1).entries()) assert.ok(left > parts[i].right - 0.5, `part ${i}`)
     const picture = readPng(app.bytes('1 ملصق 夏 - 1 layer.png'))
     assert.deepEqual([picture.at(0.2, 0.5), picture.at(0.8, 0.5)], [SUN, NOTHING])
     await app.undo()

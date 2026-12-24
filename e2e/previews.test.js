@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { openApp } from './app.js'
+import { Key, openApp } from './app.js'
 import { gif, pdf, png, psd, wav } from './samples.js'
 
 /** The size of the picture on screen, once it is there. */
@@ -29,7 +29,7 @@ describe('previews', () => {
       files: {
         '1 photo.png': png(200, 100),
         '2 [2024] #50% é.png': png(120, 60),
-        '3 design.psd': psd(120, 90),
+        '3 design.psd': psd(1200, 900),
         '4 paper.pdf': pdf(),
         '5 sound.wav': wav(),
         '6 readme.md': '# Title\nSome text',
@@ -58,7 +58,16 @@ describe('previews', () => {
 
   it('shows a Photoshop file', async () => {
     await app.next('3 design.psd')
-    await app.waitForText('120 × 90', '.title')
+    await app.waitForText('1200 × 900', '.title')
+  })
+
+  it('paints a picture again after another one was on screen', async () => {
+    const stage = '.stage .picture'
+    await app.waitForColour([200, 90, 60], stage)
+    await app.next('2 [2024] #50% é.png', Key.ARROW_LEFT)
+    await app.waitForColour([80, 140, 220], stage)
+    await app.next('3 design.psd')
+    await app.waitForColour([200, 90, 60], stage)
   })
 
   it('shows a PDF', async () => {

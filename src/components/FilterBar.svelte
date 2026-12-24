@@ -47,6 +47,15 @@
     clearTimeout(timer)
     timer = setTimeout(() => app.setFilter({ text }), 120)
   }
+
+  /** Goes back to the files, either with what was typed or without it. */
+  function leave(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+    const name = keyName(e)
+    if (!['Enter', 'ArrowDown', 'Escape'].includes(name)) return
+    e.preventDefault()
+    e.currentTarget.blur()
+    if (name === 'Escape') app.setFilter({ text: '' })
+  }
 </script>
 
 <div class="toolbar filter">
@@ -59,7 +68,7 @@
     spellcheck="false"
     bind:value={text}
     oninput={typed}
-    onkeydown={(e) => keyName(e) === 'Escape' && (e.currentTarget.blur(), app.setFilter({ text: '' }))}
+    onkeydown={leave}
   />
   {#if app.filter.tag !== null}
     <button class="chip" onclick={() => app.setFilter({ tag: null })} title="Show all files again">

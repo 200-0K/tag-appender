@@ -135,6 +135,13 @@ describe('tagging one file at a time', () => {
   it('filters by name and state', async () => {
     await app.type('#filter', 'c.p')
     await app.until(() => app.run(() => document.querySelectorAll('.row').length === 1), 'one file')
+    // Enter goes to the files and keeps the filter, so the next keys are for them.
+    await app.driver.findElement({ css: '#filter' }).sendKeys(Key.ENTER)
+    await app.waitForFile('c.png')
+    await app.key('g')
+    await app.until(() => app.run(() => document.querySelectorAll('.tile').length === 1), 'one tile')
+    await app.key('g')
+    await app.key('f')
     await app.driver.findElement({ css: '#filter' }).sendKeys(Key.ESCAPE)
     await app.click('[title="Show only some files"]')
     await app.clickText('Tagged')

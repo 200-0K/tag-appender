@@ -69,15 +69,15 @@ impl World {
         assert!(!plan.needs_answer(), "{:?}", plan.questions);
         let id = self.store.begin_operation("test", &plan.units).unwrap();
         let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
-        assert_eq!(outcome.failed, []);
-        self.store.finish_operation(id, &[]).unwrap();
+        assert_eq!(outcome.failed, BTreeMap::new());
+        self.store.finish_operation(id, []).unwrap();
         self.done(&plan.units);
         id
     }
 
     fn done(&mut self, units: &[Unit]) {
-        let journeys = ops::journeys(&self.library, units, &[]);
-        ops::update_library(&mut self.library, units, &[]);
+        let journeys = ops::journeys(&self.library, units, &BTreeMap::new());
+        ops::update_library(&mut self.library, units, &BTreeMap::new());
         self.store.follow(&journeys).unwrap();
         self.store.mark_moved(&mut self.library, &journeys).unwrap();
     }
@@ -130,8 +130,8 @@ impl World {
                 store.lock().unwrap().note_step(id, at, n, step)
             })
         };
-        assert_eq!(outcome.failed, []);
-        self.store.finish_operation(id, &[]).unwrap();
+        assert_eq!(outcome.failed, BTreeMap::new());
+        self.store.finish_operation(id, []).unwrap();
         let made: Vec<_> = units.into_iter().filter_map(|u| u.made).collect();
         let made: Vec<_> = made.into_iter().filter_map(|(from, to)| Some((self.library.find(&from)?, to))).collect();
         self.library.insert(&made);
@@ -329,7 +329,7 @@ fn a_file_that_was_deleted_meanwhile_gets_no_tags() {
     fs::remove_file(w.root.join("gone.jpg")).unwrap();
     let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
     assert_eq!((outcome.done, outcome.failed.len()), (1, 1));
-    assert!(outcome.failed[0].1.contains("gone.jpg is no longer in the folder"), "{:?}", outcome.failed);
+    assert!(outcome.failed[&0].contains("gone.jpg is no longer in the folder"), "{:?}", outcome.failed);
     w.expect(&["there.jpg", "there.txt=猫"]);
     let after = w.request(&["gone.jpg"], None, true);
     w.done(&plan.units[..0]);
@@ -362,7 +362,7 @@ fn a_failure_halfway_puts_the_file_back() {
     let outcome = ops::run(&plan.units, &AtomicBool::new(false), |_| {});
     assert_eq!((outcome.done, outcome.failed.len()), (0, 1));
     w.expect(&["cat.jpg", "cat.txt=a", "done/cat.txt=in the way"]);
-    w.store.finish_operation(id, &[0]).unwrap();
+    w.store.finish_operation(id, [0]).unwrap();
     assert!(w.store.last_operation().unwrap().is_none());
 }
 
@@ -452,7 +452,7 @@ fn undoing_a_move_keeps_the_tags() {
     let now = w.library.path(id).unwrap();
     let from = w.store.moved_from(now.to_str().unwrap()).unwrap().unwrap();
     let unit = ops::plan_return(&w.library, id, Path::new(&from)).unwrap();
-    assert_eq!(ops::run(std::slice::from_ref(&unit), &AtomicBool::new(false), |_| {}).failed, []);
+    assert_eq!(ops::run(std::slice::from_ref(&unit), &AtomicBool::new(false), |_| {}).failed, BTreeMap::new());
     assert!(w.library.row(id).unwrap().moved);
     w.done(&[unit]);
     assert!(!w.library.row(id).unwrap().moved);
@@ -666,7 +666,7 @@ fn what_goes_wrong_while_saving_leaves_nothing_behind() {
         Ok(())
     };
     let outcome = create::run(&mut plan(), 1, &AtomicBool::new(false), write, |_, _, _| Ok(()));
-    assert_eq!((outcome.done, outcome.failed), (1, vec![(0, "Could not save cat - 1.png: the disk is full".into())]));
+    assert_eq!((outcome.done, outcome.failed), (1, BTreeMap::from([(0, "Could not save cat - 1.png: the disk is full".into())])));
     w.expect(&["cat.jpg", "cat.txt=a", "cat - 2.png=half", "cat - 2.txt=a"]);
 
     let cancel = AtomicBool::new(false);
@@ -676,7 +676,7 @@ fn what_goes_wrong_while_saving_leaves_nothing_behind() {
         anyhow::bail!("stopped")
     };
     let outcome = create::run(&mut plan(), 2, &cancel, write, |_, _, _| Ok(()));
-    assert!(outcome.cancelled && outcome.done == 0 && outcome.failed.iter().all(|f| f.1 == "cancelled"));
+    assert!(outcome.cancelled && outcome.done == 0 && outcome.failed.values().all(|e| e == "cancelled"));
     w.expect(&["cat.jpg", "cat.txt=a", "cat - 2.png=half", "cat - 2.txt=a"]);
 }
 
@@ -776,7 +776,7 @@ fn a_folder_that_cannot_be_used_is_a_problem_of_its_own() {
             Ok(fs::write(to, "x")?)
         };
         let outcome = create::run(&mut units, 1, &AtomicBool::new(false), write, |_, _, _| Ok(()));
-        outcome.failed.into_iter().next().map(|f| f.1)
+        outcome.failed.into_values().next()
     };
     let gone = w.root.join("gone/deeper");
     assert!(run(&gone, false).unwrap().starts_with(&format!("Could not make the folder {}", gone.display())));

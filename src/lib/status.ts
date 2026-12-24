@@ -25,6 +25,8 @@ export interface Status {
 
 export interface Now {
   job: Job | null
+  /** It was cancelled, and is about to end. */
+  stopping: boolean
   message: Message | null
   library: Library
   /** Whether it takes long enough to say so. */
@@ -38,7 +40,8 @@ const ICONS = { done: 'check', undone: 'back', note: null, problem: 'warning' } 
 /** What there is behind a message. */
 export const more = ({ errors, show }: Message) => (errors?.length ? 'details' : show ? 'show' : undefined)
 
-export function statusOf({ job, message, library, reading, update }: Now): Status {
+export function statusOf({ job, stopping, message, library, reading, update }: Now): Status {
+  if (job && stopping) return { text: 'Stopping', icon: 'busy' }
   if (job) {
     const { label: text, done, total, percent } = job
     return {

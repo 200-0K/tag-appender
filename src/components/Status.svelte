@@ -1,7 +1,6 @@
 <!-- One calm line in the middle of the title bar that says what happens. A click shows what happened before. -->
 <script lang="ts">
   import { getCurrentWindow } from '@tauri-apps/api/window'
-  import { api } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { number } from '../lib/format'
   import { below, type Place } from '../lib/menu'
@@ -25,8 +24,8 @@
     }
   })
 
-  const { job, message, library, update } = $derived(app)
-  const status = $derived(statusOf({ job, message, library, reading, update }))
+  const { job, stopping, message, library, update } = $derived(app)
+  const status = $derived(statusOf({ job, stopping, message, library, reading, update }))
   const NAMES = { cancel: 'Cancel', details: 'Details', show: 'Show', update: 'Update' }
 
   /** The messages of before, where also the longest one can be read in full. */
@@ -58,7 +57,7 @@
   }
 
   function act() {
-    if (status.action === 'cancel') api.cancel()
+    if (status.action === 'cancel') app.cancel()
     else if (status.action === 'update') app.dialog = { kind: 'settings', page: 'about' }
     else if (message) look(message)
   }
@@ -166,25 +165,24 @@
   .quiet {
     color: var(--mute);
   }
-  .text,
-  bdi {
+  .text {
     display: flex;
     min-width: 0;
   }
   .text span {
     white-space: pre;
   }
-  /* Names give way first, and then the rest of the sentence. */
+  /* Names give way first, until only their end is left, and then the rest of the sentence. */
   bdi {
     flex: 0 1000000 auto;
+    display: grid;
+    grid-template-columns: minmax(0, auto) auto;
+    min-width: min-content;
   }
   bdi > :first-child,
   .words {
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  bdi > :last-child {
-    flex: none;
   }
   .mute {
     flex: none;

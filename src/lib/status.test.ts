@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ago, named, pieces, statusOf, type Message, type Now } from './status'
 
 const library = { total: 1204, shown: 1204, tagged: 312, bookmarked: 0, scanning: false, unreadable: [] }
-const quiet: Now = { job: null, message: null, library, reading: false, update: null }
+const quiet: Now = { job: null, stopping: false, message: null, library, reading: false, update: null }
 const message: Message = { text: 'Tagged a', kind: 'done', at: 0, stays: false }
 const job = { label: 'Auto tagging', done: 1240, total: 8000, percent: false }
 
@@ -25,13 +25,14 @@ describe('what the line says', () => {
 
   it('puts running work first, then what happened, then a new version', () => {
     const update = { version: '3.2.0', progress: null }
-    const all: Now = { job, message, library, reading: true, update }
+    const all: Now = { ...quiet, job, message, reading: true, update }
     expect(statusOf(all)).toMatchObject({
       text: 'Auto tagging',
       count: '1,240 of 8,000',
       progress: 15.5,
       action: 'cancel'
     })
+    expect(statusOf({ ...all, stopping: true })).toEqual({ text: 'Stopping', icon: 'busy' })
     expect(statusOf({ ...all, job: null }).text).toBe('Tagged a')
     expect(statusOf({ ...all, job: null, message: null }).text).toBe('Reading the folder')
     expect(statusOf({ ...quiet, update })).toMatchObject({ text: 'Version 3.2.0 is ready', action: 'update' })

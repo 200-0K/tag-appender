@@ -6,7 +6,7 @@ use crate::safefs::{Draft, Stamp};
 use crate::tagfile::{self, split_name};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -127,7 +127,7 @@ pub fn run(
     note: impl Fn(usize, usize, &Step) -> Result<()> + Sync,
 ) -> Outcome {
     let all = units.len();
-    let failed = Mutex::new(vec![]);
+    let failed = Mutex::new(BTreeMap::new());
     let waiting = Mutex::new(units.iter_mut().enumerate());
     let work = || loop {
         let next = waiting.lock().unwrap().next();
@@ -135,7 +135,7 @@ pub fn run(
         let made =
             if cancel.load(Relaxed) { Err(anyhow!("")) } else { make(unit, |to| write(at, to), |n, step| note(at, n, step)) };
         if let Err(e) = made {
-            failed.lock().unwrap().push((at, if cancel.load(Relaxed) { "cancelled".into() } else { format!("{e:#}") }));
+            failed.lock().unwrap().insert(at, if cancel.load(Relaxed) { "cancelled".into() } else { format!("{e:#}") });
         }
     };
     thread::scope(|scope| {
@@ -144,10 +144,9 @@ pub fn run(
         }
         work();
     });
-    let mut failed = failed.into_inner().unwrap();
-    failed.sort_unstable();
+    let failed = failed.into_inner().unwrap();
     // Only now, because the others may have needed the same folder.
-    for (at, _) in &failed {
+    for at in failed.keys() {
         let _ = units[*at].steps.iter().filter(|s| matches!(s, Step::Folder { .. })).try_for_each(Step::revert);
     }
     Outcome { done: all - failed.len(), failed, cancelled: cancel.load(Relaxed) }

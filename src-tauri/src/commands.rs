@@ -665,24 +665,24 @@ fn perform_by(
     let mut label = done(what);
     let id = app.store().begin_operation(&label, units)?;
     let outcome = act(units, id);
-    let failed: Vec<usize> = outcome.failed.iter().map(|f| f.0).collect();
+    let failed = outcome.failed;
     if !failed.is_empty() {
         label = done(&part(outcome.done, units.len()));
         app.store().relabel_operation(id, &label)?;
     }
-    app.store().finish_operation(id, &failed)?;
+    app.store().finish_operation(id, failed.keys().copied())?;
 
     let mut view = app.view();
-    let journeys = ops::journeys(&view.library, units, &outcome.failed);
-    ops::update_library(view.library_mut(), units, &outcome.failed);
+    let journeys = ops::journeys(&view.library, units, &failed);
+    ops::update_library(view.library_mut(), units, &failed);
     let made: Vec<_> =
-        units.iter().enumerate().filter(|(at, _)| !failed.contains(at)).filter_map(|(_, u)| u.made.clone()).collect();
+        units.iter().enumerate().filter(|(at, _)| !failed.contains_key(at)).filter_map(|(_, u)| u.made.clone()).collect();
     view.add(&made);
     drop(view);
     app.follow(journeys)?;
     app.tell_library();
 
-    let errors: Vec<String> = outcome.failed.into_iter().map(|f| f.1).filter(|e| e != "cancelled").collect();
+    let errors: Vec<String> = failed.into_values().filter(|e| e != "cancelled").collect();
     Ok(Summary {
         label: if outcome.done > 0 { label } else { String::new() },
         failed: errors.len(),
@@ -1157,8 +1157,8 @@ pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
             let label = format!("Auto tagged {what}");
             if !units.is_empty() {
                 let id = app.store().begin_operation(&label, &units)?;
-                app.store().finish_operation(id, &[])?;
-                ops::update_library(app.view().library_mut(), &units, &[]);
+                app.store().finish_operation(id, [])?;
+                ops::update_library(app.view().library_mut(), &units, &BTreeMap::new());
                 app.tell_library();
             }
             Ok(Summary {

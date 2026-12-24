@@ -307,6 +307,36 @@ class Driven {
     )
   }
 
+  /** The colours that are really seen at these spots of the page. What an element holds may never be painted. */
+  async painted(...spots) {
+    return this.run(
+      async (screen, spots) => {
+        const bytes = Uint8Array.from(atob(screen), (c) => c.charCodeAt(0))
+        const image = await createImageBitmap(new Blob([bytes]))
+        const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')
+        canvas.drawImage(image, 0, 0)
+        const scale = image.width / innerWidth
+        return spots.map(([x, y]) => [...canvas.getImageData(x * scale, y * scale, 1, 1).data.slice(0, 3)])
+      },
+      await this.driver.takeScreenshot(),
+      spots
+    )
+  }
+
+  /** Waits until this colour is painted in the middle of an element. */
+  async waitForColour(wanted, selector) {
+    let found
+    const right = async () => {
+      const middle = await this.run((s) => {
+        const { left, top, width, height } = document.querySelector(s).getBoundingClientRect()
+        return [left + width / 2, top + height / 2]
+      }, selector)
+      ;[found] = await this.painted(middle)
+      return alike(found, wanted)
+    }
+    await this.until(right, 'the colour', 4000).catch(() => assert.deepEqual(found, wanted))
+  }
+
   // Doing
 
   async click(selector, { ctrl = false, shift = false, double = false, right = false } = {}) {
@@ -500,6 +530,9 @@ class Driven {
 }
 
 export { By, Key }
+
+/** Whether two colours are the same to the eye. Screens and web views change them a little. */
+export const alike = (a, b) => a.every((part, i) => Math.abs(part - b[i]) < 8)
 
 /** The groups with their tags, as shown. */
 export const listed = (app) =>

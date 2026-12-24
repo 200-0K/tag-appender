@@ -47,7 +47,8 @@ test('the end of the list and an empty one are no problem', () => {
   expect(nearest(part(0, 0), 0, 30, 0).rows).toEqual([])
   expect(nearest(part(0, 0), 500, 30, 1000).rows).toEqual([])
   // The folder has far fewer files now, and they are not read yet.
-  expect(seen(nearest(part(4000, 400), 0, 30, 5).rows)).toEqual([4000, 4029])
+  expect(seen(nearest(part(4000, 400), 0, 30, 5).rows)).toEqual([4000, 4004])
+  expect(nearest(part(0, 400), 0, 30, 0).rows).toEqual([])
 })
 
 test.each([3, 7, 10])('the grid keeps its lines with %i tiles in each', (across) => {

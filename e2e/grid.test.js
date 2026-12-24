@@ -138,6 +138,15 @@ describe('the grid', () => {
     await app.waitForText('No file matches the filter', 'main')
     await app.clickText('Show all files')
     await app.until(() => app.has('.tile'), 'the files again')
+
+    // Beside a single file, the list stays where it is.
+    await app.key('g')
+    await app.until(() => app.has('.row'), 'the list')
+    await app.type('#filter', 'nothing is called that')
+    await app.waitForText('No file matches the filter', 'main')
+    await app.until(async () => !(await app.has('.row')), 'an empty list')
+    await app.clickText('Show all files')
+    await app.until(() => app.has('.row'), 'the list again')
   })
 })
 

@@ -114,6 +114,15 @@ describe('tag lists', () => {
     await same(app, { Paint: colours, Ungrouped: ['yellow', 'extra'] })
   })
 
+  it('shows what it finds from the first tag on, also when the list was scrolled down', async () => {
+    await app.addTags(Array.from({ length: 150 }, (_, i) => `n${i}`).join())
+    await app.run(() => document.querySelector('.tags').scrollTo(0, 1e6))
+    await app.type('#tags', 'n1')
+    await app.until(async () => !(await app.text('.tags')).includes('n2\n'), 'the tags that match')
+    assert.equal(await app.run(() => document.querySelector('.tags').scrollTop), 0)
+    await app.driver.findElement(By.css('#tags')).sendKeys(Key.ESCAPE)
+  })
+
   it('keeps several lists, and remembers which one a workspace uses', async () => {
     await app.click('[title="Tag lists"]')
     await app.clickText('New tag list')

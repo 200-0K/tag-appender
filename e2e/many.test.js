@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp } from './app.js'
+import { alike, Key, openApp } from './app.js'
 import { png } from './samples.js'
 
 const tile = (n) => `.tile:nth-child(${n})`
@@ -21,27 +21,19 @@ describe('tagging many files in the grid', () => {
 
   it('shows whole pictures, however tall they are', async () => {
     /** Whether the picture is seen at the upper end of its place, and at the left side. */
-    const seen = async () =>
-      app.run(
-        async (screen, picture) => {
-          const image = await createImageBitmap(
-            new Blob([Uint8Array.from(atob(screen), (c) => c.charCodeAt(0))])
-          )
+    const seen = async () => {
+      const spots = await app.run(
+        (picture) => {
           const { left, top, width, height } = document.querySelector(picture).getBoundingClientRect()
-          const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')
-          canvas.drawImage(image, 0, 0)
-          const scale = image.width / innerWidth
           return [
             [left + width / 2, top + 6],
             [left + 6, top + height / 2]
-          ].map(([x, y]) => {
-            const colour = canvas.getImageData(x * scale, y * scale, 1, 1).data
-            return [80, 140, 220].every((part, i) => Math.abs(part - colour[i]) < 5)
-          })
+          ]
         },
-        await app.driver.takeScreenshot(),
         `${tile(9)} .picture`
       )
+      return (await app.painted(...spots)).map((colour) => alike(colour, [80, 140, 220]))
+    }
     await app.until(async () => (await seen())[0], 'the picture')
     assert.deepEqual(await seen(), [true, false], 'there is room next to it')
   })

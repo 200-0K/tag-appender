@@ -30,6 +30,7 @@
   let text = $state('')
   let into = $state<number | null>(null)
   let field: HTMLInputElement
+  let box: HTMLElement
   let listMenu = $state<Place | null>(null)
   let tagMenu = $state<{ at: Place; name: string; tag: Tag | null } | null>(null)
   let groupMenu = $state<{ at: Place; group: Named } | null>(null)
@@ -63,6 +64,11 @@
   )
   const inOrder = $derived(sections.flatMap((s) => s.tags))
   const picked = $derived(tags.filter((t) => chosen.has(t.id)))
+
+  // What was found is read from the first one on, also if the list was scrolled down before.
+  $effect(() => {
+    if (searching && search) box.scrollTop = 0
+  })
 
   function openGroupMenu(at: Place, { id, name }: { id: number | null; name: string }) {
     if (id !== null) groupMenu = { at, group: { id, name } }
@@ -323,6 +329,7 @@
   <div
     class="tags"
     role="list"
+    bind:this={box}
     ondrop={dropped}
     ondragleave={(e) => e.currentTarget === e.target && (drop = null)}
   >

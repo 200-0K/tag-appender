@@ -66,11 +66,12 @@ CREATE TABLE deletion (
   operation_id INTEGER PRIMARY KEY REFERENCES operation ON DELETE CASCADE,
   list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, deleted TEXT NOT NULL);
 ",
-    // Only trial versions have written into the old one.
+    // Only trial versions have written into the old one, and one of them had the new one already.
     "
+CREATE TABLE IF NOT EXISTS deletion (operation_id INTEGER);
 DELETE FROM operation WHERE id IN (SELECT operation_id FROM deletion);
 DROP TABLE deletion;
-CREATE TABLE list_change (
+CREATE TABLE IF NOT EXISTS list_change (
   operation_id INTEGER PRIMARY KEY REFERENCES operation ON DELETE CASCADE,
   list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, change TEXT NOT NULL);
 ",
@@ -678,10 +679,10 @@ impl Store {
     }
 
     /// Forgets the units that did not happen and makes the rest undoable.
-    pub fn finish_operation(&mut self, id: i64, failed: &[usize]) -> Result<()> {
+    pub fn finish_operation(&mut self, id: i64, failed: impl IntoIterator<Item = usize>) -> Result<()> {
         self.in_transaction(|tx| {
             for unit in failed {
-                tx.execute("DELETE FROM step WHERE operation_id = ? AND unit = ?", params![id, *unit as i64])?;
+                tx.execute("DELETE FROM step WHERE operation_id = ? AND unit = ?", params![id, unit as i64])?;
             }
             tx.execute("UPDATE operation SET state = 'done' WHERE id = ?", [id])?;
             tx.execute(
@@ -755,7 +756,7 @@ impl Store {
             }
             Ok(())
         })?;
-        self.finish_operation(id, &[])
+        self.finish_operation(id, [])
     }
 }
 
@@ -1077,7 +1078,7 @@ mod tests {
         s.delete_group(list, group, "Deleted Light").unwrap();
         let write = Step::Write { path: "/a.txt".into(), before: None, after: "sea".into() };
         let id = s.begin_operation("Tagged a", &[Unit { steps: vec![write], ..Default::default() }]).unwrap();
-        s.finish_operation(id, &[]).unwrap();
+        s.finish_operation(id, []).unwrap();
         let last = s.last_operation().unwrap().unwrap();
         assert_eq!((last.label.as_str(), s.undo_list_change(&last).unwrap()), ("Tagged a", None));
         s.finish_undo(&last, 1, &[]).unwrap();
@@ -1133,21 +1134,25 @@ mod tests {
     }
 
     #[test]
-    fn goes_on_with_the_data_of_a_trial_version() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(&format!(
-            "{SCHEMA} {} {} INSERT INTO tag_list VALUES (1, 'Main'); INSERT INTO tag VALUES (6, 1, NULL, 'sea', 1, 0);
-             INSERT INTO operation VALUES (3, 'Tagged a.png', 'done', 1, 5), (4, 'Deleted dawn', 'done', 1, 6);
-             INSERT INTO deletion VALUES (4, 1, '{{}}'); PRAGMA user_version = 3;",
-            CHANGES[0], CHANGES[1]
-        ))
-        .unwrap();
-        let mut s = Store::prepare(db).unwrap();
-        assert_eq!(s.last_operation().unwrap().unwrap().label, "Tagged a.png");
-        s.delete_tags(1, &[6], "Deleted sea").unwrap();
-        let last = s.last_operation().unwrap().unwrap();
-        assert_eq!(s.undo_list_change(&last).unwrap(), Some(1));
-        assert_eq!(s.list(1).unwrap().tags[0].name, "sea");
+    fn goes_on_with_the_data_of_trial_versions() {
+        let newer = CHANGES[1].replace("deletion", "list_change").replace("deleted TEXT", "change TEXT");
+        let deletion = "INSERT INTO deletion VALUES (4, 1, '{}');";
+        for (trial, more, last) in [(CHANGES[1], deletion, "Tagged a.png"), (&newer, "", "Deleted dawn")] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(&format!(
+                "{SCHEMA} {} {trial} INSERT INTO tag_list VALUES (1, 'Main'); INSERT INTO tag VALUES (6, 1, NULL, 'sea', 1, 0);
+                 INSERT INTO operation VALUES (3, 'Tagged a.png', 'done', 1, 5), (4, 'Deleted dawn', 'done', 1, 6);
+                 {more} PRAGMA user_version = 3;",
+                CHANGES[0]
+            ))
+            .unwrap();
+            let mut s = Store::prepare(db).unwrap();
+            assert_eq!(s.last_operation().unwrap().unwrap().label, last);
+            s.delete_tags(1, &[6], "Deleted sea").unwrap();
+            let last = s.last_operation().unwrap().unwrap();
+            assert_eq!(s.undo_list_change(&last).unwrap(), Some(1));
+            assert_eq!(s.list(1).unwrap().tags[0].name, "sea");
+        }
     }
 
     #[test]
@@ -1184,7 +1189,7 @@ mod tests {
         for path in ["/x/new.txt", "/x/secret name.txt", "/x/running.txt"] {
             let id = s.begin_operation(path, &[write(path)]).unwrap();
             if !path.contains("running") {
-                s.finish_operation(id, &[]).unwrap();
+                s.finish_operation(id, []).unwrap();
             }
         }
         for (table, column) in [("viewed", "path"), ("moved", "path"), ("bookmark", "path"), ("operation", "label")] {

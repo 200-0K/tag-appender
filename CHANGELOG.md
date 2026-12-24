@@ -20,11 +20,15 @@
 - **Scrolling fast** through a big folder no longer shows an empty list until you stop.
 - **The grid opens where you are.** Before, it often stayed far above the file you had just looked at.
 - A folder opens at its first file every time. Before, it was sometimes the second one.
+- **Cancel** answers at once, also with hundreds of thousands of files, and Undo can follow right away.
+- Enter or the down key in the filter goes to the files and keeps the filter.
+- Finding a tag starts at the first match, also in a long list that was scrolled down.
 - Every question and dialog can be typed into at once.
 - A paused video always looks paused. Before, it sometimes looked as if it still played on Windows.
 - If the video player crashes on a broken file, the next video plays right away. Before, it did not start on Windows.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
 - On Linux, every video starts by itself. Before, a large one sometimes did not.
+- On Linux, a picture is always there when you come back to it. Before, a large one or a Photoshop file sometimes stayed empty.
 - A filter by tags stays correct when it is set while a folder is still being read.
 
 ## 3.0.0

@@ -10,7 +10,7 @@ use crate::tagfile::{self, name_from_bytes, split_name, stem_key, TagFile};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -450,7 +450,7 @@ pub struct Outcome {
     pub done: usize,
     /// Position and reason of each unit that did not. Its files are as they were.
     #[serde(skip)]
-    pub failed: Vec<(usize, String)>,
+    pub failed: BTreeMap<usize, String>,
     pub cancelled: bool,
 }
 
@@ -515,7 +515,7 @@ pub fn run(units: &[Unit], cancel: &AtomicBool, progress: impl Fn(usize) + Sync)
         result.err().map(|e| (at, e))
     };
     let moves = units.iter().any(|u| u.steps.iter().any(|s| matches!(s, Step::Move { .. })));
-    let failed: Vec<_> = if moves {
+    let failed: BTreeMap<_, _> = if moves {
         units.iter().enumerate().filter_map(work).collect()
     } else {
         units.par_iter().enumerate().filter_map(work).collect()
@@ -625,11 +625,10 @@ pub struct Journey {
 }
 
 /// A file that was renamed and moved made two journeys. Has to be asked before the list is brought up to date.
-pub fn journeys(library: &Library, units: &[Unit], failed: &[(usize, String)]) -> Vec<Journey> {
-    let failed: HashSet<usize> = failed.iter().map(|f| f.0).collect();
+pub fn journeys(library: &Library, units: &[Unit], failed: &BTreeMap<usize, String>) -> Vec<Journey> {
     let mut now: HashMap<Id, PathBuf> = HashMap::new();
     let mut journeys = vec![];
-    for (_, unit) in units.iter().enumerate().filter(|(at, _)| !failed.contains(at)) {
+    for (_, unit) in units.iter().enumerate().filter(|(at, _)| !failed.contains_key(at)) {
         for (id, to, moved) in &unit.relocated {
             let from = now.insert(*id, to.clone()).or_else(|| library.path(*id));
             journeys.extend(from.map(|from| Journey { from, to: to.clone(), moved: *moved }));
@@ -639,9 +638,8 @@ pub fn journeys(library: &Library, units: &[Unit], failed: &[(usize, String)]) -
 }
 
 /// Brings the list up to date with the units that went through.
-pub fn update_library(library: &mut Library, units: &[Unit], failed: &[(usize, String)]) {
-    let failed: HashSet<usize> = failed.iter().map(|f| f.0).collect();
-    let done = || units.iter().enumerate().filter(|(at, _)| !failed.contains(at)).map(|(_, u)| u);
+pub fn update_library(library: &mut Library, units: &[Unit], failed: &BTreeMap<usize, String>) {
+    let done = || units.iter().enumerate().filter(|(at, _)| !failed.contains_key(at)).map(|(_, u)| u);
     let changes: Vec<_> = done().flat_map(|u| &u.relocated).map(|(id, path, _)| (*id, path.clone())).collect();
     library.relocate(&changes);
     done().flat_map(|u| &u.touched).for_each(|p| library.refresh_tagged(p));

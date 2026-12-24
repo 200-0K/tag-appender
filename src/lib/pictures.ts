@@ -39,7 +39,9 @@ async function load(file: Row, address: string, needed = () => true): Promise<Pi
     const element = document.createElement('canvas')
     element.width = pixels.width
     element.height = pixels.height
-    element.getContext('2d')!.putImageData(pixels, 0, 0)
+    // Its pixels stay in the main memory, where they are anyway. The web view of Linux would forget to paint those that
+    // it keeps elsewhere as soon as the picture was off the screen once.
+    element.getContext('2d', { willReadFrequently: true })!.putImageData(pixels, 0, 0)
     describe(element, file)
     const [width, height] = numbers('X-Whole')!
     return { element, width: width!, height: height! }
