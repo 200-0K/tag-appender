@@ -107,10 +107,11 @@ describe('tagging many files in the grid', () => {
   it('Ctrl+click in the list starts a selection', async () => {
     await app.click('.row:nth-child(7) button[role=option]', { ctrl: true })
     await app.waitForText('2 selected')
-    assert.deepEqual(
-      await app.run(() => [...document.querySelectorAll('.tile.selected')].map((t) => t.innerText.trim())),
-      ['e.png', 'g.png']
-    )
+    // The grid opens for it, and its tiles come right after its header.
+    const marked = () =>
+      app.run(() => [...document.querySelectorAll('.tile.selected')].map((t) => t.innerText.trim()))
+    await app.until(async () => (await marked()).length, 'the selected files')
+    assert.deepEqual(await marked(), ['e.png', 'g.png'])
   })
 })
 

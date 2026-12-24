@@ -76,6 +76,9 @@ jobs:
         env:
           MPV: ${{ runner.os == 'Windows' && format('{0}/src-tauri/mpv/mpv.exe', github.workspace) || '/usr/bin/mpv' }}
           CLIPS: ${{ github.workspace }}/e2e/screens
+      # The cache can hold installers of an older version.
+      - run: rm -rf target/debug/bundle
+        shell: bash
       - name: Build the app
         id: build
         if: ${{ !cancelled() }}
