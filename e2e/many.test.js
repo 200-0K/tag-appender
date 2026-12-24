@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { alike, Key, openApp } from './app.js'
+import { alike, By, Key, openApp } from './app.js'
 import { png } from './samples.js'
 
 const tile = (n) => `.tile:nth-child(${n})`
@@ -46,6 +46,14 @@ describe('tagging many files in the grid', () => {
     assert.match(await (await app.tagRow('red')).getText(), /1 of 3/)
     assert.equal(await app.text('#tag'), 'Tag 3 files')
     assert.equal(await app.text('.foot .sum span'), 'No tag changes')
+  })
+
+  it('a look at the filter field leaves them selected', async () => {
+    await app.key('f')
+    await app.driver.findElement(By.css('#filter')).sendKeys(Key.ENTER)
+    await app.clickTag('blue', { ctrl: true })
+    assert.equal(await app.text('#tag'), 'Tag 3 files')
+    await app.clickTag('blue', { ctrl: true })
   })
 
   it('Ctrl+click adds a tag to all of them and leaves the others alone', async () => {

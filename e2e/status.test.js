@@ -251,7 +251,14 @@ describe('undo', () => {
     })
     await app.says('Cancelled, nothing was changed')
     assert.equal(app.read('a.txt'), 'sea')
-    await app.clickUndo()
+  })
+
+  it('takes back the last change while something is copied', async () => {
+    await app.run(() => {
+      const copy = { key: 'c', code: 'KeyC', ctrlKey: true, bubbles: true, cancelable: true }
+      document.body.dispatchEvent(new KeyboardEvent('keydown', copy))
+      document.querySelector('.status .undo').click()
+    })
     await app.says('Undone: Tagged a.png')
     assert.deepEqual(app.files(), ['a.png'])
   })

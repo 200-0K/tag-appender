@@ -173,8 +173,8 @@ class App {
   #busy = false
   /** Tasks that were asked for and have not ended. */
   #waiting = 0
-  /** Whether the last one did something that can be undone, or undid something. */
-  #changed = false
+  /** The last change to files among them came to nothing. It failed, was cancelled, or has a question first. */
+  #nothing = false
   #last: Promise<void> = Promise.resolve()
   #steps = 0
   #queue: Promise<unknown> = Promise.resolve()
@@ -247,9 +247,8 @@ class App {
    */
   #work(task: () => Promise<unknown>): Promise<void> {
     if (this.occupied) return Promise.resolve()
-    this.#waiting++
+    if (this.#waiting++ === 0) this.#nothing = false
     this.#last = this.#last.then(async () => {
-      const before = this.undoable?.id
       this.#busy = true
       try {
         await task()
@@ -259,7 +258,6 @@ class App {
         this.#busy = false
         this.#jobChanged(null)
         await this.#readUndoable()
-        this.#changed = this.undoable?.id !== before
         this.#waiting--
       }
     })
@@ -278,6 +276,14 @@ class App {
 
   /** Once everything is done that was asked for. */
   done = () => this.#last
+
+  /** Waits for a change to files. */
+  async #change<T extends Changed | Summary>(change: Promise<T>): Promise<T> {
+    this.#nothing = true
+    const result = await change
+    this.#nothing = !('label' in result && result.label)
+    return result
+  }
 
   #report(s: Summary) {
     const notes = [
@@ -644,7 +650,7 @@ class App {
   answer = (change: Change) => this.#work(() => this.#apply(change))
 
   async #apply(change: Change) {
-    const result = await api.apply(change)
+    const result = await this.#change(api.apply(change))
     if (result.state === 'ask') {
       this.dialog = { kind: 'questions', questions: result.questions, change }
       return
@@ -654,10 +660,10 @@ class App {
   }
 
   undo = () => {
-    // While something is being done, it is about that. If that comes to nothing, what was before it stays.
+    // While files are being changed, it is about that. If that comes to nothing, what was before it stays.
     const about = this.#waiting > 0
     return this.#work(async () => {
-      if (about && !this.#changed) return
+      if (about && this.#nothing) return
       if (!this.undoable) return this.say('Nothing to undo', { kind: 'note' })
       const { label, errors, part, list } = await api.undo()
       if (list !== null && list === this.list?.id) await this.editList({ do: 'read' })
@@ -672,7 +678,7 @@ class App {
 
   returnFile = (file: Row) =>
     this.#work(async () => {
-      this.#report(await api.returnFile(file))
+      this.#report(await this.#change(api.returnFile(file)))
       await this.go({ to: 'stay' })
     })
 
@@ -714,7 +720,7 @@ class App {
 
   #save = (task: Parameters<typeof drawing<Saved>>[0], note: string | null) =>
     this.#work(async () => {
-      const saved = await drawing(task)
+      const saved = await this.#change(drawing(task))
       const { label, failed, errors, cancelled, path } = saved
       const missed = failed && (failed === 1 ? errors[0] : `Could not save ${plural(failed, 'file')}`)
       const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
@@ -758,7 +764,7 @@ class App {
       return
     }
     await this.#work(async () => {
-      this.#report(await api.autoTag())
+      this.#report(await this.#change(api.autoTag()))
       await this.go({ to: 'stay' })
     })
   }
@@ -779,7 +785,7 @@ class App {
     })
 
   async #tagChanged(change: Promise<Changed>) {
-    const result = await change
+    const result = await this.#change(change)
     if (result.state === 'done') this.#report(result)
     await this.go({ to: 'stay' })
   }

@@ -57,7 +57,7 @@
     if (name === 'Escape') text = ''
     // At once, because the next key is about the files that match.
     clearTimeout(timer)
-    app.setFilter({ text })
+    if (text !== app.filter.text) app.setFilter({ text })
   }
 </script>
 
