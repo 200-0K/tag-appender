@@ -165,10 +165,11 @@ function inWindow([x, y], commands) {
         [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref System.Drawing.Point point);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point point);
         [DllImport("user32.dll")] public static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
+        [DllImport("user32.dll")] public static extern IntPtr FindWindow(IntPtr anyClass, string title);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
       }'
-    $window = (Get-Process tag-appender | Where-Object MainWindowHandle -ne 0).MainWindowHandle
+    $window = [Mouse]::FindWindow(0, 'Tag Appender')
     $p = New-Object System.Drawing.Point ${Math.round(x)}, ${Math.round(y)}
     [void][Mouse]::ClientToScreen($window, [ref]$p)
     ${commands}`
