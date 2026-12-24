@@ -11,16 +11,22 @@ jobs:
       - run: npm run mpv
       - shell: bash
         run: |
+          set +e
           mkdir out; M=src-tauri/mpv/mpv.exe; F=e2e/media/old.avi
-          $M --no-config --oac=help > out/encoders.txt 2>&1 || true
-          t() { n=$1; shift; echo "== $n"; $M --no-config --msg-level=all=v --term-status-msg= "$@" > out/$n.txt 2>&1; echo "exit $?"; grep -iE "error|fail|mf|lavc|warn|fatal" out/$n.txt | head -25; }
-          t mp3 $F --no-video --o=out/a.mp3 --of=mp3 --oac=mp3_mf --oacopts=b=192k --audio-channels=stereo,mono --audio-samplerate=44100
-          t mp3s16 $F --no-video --o=out/b.mp3 --of=mp3 --oac=mp3_mf --oacopts=b=192k --audio-channels=stereo --audio-samplerate=44100 --audio-format=s16
-          t mp3plain $F --no-video --o=out/c.mp3 --of=mp3 --oac=mp3_mf --audio-channels=stereo --audio-samplerate=48000
-          t mp3mka $F --no-video --o=out/d.mka --of=matroska --oac=mp3_mf --oacopts=b=192k --audio-channels=stereo --audio-samplerate=44100
-          t mp3mono $F --no-video --o=out/e.mp3 --of=mp3 --oac=mp3_mf --oacopts=b=128k --audio-channels=mono --audio-samplerate=44100
-          t m4a $F --no-video --o=out/f.m4a --of=ipod --oac=aac --oacopts=b=192k
-          grep -iE "mp3|lame|shine" out/encoders.txt; ls -la out
+          t() { n=$1; shift; $M --no-config --msg-level=all=debug --term-status-msg= "$F" --no-video "$@" > out/$n.txt 2>&1; echo "== $n: exit $?  $(tail -1 out/$n.txt)"; }
+          B="--oac=mp3_mf --audio-channels=stereo --audio-samplerate=44100"
+          t noxing $B --o=out/1.mp3 --of=mp3 --ofopts=write_xing=0
+          t noid3 $B --o=out/2.mp3 --of=mp3 --ofopts=id3v2_version=0
+          t neither $B --o=out/3.mp3 --of=mp3 --ofopts=id3v2_version=0,write_xing=0
+          t mka $B --o=out/4.mka --of=matroska
+          t mkar $B --o=out/5.mka --of=matroska --oacopts=b=192k
+          t avi $B --o=out/6.avi --of=avi
+          t mov $B --o=out/7.mov --of=mov
+          t s16 $B --audio-format=s16 --o=out/8.mp3 --of=mp3
+          t aacmf --oac=aac_mf --o=out/9.m4a --of=ipod
+          t nut $B --o=out/10.nut --of=nut
+          t adts --oac=aac --o=out/11.aac --of=adts
+          ls -la out
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: try, path: out }
