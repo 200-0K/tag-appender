@@ -34,7 +34,7 @@ describe('files are safe', () => {
       await app.clickTag('red')
       fs.rmSync(path.join(app.root, 'a.png'))
       await app.click('#tag')
-      await app.says('1 file could not be changed')
+      await app.says('Could not change 1 file')
       assert.deepEqual(app.files(), ['b.png'])
     } finally {
       await app.close()

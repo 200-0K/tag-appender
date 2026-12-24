@@ -128,7 +128,7 @@ describe('the grid', () => {
 
     await app.openFolder(path.join(app.home, 'missing'))
     await app.waitForText('This folder could not be read', 'main')
-    await app.says('1 folder could not be read')
+    await app.says('Could not read 1 folder')
 
     await app.openFolder(path.join(app.home, 'few'))
     await app.until(() => app.has('.tile'), 'the files')

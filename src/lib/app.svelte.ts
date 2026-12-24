@@ -248,14 +248,14 @@ class App {
 
   #report(s: Summary) {
     const notes = [
-      s.failed && `${plural(s.failed, 'file')} could not be changed`,
+      s.failed && `could not change ${plural(s.failed, 'file')}`,
       s.notMoved && `${plural(s.notMoved, 'file')} not moved`,
       s.untaggable && `${plural(s.untaggable, 'file')} cannot hold tags`,
       s.cancelled && !s.label && 'cancelled, nothing was changed'
     ].filter(Boolean)
     if (!s.label && !notes.length) return
-    const text = [s.label, notes.join(', ')].filter(Boolean).join('. ')
-    this.say(text[0]!.toUpperCase() + text.slice(1), {
+    const more = notes.join(', ')
+    this.say([s.label, more && more[0]!.toUpperCase() + more.slice(1)].filter(Boolean).join('. '), {
       kind: s.failed ? 'problem' : s.label ? 'done' : 'note',
       errors: s.errors
     })
@@ -268,7 +268,7 @@ class App {
     this.library = info
     this.version++
     if (news) {
-      this.say(`${plural(info.unreadable.length, 'folder')} could not be read`, {
+      this.say(`Could not read ${plural(info.unreadable.length, 'folder')}`, {
         kind: 'problem',
         errors: info.unreadable
       })
@@ -651,7 +651,7 @@ class App {
     this.#work(async () => {
       const saved = await drawing(task)
       const { label, failed, errors, cancelled, path } = saved
-      const missed = failed && (failed === 1 ? errors[0] : `${plural(failed, 'file')} could not be saved`)
+      const missed = failed && (failed === 1 ? errors[0] : `Could not save ${plural(failed, 'file')}`)
       const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
       if (text.length) {
         this.say(text.join('. '), {

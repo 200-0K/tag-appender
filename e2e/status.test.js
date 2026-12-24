@@ -151,14 +151,10 @@ describe('the status', () => {
     await choose('a.png', 'land')
     fs.rmSync(path.join(app.root, 'a.png'))
     await app.click('#tag')
-    await app.says('1 file could not be changed')
+    await app.says('Could not change 1 file')
     await tag(long)
     await app.says(`Tagged ${long}`)
-    await app.until(
-      async () => (await app.status()).includes('could not be changed'),
-      'the problem again',
-      9000
-    )
+    await app.until(async () => (await app.status()).includes('Could not change'), 'the problem again', 9000)
     await app.clickText('Details', '.status button')
     await app.waitForText('a.png', 'dialog li')
     await app.clickText('Close', 'dialog button')
@@ -189,7 +185,7 @@ describe('the status', () => {
     await choose('z.txt.zip')
     fs.rmSync(path.join(app.root, 'z.txt.zip'))
     await app.click('#tag')
-    await app.says('1 file could not be changed')
+    await app.says('Could not change 1 file')
     await app.clickText('Details', '.status button')
     await app.waitForText('z.txt.zip', 'dialog li')
     await app.clickText('Close', 'dialog button')
