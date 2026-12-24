@@ -1,6 +1,7 @@
-//! Photoshop files. Photoshop saves the finished picture inside them, so no layers need drawing.
+//! Photoshop files. Photoshop usually saves the finished picture inside them, so no layers need drawing.
 
 use super::decode::{room, Open, Size};
+use super::layers::Layers;
 use super::{finished, Picture, Source};
 use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
@@ -23,8 +24,16 @@ pub fn view(path: &Path) -> Result<Source> {
             Ok(Source::Open(Open { profile, ..image.into() }))
         }
         // Saved without "Maximize Compatibility", or in a colour mode that is not supported.
-        Err(e) => file.thumbnail().map(Source::Packed).map_err(|_| e),
+        Err(e) => match Layers::open(path) {
+            Ok(layers) => Ok(Source::Layers(layers)),
+            Err(_) => file.thumbnail().map(Source::Packed).map_err(|_| e),
+        },
     }
+}
+
+/// Whether the finished picture is real or only a white placeholder.
+pub fn is_finished(resources: &[u8]) -> bool {
+    find_resource(resources, VERSION_INFO).and_then(|v| v.get(4)) != Some(&0)
 }
 
 /// Reads only the start of the file.
@@ -116,8 +125,7 @@ impl Psd {
     }
 
     fn picture(&mut self) -> Result<DynamicImage> {
-        // Byte 4 says whether the finished picture is real or only a white placeholder.
-        if self.resource(VERSION_INFO).and_then(|v| v.get(4)) == Some(&0) {
+        if !is_finished(&self.resources) {
             bail!("This file was saved without a preview. In Photoshop, turn on Maximize Compatibility and save it again.");
         }
         ensure!(self.depth == 8 || self.depth == 16, "Only 8 and 16 bit Photoshop files can be shown at full size.");

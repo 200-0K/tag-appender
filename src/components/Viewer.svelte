@@ -66,7 +66,7 @@
       </div>
       {#if file.movedFrom}
         <span class="moved" title="From {file.movedFrom}"><Icon name="moved" size={14} /> Moved</span>
-        <button class="text-button" onclick={() => app.returnFile(file.id)}>
+        <button class="text-button" onclick={() => app.returnFile(file)}>
           <Icon name="back" /> Undo move
         </button>
       {/if}
@@ -99,7 +99,14 @@
         <Icon name="open" />
       </button>
     </div>
-    <div class="stage" bind:clientWidth={width} bind:clientHeight={height}>
+    <!-- Text has the usual menu, to copy parts of it. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="stage"
+      bind:clientWidth={width}
+      bind:clientHeight={height}
+      oncontextmenu={(e) => (e.target as HTMLElement).closest('pre') || app.openMenu(e, file)}
+    >
       {#if failed !== null}
         <Details {file} message={failed} />
       {:else if file.viewer === 'picture'}

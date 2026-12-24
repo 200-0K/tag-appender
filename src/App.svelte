@@ -1,5 +1,6 @@
 <script lang="ts">
   import Dialogs from './components/Dialogs.svelte'
+  import FileMenu from './components/FileMenu.svelte'
   import FileList from './components/FileList.svelte'
   import Grid from './components/Grid.svelte'
   import Header from './components/Header.svelte'
@@ -9,6 +10,7 @@
   import { app } from './lib/app.svelte'
   import { keyName } from './lib/keys'
   import { hasLayers } from './lib/layers'
+  import { layers } from './lib/layers.svelte'
 
   /** There the system draws its own buttons over the header. */
   const mac = navigator.userAgent.includes('Mac')
@@ -51,13 +53,16 @@
       t: () => field('tags')?.focus(),
       y: () => !app.grid && app.focus.file && hasLayers(app.focus.file) && app.toggleLayers()
     }
+    const { picture } = app
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),
+      c: () => picture && app.copy(picture, layers.numbers(picture.path)),
       Delete: clearHistory,
       // The delete key of a Mac.
       Backspace: clearHistory,
       f: () => field('filter')?.focus(),
       r: app.refresh,
+      s: () => picture && app.save(picture, app.quickView(picture)),
       z: app.undo
     }
     const name = keyName(e)
@@ -67,6 +72,8 @@
     if (target.matches('input') || (name === 'Enter' && target.matches('button'))) return
     const action = ctrl && !name.startsWith('Arrow') ? withCtrl[name] : plain[name]
     // With Shift, the arrow keys belong to the player.
+    // Text that is selected is copied by the web view.
+    if (ctrl && name === 'c' && !getSelection()?.isCollapsed) return
     if (!action || e.altKey || (e.shiftKey && name.startsWith('Arrow'))) return
     e.preventDefault()
     action()
@@ -103,6 +110,7 @@
     </main>
   </div>
   <Dialogs />
+  {#if app.menu}<FileMenu menu={app.menu} close={() => (app.menu = null)} />{/if}
 {/if}
 <!-- After the header. Where both are, the last one decides whether Windows sees a button or a title bar to drag. -->
 {#if !mac}<WindowButtons />{/if}

@@ -5,7 +5,7 @@
 
 use crate::edit::Edit;
 use crate::library::{stems_in, Id, Library};
-use crate::safefs;
+use crate::safefs::{self, Stamp};
 use crate::tagfile::{self, name_from_bytes, split_name, stem_key, TagFile};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
@@ -20,9 +20,23 @@ const EXAMPLES: usize = 50;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    Write { path: PathBuf, before: Option<String>, after: String },
-    Move { from: PathBuf, to: PathBuf },
-    Recycle { path: PathBuf },
+    Write {
+        path: PathBuf,
+        before: Option<String>,
+        after: String,
+    },
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Recycle {
+        path: PathBuf,
+    },
+    /// A new file that was made from another one. The stamp is there as soon as it is written.
+    Create {
+        path: PathBuf,
+        stamp: Option<Stamp>,
+    },
 }
 
 /// Steps that succeed or fail together, and what they mean for the list.
@@ -35,6 +49,8 @@ pub struct Unit {
     pub relocated: Vec<(Id, PathBuf, bool)>,
     /// Files whose tag file may have changed.
     pub touched: Vec<PathBuf>,
+    /// The new file that this makes, and the one it is made from.
+    pub made: Option<(PathBuf, PathBuf)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -367,15 +383,15 @@ impl Destination {
     }
 }
 
-fn is_text(path: &Path) -> bool {
+pub(crate) fn is_text(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
 }
 
-fn key_of(path: &Path) -> u64 {
+pub(crate) fn key_of(path: &Path) -> u64 {
     stem_key(path.file_name().unwrap_or_default().as_encoded_bytes())
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
@@ -386,10 +402,10 @@ fn sorted(tags: &[String]) -> Vec<String> {
 }
 
 /// The longest name of a file that systems allow.
-const LONGEST_NAME: usize = 255;
+pub(crate) const LONGEST_NAME: usize = 255;
 
 /// `cat.jpg` -> `cat (2).jpg`. The end of a very long name makes room for the number, and for the name of the tag file.
-fn numbered(path: &Path, n: u32) -> PathBuf {
+pub(crate) fn numbered(path: &Path, n: u32) -> PathBuf {
     let name = path.file_name().unwrap_or_default();
     let (stem, ext) = split_name(name.as_encoded_bytes());
     let number = format!(" ({n})");
@@ -407,7 +423,7 @@ fn numbered(path: &Path, n: u32) -> PathBuf {
 }
 
 /// The start of a text that takes no more than `room`. Windows counts in UTF-16, the others in bytes.
-fn shortened(text: &str, room: usize) -> &str {
+pub(crate) fn shortened(text: &str, room: usize) -> &str {
     let mut used = 0;
     let end = text.char_indices().find(|(_, c)| {
         used += if cfg!(windows) { c.len_utf16() } else { c.len_utf8() };
@@ -506,7 +522,7 @@ impl Unit {
     }
 }
 
-fn forward(steps: &[Step]) -> Result<()> {
+pub(crate) fn forward(steps: &[Step]) -> Result<()> {
     for (at, step) in steps.iter().enumerate() {
         if let Err(e) = step.apply() {
             for done in steps[..at].iter().rev() {
@@ -539,6 +555,8 @@ pub struct Undone {
     pub left: Vec<Vec<Step>>,
     /// Where each file was last and where it is again.
     pub returned: Vec<(PathBuf, PathBuf)>,
+    /// New files that are gone again.
+    pub removed: Vec<PathBuf>,
     touched: Vec<PathBuf>,
 }
 
@@ -561,6 +579,7 @@ pub fn undo(units: &[Vec<Step>], progress: impl Fn(usize)) -> Undone {
                             None => trail.push((to.clone(), from.clone())),
                         },
                         Step::Write { path, .. } | Step::Recycle { path } => result.touched.push(path.clone()),
+                        Step::Create { path, .. } => result.removed.push(path.clone()),
                     }
                 }
                 result.touched.extend(trail.iter().flat_map(|(last, first)| [last.clone(), first.clone()]));
@@ -667,10 +686,11 @@ impl Step {
                 safefs::move_new(from, to).with_context(|| format!("Could not move {} to {}", file_name(from), to.display()))
             }
             Step::Recycle { path } => recycle(path),
+            Step::Create { path, .. } => bail!("{} has to be saved again", file_name(path)),
         }
     }
 
-    fn revert(&self) -> Result<()> {
+    pub(crate) fn revert(&self) -> Result<()> {
         match self {
             Step::Write { path, before: Some(before), after } => replace_text(path, after, before),
             Step::Write { path, before: None, after } => {
@@ -681,13 +701,14 @@ impl Step {
                 safefs::move_new(to, from).with_context(|| format!("Could not move {} back to {}", file_name(to), from.display()))
             }
             Step::Recycle { path } => restore(path),
+            Step::Create { path, stamp } => remove_created(path, stamp.as_ref()),
         }
     }
 
     /// The files it changes.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         let paths = match self {
-            Step::Write { path, .. } | Step::Recycle { path } => [Some(path), None],
+            Step::Write { path, .. } | Step::Recycle { path } | Step::Create { path, .. } => [Some(path), None],
             Step::Move { from, to } => [Some(from), Some(to)],
         };
         paths.into_iter().flatten().map(|p| p.as_path())
@@ -702,6 +723,7 @@ impl Step {
             Step::Write { path, after, .. } => fs::read_to_string(path).is_ok_and(|now| now == *after),
             Step::Move { from, to } => !from.exists() && to.exists(),
             Step::Recycle { path } => !path.exists(),
+            Step::Create { path, stamp } => stamp.as_ref().is_some_and(|s| s.fits(path)),
         }
     }
 
@@ -715,6 +737,7 @@ impl Step {
             Step::Write { path, before, after } => ("write", text(path)?, Some(serde_json::to_string(&(before, after))?)),
             Step::Move { from, to } => ("move", text(from)?, Some(text(to)?)),
             Step::Recycle { path } => ("recycle", text(path)?, None),
+            Step::Create { path, stamp } => ("create", text(path)?, Some(serde_json::to_string(stamp)?)),
         })
     }
 
@@ -727,6 +750,7 @@ impl Step {
             }
             "move" => Step::Move { from: a, to: b.into() },
             "recycle" => Step::Recycle { path: a },
+            "create" => Step::Create { path: a, stamp: serde_json::from_str(&b)? },
             other => bail!("unknown step {other}"),
         })
     }
@@ -743,9 +767,33 @@ fn replace_text(path: &Path, from: &str, to: &str) -> Result<()> {
     safefs::write_atomic(path, to.as_bytes()).with_context(|| format!("Could not write {}", file_name(path)))
 }
 
+fn to_trash(path: &Path) -> std::result::Result<(), trash::Error> {
+    #[allow(unused_mut)]
+    let mut trash = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        // The usual way there lets Finder do it, for which the system asks the user first.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    trash.delete(path)
+}
+
+/// To the Recycle Bin, because the file it was made from may be gone by now.
+fn remove_created(path: &Path, stamp: Option<&Stamp>) -> Result<()> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(());
+    }
+    anyhow::ensure!(stamp.is_some_and(|s| s.fits(path)), "{} was changed by another program in the meantime", file_name(path));
+    // Not every drive has one.
+    to_trash(path)
+        .or_else(|_| if path.exists() { fs::remove_file(path) } else { Ok(()) })
+        .with_context(|| format!("Could not remove {}", file_name(path)))
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 fn recycle(path: &Path) -> Result<()> {
-    trash::delete(path).with_context(|| format!("Could not move {} to the Recycle Bin", file_name(path)))
+    to_trash(path).with_context(|| format!("Could not move {} to the Recycle Bin", file_name(path)))
 }
 
 #[cfg(any(windows, target_os = "linux"))]

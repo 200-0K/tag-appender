@@ -30,9 +30,16 @@
     // Its button closes the panel itself. Closing it here too would make the button open it again.
     const outside = (e: Event) => [node, at?.button].some((own) => own?.contains(e.target as Node)) || close()
     const key = (e: KeyboardEvent) => {
-      if (keyName(e) !== 'Escape') return
+      const by = { ArrowDown: 1, ArrowUp: -1 }[keyName(e)]
+      if (by && !(e.target as HTMLElement).matches('input')) {
+        const items = [...node.querySelectorAll<HTMLElement>('.item:not(:disabled)')]
+        const now = items.indexOf(document.activeElement as HTMLElement)
+        // Before the first one comes the last one.
+        items.at(now < 0 && by < 0 ? -1 : (now + by) % items.length)?.focus()
+      } else if (keyName(e) === 'Escape') close()
+      else return
+      e.preventDefault()
       e.stopPropagation()
-      close()
     }
     node.querySelector<HTMLElement>('input, button')?.focus({ focusVisible: false } as FocusOptions)
     // The click that opened the panel is still on its way.
@@ -91,6 +98,9 @@
   .menu :global(.item:hover:not(:disabled)),
   .menu :global(.item:focus-visible) {
     background: var(--raise);
+  }
+  .menu :global(.item:disabled) {
+    opacity: 0.45;
   }
   .menu :global(.item > :first-child) {
     color: var(--mute);

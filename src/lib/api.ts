@@ -45,6 +45,8 @@ export interface Row {
   bookmarked: boolean
   seen: boolean
   selected: boolean
+  /** Made here and not looked at yet. */
+  new: boolean
 }
 
 export interface FileInfo extends Row {
@@ -66,6 +68,13 @@ export interface LayerRow {
   /** What cannot be drawn like Photoshop does. */
   inexact: string | null
   group: number | null
+}
+
+export interface LayerList {
+  /** From the bottom to the top. A group comes after the layers in it. */
+  rows: LayerRow[]
+  /** Whether Photoshop saved the finished picture too. */
+  finished: boolean
 }
 
 export type Size = [width: number, height: number]
@@ -109,6 +118,7 @@ export type Target =
   | { to: 'step'; by: number }
   | { to: 'at' | 'toggle' | 'range'; position: number }
   | { to: 'bookmark'; forward: boolean }
+  | { to: 'file'; path: string }
 
 /** One value for each kind of history. */
 export type History<T> = Record<'viewed' | 'moved' | 'changes' | 'bookmarks', T>
@@ -186,6 +196,22 @@ export interface Job {
   label: string
   done: number
   total: number
+  /** The numbers are hundredths of one file, not files. */
+  percent: boolean
+}
+
+/** A picture to be made from a file. */
+export interface Wanted {
+  /** Is added to the name of the file. */
+  name: string
+  format: 'png' | 'jpg'
+  /** For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture. */
+  looks: readonly number[] | null
+}
+
+export interface Saved extends Summary {
+  /** The first new file. */
+  path: string | null
 }
 
 export interface Bounds {
@@ -211,6 +237,9 @@ export interface Playing {
 /** All but the first two stay as they are for the next file. */
 export type PlayerSetting = 'pause' | 'time' | 'volume' | 'muted' | 'loop' | 'speed'
 
+/** Numbers change when files come and go, so the path goes along to be sure. */
+const known = ({ id, path }: Row) => ({ id, path })
+
 export const api = {
   boot: () => invoke<Boot>('boot'),
   setSetting: (key: string, value: unknown) => invoke<void>('set_setting', { key, value }),
@@ -227,21 +256,23 @@ export const api = {
   rows: (start: number, count: number, visible: number) => invoke<Row[]>('rows', { start, count, visible }),
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
-  setBookmark: (id: number, on: boolean) => invoke<void>('set_bookmark', { id, on }),
+  setBookmark: (file: Row, on: boolean) => invoke<void>('set_bookmark', { file: known(file), on }),
   /** How much there is from the last `minutes`, or from all time. */
   history: (minutes: number | null) => invoke<History<number>>('history', { minutes }),
   clearHistory: (what: History<boolean>, minutes: number | null) =>
     invoke<void>('clear_history', { what, minutes }),
-  readText: (id: number) => invoke<[string, boolean]>('read_text', { id }),
-  /** From the bottom to the top. A group comes after the layers in it. */
-  layers: (id: number, screen: Size) => invoke<LayerRow[]>('layers', { id, screen }),
-  openFile: (id: number, inFolder: boolean) => invoke<void>('open_file', { id, inFolder }),
+  readText: (file: Row) => invoke<[string, boolean]>('read_text', { file: known(file) }),
+  layers: (file: Row, screen: Size) => invoke<LayerList>('layers', { file: known(file), screen }),
+  openFile: (file: Row, inFolder: boolean) => invoke<void>('open_file', { file: known(file), inFolder }),
+
+  save: (file: Row, pictures: Wanted[]) => invoke<Saved>('save', { file: known(file), pictures }),
+  copy: (file: Row, looks: Wanted['looks']) => invoke<void>('copy', { file: known(file), seen: { looks } }),
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
   undoable: () => invoke<string | null>('undoable'),
   undo: () => invoke<{ label: string; errors: string[] }>('undo'),
-  returnFile: (id: number) => invoke<Summary>('return_file', { id }),
+  returnFile: (file: Row) => invoke<Summary>('return_file', { file: known(file) }),
   autoTag: () => invoke<Summary>('auto_tag'),
   cancel: () => invoke<void>('cancel'),
 
@@ -251,7 +282,7 @@ export const api = {
   deleteList: (id: number) => invoke<void>('delete_list', { id }),
   importLists: () => invoke<number | null>('import_lists'),
 
-  play: (id: number) => invoke<void>('play', { id }),
+  play: (file: Row) => invoke<void>('play', { file: known(file) }),
   playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
   playerSet: (name: PlayerSetting, value: number | boolean) => invoke<void>('player_set', { name, value }),
   stopPlayer: () => invoke<void>('stop_player'),

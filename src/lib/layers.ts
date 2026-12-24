@@ -80,6 +80,9 @@ export const change = (looks: readonly Look[], picks: Picks, to: Partial<Look>):
 export const same = (a: readonly Look[], b: readonly Look[]) =>
   a.length === b.length && a.every((l, at) => l.visible === b[at]!.visible && l.opacity === b[at]!.opacity)
 
+/** What it takes to draw them. */
+export const numbers = (looks: readonly Look[]) => looks.map((l) => (l.visible ? l.opacity : 0))
+
 /** The numbers of the layers as they are listed, from the top to the bottom, without what is in closed groups. */
 export const listed = (rows: readonly LayerRow[], closed: Picks): number[] =>
   rows

@@ -38,6 +38,16 @@ fn main() {
     time("count tagged", &mut || {
         std::hint::black_box(library.count(TAGGED));
     });
+    let mut filter = Filter::default();
+    let mut nth = 0;
+    time("list a new file", &mut || {
+        nth += 1;
+        library.insert(&[(len as u32 / 2, format!("{}/new {nth}.png", args[0]).into())], &mut filter);
+    });
+    let new = library.len() as u32 - 1;
+    time("and remove it", &mut || {
+        library.remove(&[new], &mut filter);
+    });
     let edit = |n: usize| Request {
         ids: (0..n as u32).collect(),
         edit: Some(Edit::Set { on: vec!["x".into()], keep: vec![] }),

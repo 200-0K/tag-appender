@@ -87,6 +87,8 @@ fn main() {
             commands::undoable,
             commands::undo,
             commands::return_file,
+            commands::save,
+            commands::copy,
             commands::auto_tag,
             commands::cancel,
             commands::edit_list,

@@ -21,7 +21,11 @@
   <Files height={() => 44} label="Files">
     {#snippet item(file, position)}
       {const current = $derived(position === app.focus.position)}
-      <div class={['row', { current, seen: file.seen && !current }]}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class={['row', { current, seen: file.seen && !current }]}
+        oncontextmenu={(e) => app.openMenu(e, file)}
+      >
         <button role="option" aria-selected={current} title={file.path} onclick={(e) => click(e, position)}>
           <span class="picture"><Thumbnail {file} crop /></span>
           <span class="text">
@@ -39,7 +43,7 @@
             <Icon name={file.bookmarked ? 'bookmarked' : 'bookmark'} size={14} />
           </button>
           {#if file.moved}
-            <button class="icon-button" title="Undo move" onclick={() => app.returnFile(file.id)}>
+            <button class="icon-button" title="Undo move" onclick={() => app.returnFile(file)}>
               <Icon name="back" size={14} />
             </button>
           {/if}

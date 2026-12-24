@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
-use tag_core::library::{self, mark, Filter, Id, Library};
+use tag_core::library::{self, mark, Filter, Id, Library, Shift};
 use tag_core::ops::Journey;
 use tag_core::store::{History, Store, Workspace};
 use tauri::{AppHandle, Emitter, Manager};
@@ -27,6 +27,8 @@ pub struct App {
     /// Counts selections, so that reading the tags of an outdated one stops early.
     pub selection: AtomicU64,
     pub media: Arc<Media>,
+    /// Kept, because on Linux what was copied is gone together with it.
+    pub clipboard: Mutex<Option<arboard::Clipboard>>,
 }
 
 /// The opened folder as it is being looked at.
@@ -41,9 +43,19 @@ pub struct View {
     /// The file the workspace was left at, until the scan finds it.
     wanted: Option<PathBuf>,
     pub scanning: bool,
-    /// Files renamed or moved during the scan, which later results of the scan do not know about.
-    relocated: Vec<Journey>,
+    /// What happened to files during the scan, which later results of the scan do not know about.
+    news: Vec<News>,
     unreadable: Vec<String>,
+}
+
+enum News {
+    Went(Journey),
+    /// A new file and the one it was made from.
+    Came {
+        from: PathBuf,
+        path: PathBuf,
+    },
+    Gone(PathBuf),
 }
 
 #[derive(Serialize, Clone)]
@@ -62,6 +74,8 @@ struct JobInfo<'a> {
     label: &'a str,
     done: usize,
     total: usize,
+    /// The numbers are hundredths of one file, not files.
+    percent: bool,
 }
 
 impl App {
@@ -77,6 +91,7 @@ impl App {
             cancel_scan: Mutex::default(),
             selection: AtomicU64::new(0),
             media: Media::start(),
+            clipboard: Mutex::default(),
         }
     }
 
@@ -149,14 +164,33 @@ impl App {
         if cancel.load(Relaxed) {
             return;
         }
-        for Journey { from, to, .. } in &view.relocated {
-            if let Some(id) = found.find(from) {
-                found.relocate(&[(id, to.clone())]);
-                found.refresh_tagged(to);
+        for news in &view.news {
+            match news {
+                News::Went(Journey { from, to, .. }) => {
+                    if let Some(id) = found.find(from) {
+                        found.relocate(&[(id, to.clone())]);
+                        found.refresh_tagged(to);
+                    }
+                }
+                News::Came { from, path } => {
+                    if let (Some(id), None) = (found.find(from), found.find(path)) {
+                        found.insert(&[(id, path.clone())], &mut Filter::default());
+                    }
+                }
+                News::Gone(path) => {
+                    if let Some(id) = found.find(path) {
+                        found.remove(&[id], &mut Filter::default());
+                    }
+                }
             }
         }
         let _ = self.store().mark(&mut found);
         found.adopt(&view.library);
+        if let Some(only) = view.filter.only.take() {
+            // The files have other places now.
+            let now = |id: &Id| view.library.path(*id).and_then(|p| found.find(&p));
+            view.filter.only = Some(only.iter().filter_map(now).collect());
+        }
         let cursor = view.cursor.and_then(|id| view.library.path(id)).and_then(|p| found.find(&p));
         found.set_filter(&view.filter);
         view.cursor = cursor;
@@ -192,7 +226,7 @@ impl App {
         let mut view = self.view();
         self.store().mark_moved(view.library_mut(), &journeys)?;
         if view.scanning {
-            view.relocated.extend(journeys);
+            view.news.extend(journeys.into_iter().map(News::Went));
         }
         Ok(())
     }
@@ -261,6 +295,42 @@ impl View {
         Arc::make_mut(&mut self.library)
     }
 
+    /// Lists new files after the ones they were made from.
+    pub fn add(&mut self, made: &[(PathBuf, PathBuf)]) {
+        let new: Vec<_> = made.iter().filter_map(|(from, path)| Some((self.library.find(from)?, path.clone()))).collect();
+        self.shift(0, |library, filter| library.insert(&new, filter));
+        if self.scanning {
+            self.news.extend(made.iter().cloned().map(|(from, path)| News::Came { from, path }));
+        }
+    }
+
+    /// Takes files off the list that are gone.
+    pub fn remove(&mut self, paths: &[PathBuf]) {
+        let ids: Vec<Id> = paths.iter().filter_map(|p| self.library.find(p)).collect();
+        self.shift(ids.len(), |library, filter| library.remove(&ids, filter));
+        if self.scanning {
+            self.news.extend(paths.iter().cloned().map(News::Gone));
+        }
+    }
+
+    fn shift(&mut self, gone: usize, change: impl FnOnce(&mut Library, &mut Filter) -> Shift) {
+        let place = self.cursor.and_then(|id| self.library.view_position(id));
+        // The file on screen, and the ones before it in case it goes. A new file comes after its original.
+        let near: Vec<Id> =
+            place.into_iter().flat_map(|at| (0..=at).rev().take(gone + 1)).filter_map(|at| self.library.view_id(at)).collect();
+        let first = self.library.view_id(self.anchor);
+        let mut filter = std::mem::take(&mut self.filter);
+        let shift = change(self.library_mut(), &mut filter);
+        self.filter = filter;
+        let position = |id: Id| shift.now(id).and_then(|id| self.library.view_position(id));
+        self.anchor = first.and_then(position).unwrap_or_default();
+        self.cursor = self.cursor.and_then(|id| shift.now(id));
+        if self.cursor.is_none() {
+            let next = near.into_iter().find_map(|id| shift.now(id)).or_else(|| self.library.view_id(0));
+            next.into_iter().for_each(|id| self.look_at(id));
+        }
+    }
+
     /// Selects one file and nothing else.
     pub fn look_at(&mut self, id: Id) {
         self.wanted = None;
@@ -299,6 +369,18 @@ pub struct Job<'a> {
 impl Job<'_> {
     /// Reports progress at most ten times a second, and not at all for quick tasks.
     pub fn progress(&self, done: usize, total: usize) {
+        self.tell(done, total, false);
+    }
+
+    /// The same for files that take long, with how much of the current one is done.
+    pub fn part(&self, file: usize, files: usize, share: f64) {
+        match files {
+            1 => self.tell((share * 100.0) as usize, 100, true),
+            _ => self.tell(file, files, false),
+        }
+    }
+
+    fn tell(&self, done: usize, total: usize, percent: bool) {
         let done = self.at.fetch_max(done, Relaxed).max(done);
         let now = self.started.elapsed().as_millis() as u64;
         let last = self.last.load(Relaxed);
@@ -307,7 +389,7 @@ impl Job<'_> {
         }
         if self.last.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
             self.shown.store(true, Relaxed);
-            let _ = self.app.handle.emit("job", Some(JobInfo { label: self.label, done, total }));
+            let _ = self.app.handle.emit("job", Some(JobInfo { label: self.label, done, total, percent }));
         }
     }
 }

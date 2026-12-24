@@ -1,6 +1,7 @@
 <!-- The layers of a Photoshop file. They can be hidden, shown and made fainter, but the file stays as it is. -->
 <script lang="ts">
   import type { FileInfo, Size } from '../lib/api'
+  import { app } from '../lib/app.svelte'
   import { count, depth, fromPercent, missing, note, percent, seen } from '../lib/layers'
   import { layers } from '../lib/layers.svelte'
   import Icon from './Icon.svelte'
@@ -15,7 +16,9 @@
   const path = $derived(file.path)
   const shown = $derived(seen(layers.rows, layers.looks))
   const total = $derived(count(layers.rows, layers.looks))
-  const problem = $derived(layers.isChanged ? note(layers.rows, layers.looks) : null)
+  /** Whether they are drawn here, instead of Photoshop's own picture. */
+  const drawn = $derived(layers.isChanged || !layers.finished)
+  const problem = $derived(drawn ? note(layers.rows, layers.looks) : null)
   const picked = $derived([...layers.picks])
   const allHidden = $derived(picked.every((at) => !layers.looks[at]!.visible))
 
@@ -64,6 +67,10 @@
       <div
         class={['layer', { picked: layers.picks.has(at), faint: !shown[at] }]}
         style:--depth={depth(layers.rows, at)}
+        oncontextmenu={(e) => {
+          if (!layers.picks.has(at)) layers.pick(at)
+          app.openMenu(e, file, layers.picks)
+        }}
       >
         <button
           class="eye"
@@ -99,7 +106,7 @@
             {#key layers.path}<LayerPicture {file} {screen} layer={at} />{/key}
           {/if}
           <span class="ellipsis" dir="auto">{name}</span>
-          {#if inexact && shown[at] && layers.isChanged}
+          {#if inexact && shown[at] && drawn}
             <span class="warning" title={missing(inexact).text}><Icon name="warning" size={14} /></span>
           {/if}
           {#if percent(opacity) < 100}<span class="mute numbers">{percent(opacity)}%</span>{/if}

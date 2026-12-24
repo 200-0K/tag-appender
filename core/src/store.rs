@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const HISTORY_KEPT: i64 = 200;
@@ -482,6 +482,27 @@ impl Store {
             }
             Ok(id)
         })
+    }
+
+    /// Forgets what was noted about files that are gone. New ones may get the same names.
+    pub fn forget_files(&mut self, paths: &[PathBuf]) -> Result<()> {
+        self.in_transaction(|tx| {
+            for path in paths.iter().map(|p| p.to_string_lossy()) {
+                tx.execute("DELETE FROM viewed WHERE path = ?", [&path])?;
+                tx.execute("DELETE FROM bookmark WHERE path = ?", [&path])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Replaces the first step of a unit, once more is known about it.
+    pub fn note_step(&self, id: i64, unit: usize, step: &Step) -> Result<()> {
+        let (kind, a, b) = step.to_row()?;
+        self.db.execute(
+            "UPDATE step SET kind = ?, a = ?, b = ? WHERE operation_id = ? AND unit = ? AND seq = 0",
+            params![kind, a, b, id, unit as i64],
+        )?;
+        Ok(())
     }
 
     /// Forgets the units that did not happen and makes the rest undoable.

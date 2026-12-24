@@ -3,7 +3,7 @@
 use super::blend::Blend;
 use super::zipped::Zipped;
 use super::{stamp, Area, Channel, Layer, Layers, Mask, Rows, What, DEEPEST};
-use crate::preview::psd::{find_resource, number, take, COLOUR_PROFILE, CUT_SHORT, MAX_PIXELS};
+use crate::preview::psd::{find_resource, is_finished, number, take, COLOUR_PROFILE, CUT_SHORT, MAX_PIXELS};
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
@@ -41,7 +41,8 @@ impl Layers {
         let (layers, roots) = arrange(r, records, big)?;
         ensure!(!layers.is_empty(), "This file has no layers.");
         let size = (width as u32, height as u32);
-        Ok(Layers { path: path.to_owned(), stamp, size, depth, mode, profile, layers, roots })
+        let finished = is_finished(&resources);
+        Ok(Layers { path: path.to_owned(), stamp, size, finished, depth, mode, profile, layers, roots })
     }
 }
 

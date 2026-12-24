@@ -5,6 +5,8 @@
   import bolt from '@tabler/icons/outline/bolt.svg?raw'
   import bookmark from '@tabler/icons/outline/bookmark.svg?raw'
   import check from '@tabler/icons/outline/check.svg?raw'
+  import copy from '@tabler/icons/outline/copy.svg?raw'
+  import save from '@tabler/icons/outline/device-floppy.svg?raw'
   import down from '@tabler/icons/outline/chevron-down.svg?raw'
   import left from '@tabler/icons/outline/chevron-left.svg?raw'
   import right from '@tabler/icons/outline/chevron-right.svg?raw'
@@ -13,6 +15,7 @@
   import shown from '@tabler/icons/outline/eye.svg?raw'
   import hidden from '@tabler/icons/outline/eye-off.svg?raw'
   import document from '@tabler/icons/outline/file-text.svg?raw'
+  import files from '@tabler/icons/outline/files.svg?raw'
   import other from '@tabler/icons/outline/file.svg?raw'
   import filter from '@tabler/icons/outline/filter-2.svg?raw'
   import folder from '@tabler/icons/outline/folder.svg?raw'
@@ -52,9 +55,11 @@
     bookmarked,
     check,
     close,
+    copy,
     document,
     down,
     edit,
+    files,
     filter,
     folder,
     grid,
@@ -78,6 +83,7 @@
     reset,
     restore,
     right,
+    save,
     search,
     settings,
     shown,

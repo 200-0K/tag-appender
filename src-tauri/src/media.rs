@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 use std::{io, thread};
+use tag_core::export::Seen;
 use tag_core::formats;
 use tag_core::preview::layers::{Area, Layers, Look, OnScreen};
 use tag_core::preview::{self, Picture, View, Whole};
@@ -286,6 +287,19 @@ impl Media {
         Ok(whole)
     }
 
+    /// Lets something be done with every pixel of what is seen. `looks` are for the layers of a Photoshop file.
+    pub fn seen<T>(
+        &self,
+        path: &Path,
+        looks: Option<&[Look]>,
+        task: impl FnOnce(Seen) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        match looks {
+            Some(looks) => task(Seen::Layers(&self.layers(path, None)?.all, looks)),
+            None => task(Seen::Picture(&*self.whole(path)?)),
+        }
+    }
+
     fn is_on_screen(&self, path: &Path) -> bool {
         self.queue.lock().unwrap().wanted.first().is_some_and(|w| w == path)
     }
@@ -340,7 +354,7 @@ pub fn answer<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec
     };
     let query = request.uri().query().and_then(|q| q.split_once('=')).map_or("", |(_, numbers)| numbers);
     let numbers: Vec<u32> = query.split(',').filter_map(|n| n.parse().ok()).collect();
-    let looks = |numbers: &[u32]| numbers.iter().map(|n| Look { visible: *n > 0, opacity: (*n).min(255) as u8 }).collect();
+    let looks = |numbers: &[u32]| numbers.iter().map(|n| Look::from((*n).min(255) as u8)).collect();
     let kind = match (kind, numbers.as_slice()) {
         ("file", _) => {
             let range = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_owned);

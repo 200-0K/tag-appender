@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Row } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import Badges from './Badges.svelte'
   import Empty from './Empty.svelte'
@@ -7,6 +8,12 @@
   import Thumbnail from './Thumbnail.svelte'
 
   let { columns = $bindable(1) }: { columns?: number } = $props()
+
+  /** Like in other programs, a right click selects a file that is not selected yet. */
+  function menu(e: MouseEvent, file: Row, position: number) {
+    if (!file.selected) app.go({ to: 'at', position })
+    app.openMenu(e, file)
+  }
 
   function click(e: MouseEvent, position: number) {
     if (e.shiftKey) app.go({ to: 'range', position })
@@ -29,6 +36,7 @@
           title={file.path}
           onclick={(e) => click(e, position)}
           ondblclick={() => app.showGrid(false)}
+          oncontextmenu={(e) => menu(e, file, position)}
         >
           <span class="picture"><Thumbnail {file} icon={28} /></span>
           <span class="caption">

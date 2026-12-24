@@ -212,3 +212,41 @@ export function layeredPsd(width, height, layers, finished = [255, 255, 255]) {
     })()
   ])
 }
+
+/** Reads a PNG with 8 bits for each colour, to look at single pixels of it. */
+export function readPng(file) {
+  const [width, height] = [file.readUInt32BE(16), file.readUInt32BE(20)]
+  const size = { 2: 3, 6: 4 }[file[25]]
+  const parts = []
+  for (let at = 8; at < file.length; at += 12 + file.readUInt32BE(at)) {
+    if (file.toString('latin1', at + 4, at + 8) === 'IDAT') {
+      parts.push(file.subarray(at + 8, at + 8 + file.readUInt32BE(at)))
+    }
+  }
+  const packed = zlib.inflateSync(Buffer.concat(parts))
+  const row = width * size
+  const all = Buffer.alloc(row * height)
+  for (let y = 0; y < height; y++) {
+    const filter = packed[y * (row + 1)]
+    for (let x = 0; x < row; x++) {
+      const at = y * row + x
+      const left = x < size ? 0 : all[at - size]
+      const up = y === 0 ? 0 : all[at - row]
+      const corner = x < size || y === 0 ? 0 : all[at - row - size]
+      const nearest = [left, up, corner]
+        .map((v) => [Math.abs(left + up - corner - v), v])
+        .reduce((best, next) => (next[0] < best[0] ? next : best))[1]
+      const guess = [0, left, up, (left + up) >> 1, nearest][filter]
+      all[at] = packed[y * (row + 1) + 1 + x] + guess
+    }
+  }
+  return {
+    width,
+    height,
+    /** The colour at a place, which is given from 0 to 1. */
+    at: (x, y) => {
+      const from = Math.floor(y * height) * row + Math.floor(x * width) * size
+      return [...all.subarray(from, from + size)]
+    }
+  }
+}

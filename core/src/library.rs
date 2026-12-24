@@ -27,6 +27,8 @@ pub mod mark {
     /// Looked at, now or earlier. Like the marks above except for tags, this comes from the store.
     pub const SEEN: u8 = 8;
     pub const SELECTED: u8 = 16;
+    /// Made here since the folder was opened.
+    pub const NEW: u8 = 32;
 }
 use mark::*;
 
@@ -84,6 +86,8 @@ pub struct Row {
     pub bookmarked: bool,
     pub seen: bool,
     pub selected: bool,
+    /// Made here and not looked at yet.
+    pub new: bool,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -140,11 +144,11 @@ impl Library {
         }
     }
 
-    /// Takes over the selection of an earlier, less complete version of this list.
+    /// Takes over the selection and what is new from an earlier, less complete version of this list.
     pub fn adopt(&mut self, earlier: &Library) {
-        for id in earlier.marked(SELECTED) {
+        for id in earlier.marked(SELECTED | NEW) {
             if let Some(here) = earlier.path(id).and_then(|p| self.find(&p)) {
-                self.set(here, SELECTED, true);
+                self.entries[here as usize].flags |= earlier.entries[id as usize].flags & (SELECTED | NEW);
             }
         }
     }
@@ -189,6 +193,7 @@ impl Library {
             bookmarked: is(BOOKMARKED),
             seen: is(SEEN),
             selected: is(SELECTED),
+            new: is(NEW) && !is(SEEN),
         })
     }
 
@@ -218,7 +223,7 @@ impl Library {
 
     /// Updates the tagged mark of every file that uses this tag file, from what is on disk.
     pub fn refresh_tagged(&mut self, file: &Path) {
-        let tagged = fs::metadata(crate::tagfile::path_for(file)).is_ok_and(|m| m.len() > 0);
+        let tagged = has_tags(file);
         for id in self.sharing(file) {
             self.set(id, TAGGED, tagged);
         }
@@ -256,20 +261,74 @@ impl Library {
     /// Records files that now have another path. They keep their place in the list.
     pub fn relocate(&mut self, changes: &[(Id, PathBuf)]) {
         for (id, path) in changes {
-            let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { continue };
-            if *id as usize >= self.entries.len() {
-                continue;
+            if (*id as usize) < self.entries.len() {
+                let entry = self.entry(path);
+                let e = &mut self.entries[*id as usize];
+                *e = Entry { flags: e.flags, ..entry };
             }
-            let dir = self.dir_id(parent);
-            let bytes = name.as_encoded_bytes();
-            let name_at = self.names.len() as u32;
-            self.names.extend_from_slice(bytes);
-            let e = &mut self.entries[*id as usize];
-            (e.name_at, e.name_len, e.dir, e.stem) = (name_at, bytes.len() as u16, dir, stem_key(bytes));
         }
         if !changes.is_empty() {
             self.index_stems();
         }
+    }
+
+    /// Lists new files, each right after the one it was made from.
+    pub fn insert(&mut self, new: &[(Id, PathBuf)], filter: &mut Filter) -> Shift {
+        let mut new: Vec<_> = new.iter().filter(|(after, _)| (*after as usize) < self.entries.len()).collect();
+        new.sort_by_key(|(after, _)| *after);
+        let old = std::mem::take(&mut self.entries);
+        self.entries.reserve_exact(old.len() + new.len());
+        let mut copied = 0;
+        for (after, path) in &new {
+            let next = *after as usize + 1;
+            self.entries.extend_from_slice(&old[copied..next]);
+            copied = next;
+            let flags = NEW | if has_tags(path) { TAGGED } else { 0 };
+            let entry = Entry { flags, ..self.entry(path) };
+            self.entries.push(entry);
+        }
+        self.entries.extend_from_slice(&old[copied..]);
+
+        // They have the tags of the originals, so a filter for a tag takes both.
+        let ids = new.iter().zip(1..).map(|((after, _), nth)| (*after, after + nth));
+        let also: Vec<Id> =
+            ids.filter(|(after, _)| filter.only.as_ref().is_some_and(|o| o.contains(after))).map(|i| i.1).collect();
+        let shift = Shift { places: new.iter().map(|(after, _)| *after).collect(), gone: false };
+        self.shifted(&shift, also, filter);
+        shift
+    }
+
+    /// Takes files off the list.
+    pub fn remove(&mut self, ids: &[Id], filter: &mut Filter) -> Shift {
+        let mut places: Vec<Id> = ids.iter().copied().filter(|id| (*id as usize) < self.entries.len()).collect();
+        places.sort_unstable();
+        places.dedup();
+        let (mut at, mut next) = (0, 0);
+        self.entries.retain(|_| {
+            let gone = places.get(next) == Some(&at);
+            (at, next) = (at + 1, next + usize::from(gone));
+            !gone
+        });
+        let shift = Shift { places, gone: true };
+        self.shifted(&shift, vec![], filter);
+        shift
+    }
+
+    fn shifted(&mut self, shift: &Shift, also: Vec<Id>, filter: &mut Filter) {
+        self.index_stems();
+        if let Some(only) = &mut filter.only {
+            *only = only.iter().filter_map(|id| shift.now(*id)).chain(also).collect();
+        }
+        self.set_filter(filter);
+    }
+
+    fn entry(&mut self, path: &Path) -> Entry {
+        let dir = self.dir_id(path.parent().unwrap_or(Path::new("")));
+        let name = path.file_name().unwrap_or_default().as_encoded_bytes();
+        let name_at = self.names.len() as u32;
+        self.names.extend_from_slice(name);
+        let kind = formats::of(split_name(name).1).0;
+        Entry { stem: stem_key(name), name_at, dir, name_len: name.len() as u16, kind, flags: 0 }
     }
 
     fn dir_id(&mut self, dir: &Path) -> u32 {
@@ -329,6 +388,29 @@ impl Library {
         self.index_stems();
         self
     }
+}
+
+/// Where files are in the list after others came or went.
+pub struct Shift {
+    /// In order: the files that are gone, or those that new ones came after.
+    places: Vec<Id>,
+    gone: bool,
+}
+
+impl Shift {
+    /// `None` if the file is gone.
+    pub fn now(&self, id: Id) -> Option<Id> {
+        let before = self.places.partition_point(|place| *place < id) as Id;
+        match self.gone {
+            true if self.places.get(before as usize) == Some(&id) => None,
+            true => Some(id - before),
+            false => Some(id + before),
+        }
+    }
+}
+
+fn has_tags(file: &Path) -> bool {
+    fs::metadata(crate::tagfile::path_for(file)).is_ok_and(|m| m.len() > 0)
 }
 
 fn contains(name: &[u8], folded: &str) -> bool {

@@ -1,6 +1,7 @@
 //! Photoshop files made here, with one colour for each layer.
 
 use std::path::PathBuf;
+use tag_core::export::{Format, Seen};
 use tag_core::preview::layers::{Area, Layers, Look, OnScreen, What};
 use tempfile::TempDir;
 
@@ -308,6 +309,19 @@ fn each_layer_has_a_little_picture() {
     assert!(little(2, (2, 2)).is_none(), "a group");
     assert!(little(3, (2, 2)).is_none(), "outside of the picture");
     assert!(on.little(100, (2, 2)).is_err());
+}
+
+#[test]
+fn what_is_seen_can_be_saved() {
+    let (_file, layers) = open(&[layer("sky", ALL, GREY), layer("sun", LEFT, RED)]);
+    let only_sun: Vec<Look> = [false, true].map(|visible| Look { visible, opacity: 255 }).into();
+    let seen = Seen::Layers(&layers, &only_sun);
+    let mut png = vec![];
+    seen.write(Format::Png, &mut png, &|_, _| Ok(())).unwrap();
+    let image = image::load_from_memory(&png).unwrap().into_rgba8();
+    assert_eq!((image[(1, 1)].0, image[(6, 2)].0), (RED, [0; 4]), "as large as the whole picture");
+    assert_eq!(image, layers.draw(&only_sun, ALL).unwrap());
+    assert_eq!(image, seen.pixels(&|_, _| Ok(())).unwrap());
 }
 
 #[test]

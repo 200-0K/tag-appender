@@ -5,10 +5,10 @@
 
   const close = () => (app.toast = null)
 
-  function undo() {
-    const undo = app.toast?.undo
+  function act(what: 'undo' | 'show') {
+    const action = app.toast?.[what]
     close()
-    undo?.()
+    action?.()
   }
 </script>
 
@@ -25,8 +25,11 @@
           Details
         </button>
       {/if}
+      {#if toast.show}
+        <button class="text-button action" onclick={() => act('show')}>Show</button>
+      {/if}
       {#if toast.undo}
-        <button class="text-button undo" onclick={undo}>Undo</button>
+        <button class="text-button action" onclick={() => act('undo')}>Undo</button>
       {/if}
       <button class="icon-button" title="Hide this message" onclick={close}>
         <Icon name="close" size={14} />
@@ -65,7 +68,7 @@
     overflow-wrap: anywhere;
     white-space: pre-line;
   }
-  .undo {
+  .action {
     color: var(--blue);
     font-weight: 600;
   }

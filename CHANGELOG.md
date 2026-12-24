@@ -1,5 +1,12 @@
 # Changes
 
+## 3.1.0
+
+- **Layers of Photoshop files** beside the picture: show, hide, or fade any of them. The file itself stays as it is.
+- **Save and copy with a right click**: a picture, what you see of a Photoshop file, or some of its layers, in one PNG or in one for each. The new file is put beside the original and gets its tags.
+- **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
+- A filter by tags stays correct when it is set while a folder is still being read.
+
 ## 3.0.0
 
 A new app, written from scratch. Your tag files stay as they are, and your workspaces and tag lists come along.

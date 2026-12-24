@@ -41,7 +41,9 @@
       <div class="bar">
         <i class="busy" style:width="{(app.job.done / Math.max(1, app.job.total)) * 100}%"></i>
       </div>
-      <span class="mute">{number(app.job.done)} of {number(app.job.total)}</span>
+      <span class="mute">
+        {app.job.percent ? `${app.job.done}%` : `${number(app.job.done)} of ${number(app.job.total)}`}
+      </span>
       <button class="text-button" onclick={api.cancel}>Cancel</button>
     {:else if total > 0}
       <span>{number(app.library.tagged)} of {number(total)} tagged</span>

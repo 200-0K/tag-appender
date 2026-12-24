@@ -4,14 +4,20 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use tag_core::create;
 use tag_core::edit::Edit;
 use tag_core::library::{
-    mark::{self, TAGGED},
-    scan, Id, Library,
+    mark::{self, SEEN, TAGGED},
+    scan, Filter, Id, Library,
 };
 use tag_core::ops::{self, Clash, Plan, Request, Shared, Step, Unit};
+use tag_core::safefs::Stamp;
 use tag_core::store::Store;
 use tag_core::tagfile::split;
+
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap().to_str().unwrap().to_owned()
+}
 
 struct World {
     root: PathBuf,
@@ -102,6 +108,26 @@ impl World {
         let mut all = BTreeMap::new();
         walk(&self.root, &self.root, &mut all);
         all
+    }
+
+    /// Makes new files with their own name as the content, and lists them.
+    fn save(&mut self, original: &str, new: &[(&str, &'static str)]) -> i64 {
+        let new: Vec<_> = new.iter().map(|(more, extension)| (more.to_string(), *extension)).collect();
+        let mut units = create::plan(&self.library, &self.root.join(original), &new).unwrap();
+        let id = self.store.begin_operation("test", &units).unwrap();
+        let names: Vec<String> = units.iter().map(|u| name_of(&u.made.as_ref().unwrap().1)).collect();
+        let write = |at: usize, to: &Path| Ok(fs::write(to, &names[at])?);
+        let outcome = create::run(&mut units, &AtomicBool::new(false), write, |at, step| self.store.note_step(id, at, step));
+        assert_eq!(outcome.failed, []);
+        self.store.finish_operation(id, &[]).unwrap();
+        let made: Vec<_> = units.into_iter().filter_map(|u| u.made).collect();
+        let made: Vec<_> = made.into_iter().map(|(from, to)| (self.library.find(&from).unwrap(), to)).collect();
+        self.library.insert(&made, &mut Filter::default());
+        id
+    }
+
+    fn listed(&self) -> Vec<String> {
+        self.library.rows(0, 100).into_iter().map(|r| r.name).collect()
     }
 
     #[track_caller]
@@ -382,6 +408,7 @@ fn a_crash_at_any_step_can_be_undone() {
                 Step::Write { path, after, .. } => fs::write(path, after).unwrap(),
                 Step::Move { from, to } => fs::rename(from, to).unwrap(),
                 Step::Recycle { path } => fs::remove_file(path).unwrap(),
+                Step::Create { .. } => unreachable!("nothing is made here"),
             }
         }
         // Files it was still writing, in both folders, and similar ones that are none of its business.
@@ -507,4 +534,155 @@ fn files_come_back_from_the_recycle_bin_whatever_the_folder_is_called() {
     let op = w.run(&Request { clash: Some(Clash::Replace), ..w.request(&["cat.jpg"], Some("m"), true) });
     w.undo(op);
     w.expect(&start);
+}
+
+#[test]
+#[ignore = "touches the Recycle Bin"]
+fn a_new_file_has_its_own_name_and_the_tags_of_the_original() {
+    let mut w = World::new(&["夏の夜.psd", "夏の夜.txt=海, ポスター", "z.jpg"]);
+    let first = w.save("夏の夜.psd", &[("Луна", "png"), ("قمر", "png")]);
+    let second = w.save("夏の夜.psd", &[("Луна", "png")]);
+    let after = [
+        "夏の夜.psd",
+        "夏の夜.txt=海, ポスター",
+        "夏の夜 - Луна.png",
+        "夏の夜 - Луна.txt=海, ポスター",
+        "夏の夜 - قمر.png",
+        "夏の夜 - قمر.txt=海, ポスター",
+        "z.jpg",
+    ];
+    w.expect(&[after.as_slice(), &["夏の夜 - Луна (2).png", "夏の夜 - Луна (2).txt=海, ポスター"]].concat());
+    assert_eq!(w.listed(), ["z.jpg", "夏の夜.psd", "夏の夜 - Луна (2).png", "夏の夜 - Луна.png", "夏の夜 - قمر.png"]);
+    let row = w.library.row(2).unwrap();
+    assert!(row.new && row.tagged && !row.seen);
+    w.library.set(2, SEEN, true);
+    assert!(!w.library.row(2).unwrap().new);
+
+    w.undo(second);
+    w.expect(&after);
+    w.undo(first);
+    w.expect(&["夏の夜.psd", "夏の夜.txt=海, ポスター", "z.jpg"]);
+}
+
+#[test]
+fn a_new_file_never_shares_a_tag_file_or_replaces_anything() {
+    let taken = ["cat.jpg", "cat - copy.gif", "cat - copy (2).txt=notes\nhere", "cat - copy (3).png=mine"];
+    let mut w = World::new(&taken);
+    w.save("cat.jpg", &[("copy", "png"), ("copy", "png")]);
+    w.expect(&[taken.as_slice(), &["cat - copy (4).png", "cat - copy (5).png"]].concat());
+
+    // Notes are not tags, and the tags of a text file have no place.
+    let start = ["a.jpg", "a.txt=notes\nhere", "b.txt=x,y", "c.jpg", "c.txt= "];
+    let mut w = World::new(&start);
+    w.save("a.jpg", &[("1", "png")]);
+    w.save("b.txt", &[("1", "png")]);
+    w.save("c.jpg", &[("1", "png")]);
+    w.expect(&[start.as_slice(), &["a - 1.png", "b - 1.png", "c - 1.png"]].concat());
+}
+
+#[test]
+fn any_name_of_a_layer_makes_a_name_of_a_file() {
+    let long = format!("{}.psd", "あ".repeat(if cfg!(windows) { 250 } else { 80 }));
+    let mut w = World::new(&["a.psd", &long]);
+    let names = ["Front/Back", "12:30 \\ \"Big\"?", " two\rlines\t", "end...", "<>*", "\0", "🌙 Ay", "v1.5"];
+    w.save("a.psd", &names.map(|n| (n, "png")));
+    w.save(&long, &[(&"ж".repeat(300), "png"), (&"ж".repeat(300), "png")]);
+    let made: Vec<String> = w.files().into_keys().filter(|n| n.starts_with("a - ")).collect();
+    let expected = ["12-30 - Big", "Front-Back", "copy (2)", "copy", "end", "two lines", "v1.5", "🌙 Ay"];
+    assert_eq!(made, expected.map(|n| format!("a - {n}.png")));
+    let long: Vec<String> = w.files().into_keys().filter(|n| n.starts_with('あ') && n.ends_with(".png")).collect();
+    assert_eq!(long.len(), 2, "{long:?}");
+    assert!(long.iter().all(|n| n.contains("ああ - жж")), "both parts can still be seen: {long:?}");
+}
+
+#[test]
+#[ignore = "touches the Recycle Bin"]
+fn undo_leaves_a_new_file_alone_that_was_changed_since() {
+    let start = ["cat.jpg", "cat.txt=a"];
+    let mut w = World::new(&start);
+    let saved = w.save("cat.jpg", &[("copy", "png")]);
+    let new = w.root.join("cat - copy.png");
+    fs::write(&new, "painted over").unwrap();
+    let undone = ops::undo(&w.store.operation(saved).unwrap(), |_| {});
+    assert_eq!(undone.failed, ["cat - copy.png was changed by another program in the meantime"]);
+    w.expect(&[start.as_slice(), &["cat - copy.png=painted over", "cat - copy.txt=a"]].concat());
+
+    // One that is gone already is no problem.
+    fs::remove_file(new).unwrap();
+    w.undo(saved);
+    w.expect(&start);
+}
+
+#[test]
+#[ignore = "touches the Recycle Bin"]
+fn a_crash_while_saving_can_be_undone() {
+    let start = ["cat.jpg", "cat.txt=a"];
+    for crash_after in 0..=4 {
+        let mut w = World::new(&start);
+        let mut units = create::plan(&w.library, &w.root.join("cat.jpg"), &[("1".into(), "png")]).unwrap();
+        let id = w.store.begin_operation("test", &units).unwrap();
+        let done = |step| crash_after >= step;
+        let (new, half) = (w.root.join("cat - 1.png"), w.root.join(format!(".tag-appender-{}-9.tmp", std::process::id())));
+        if done(1) {
+            fs::write(&half, "all").unwrap();
+        }
+        if done(2) {
+            units[0].steps[0] = Step::Create { path: new.clone(), stamp: Some(Stamp::of(&half).unwrap()) };
+            w.store.note_step(id, 0, &units[0].steps[0]).unwrap();
+        }
+        if done(3) {
+            fs::rename(&half, &new).unwrap();
+        }
+        if done(4) {
+            fs::write(w.root.join("cat - 1.txt"), "a").unwrap();
+        }
+        let left = ops::recover(w.store.operation(id).unwrap(), std::process::id());
+        w.store.replace_steps(id, &left).unwrap();
+        w.undo(id);
+        w.expect(&start);
+    }
+}
+
+#[test]
+fn what_goes_wrong_while_saving_leaves_nothing_behind() {
+    let w = World::new(&["cat.jpg", "cat.txt=a"]);
+    let plan = || create::plan(&w.library, &w.root.join("cat.jpg"), &[("1".into(), "png"), ("2".into(), "png")]).unwrap();
+    let write = |at: usize, to: &Path| {
+        fs::write(to, "half")?;
+        anyhow::ensure!(at > 0, "the disk is full");
+        Ok(())
+    };
+    let outcome = create::run(&mut plan(), &AtomicBool::new(false), write, |_, _| Ok(()));
+    assert_eq!((outcome.done, outcome.failed), (1, vec![(0, "Could not save cat - 1.png: the disk is full".into())]));
+    w.expect(&["cat.jpg", "cat.txt=a", "cat - 2.png=half", "cat - 2.txt=a"]);
+
+    let cancel = AtomicBool::new(false);
+    let write = |_: usize, to: &Path| {
+        fs::write(to, "half")?;
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        anyhow::bail!("stopped")
+    };
+    let outcome = create::run(&mut plan(), &cancel, write, |_, _| Ok(()));
+    assert!(outcome.cancelled && outcome.done == 0 && outcome.failed.iter().all(|f| f.1 == "cancelled"));
+    w.expect(&["cat.jpg", "cat.txt=a", "cat - 2.png=half", "cat - 2.txt=a"]);
+}
+
+#[test]
+fn files_come_and_go_in_a_filtered_list() {
+    let mut w = World::new(&["a.jpg", "b.jpg", "c.gif", "d.jpg"]);
+    let mut filter = Filter { text: "jpg".into(), only: Some([0, 2, 3].into()), ..Default::default() };
+    w.library.set_filter(&filter);
+    assert_eq!(w.listed(), ["a.jpg", "d.jpg"]);
+    let at = |name: &str| w.root.join(name);
+    let new = [(3, at("e.jpg")), (0, at("f.jpg")), (0, at("g.png")), (1, at("h.jpg"))];
+    let shift = w.library.insert(&new, &mut filter);
+    assert_eq!([0, 1, 2, 3].map(|id| shift.now(id)), [Some(0), Some(3), Some(5), Some(6)]);
+    assert_eq!(w.listed(), ["a.jpg", "f.jpg", "d.jpg", "e.jpg"], "h.jpg was made from one without the tag");
+    assert_eq!(w.library.find(&at("d.jpg")), Some(6));
+
+    let shift = w.library.remove(&[1, 2, 7], &mut filter);
+    assert_eq!([0, 1, 2, 3, 6, 7].map(|id| shift.now(id)), [Some(0), None, None, Some(1), Some(4), None]);
+    assert_eq!(w.listed(), ["a.jpg", "d.jpg"]);
+    w.library.set_filter(&Filter::default());
+    assert_eq!(w.listed(), ["a.jpg", "b.jpg", "h.jpg", "c.gif", "d.jpg"]);
 }

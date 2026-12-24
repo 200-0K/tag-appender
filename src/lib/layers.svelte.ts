@@ -1,27 +1,41 @@
 /** The layers of the Photoshop file on screen, and how the user wants to see them. The file itself never changes. */
 
 import { api, type LayerRow, type Row, type Size } from './api'
-import { change, listed, only, pick, same, type Look, type Picks } from './layers'
+import { change, listed, numbers, only, pick, same, type Look, type Picks } from './layers'
 
 const NONE: Picks = new Set()
+
+/** The layers of a file and how the user wants to see them. */
+export interface Changed {
+  rows: readonly LayerRow[]
+  looks: readonly Look[]
+}
 
 class Layers {
   /** The file they belong to. */
   path = $state.raw<string | null>(null)
   rows = $state.raw<readonly LayerRow[]>([])
+  /** Whether Photoshop saved the finished picture too. */
+  finished = $state.raw(true)
   problem = $state.raw<string | null>(null)
   picks = $state.raw<Picks>(NONE)
   closed = $state.raw<Picks>(NONE)
   /** What was changed since the app was started, by the path of the file. */
-  #changed = $state.raw<ReadonlyMap<string, readonly Look[]>>(new Map())
+  #changed = $state.raw<ReadonlyMap<string, Changed>>(new Map())
 
-  looks: readonly Look[] = $derived((this.path && this.#changed.get(this.path)) || this.rows)
+  looks: readonly Look[] = $derived((this.path && this.changed(this.path)?.looks) || this.rows)
   list = $derived(listed(this.rows, this.closed))
   isChanged = $derived(this.looks !== this.rows)
 
+  /** Nothing if the user has not changed how this file is seen. */
+  changed(path: string): Changed | null {
+    return this.#changed.get(path) ?? null
+  }
+
   /** What it takes to draw a file as the user wants to see it, or nothing if that is how it was saved. */
   numbers(path: string): readonly number[] | null {
-    return this.#changed.get(path)?.map((look) => (look.visible ? look.opacity : 0)) ?? null
+    const changed = this.changed(path)
+    return changed && numbers(changed.looks)
   }
 
   /** Reads the layers of the file on screen. */
@@ -31,8 +45,10 @@ class Layers {
     // For a moment, those of the last file stay, so that nothing flickers.
     const patience = setTimeout(() => this.#wanted === path && this.#show(null, []), 250)
     try {
-      const rows = await api.layers(file.id, screen)
-      if (this.#wanted === path) this.#show(path, rows)
+      const { rows, finished } = await api.layers(file, screen)
+      if (this.#wanted !== path) return
+      this.#show(path, rows)
+      this.finished = finished
     } catch (error) {
       if (this.#wanted === path) this.#show(path, [], String(error))
     } finally {
@@ -43,7 +59,7 @@ class Layers {
 
   #show(path: string | null, rows: readonly LayerRow[], problem: string | null = null) {
     // Another program can have changed the file since.
-    if (path && this.#changed.has(path) && this.#changed.get(path)!.length !== rows.length) this.reset(path)
+    if (path && this.changed(path) && this.changed(path)!.rows.length !== rows.length) this.reset(path)
     Object.assign(this, { path, rows, problem, picks: NONE, closed: NONE })
   }
 
@@ -62,7 +78,7 @@ class Layers {
   #set(looks: Look[]) {
     if (!this.path) return
     if (same(looks, this.rows)) return this.reset()
-    this.#changed = new Map(this.#changed).set(this.path, looks)
+    this.#changed = new Map(this.#changed).set(this.path, { rows: this.rows, looks })
   }
 
   /** The selected layers if this is one of them, and otherwise only this one. */

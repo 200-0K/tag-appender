@@ -139,12 +139,21 @@ pub struct Look {
     pub opacity: u8,
 }
 
+/// From 0, which is hidden, to 255.
+impl From<u8> for Look {
+    fn from(opacity: u8) -> Self {
+        Look { visible: opacity > 0, opacity }
+    }
+}
+
 #[derive(Debug)]
 pub struct Layers {
     path: PathBuf,
     /// The size of the file and when it was changed.
     stamp: (u64, Option<SystemTime>),
     pub size: Size,
+    /// Whether Photoshop saved the finished picture too.
+    pub finished: bool,
     depth: usize,
     mode: u16,
     profile: Option<Vec<u8>>,

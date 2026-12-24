@@ -22,18 +22,24 @@ import {
   type TagCounts,
   type TagList,
   type Target,
+  type Update,
+  type Wanted,
   type Workspace,
-  type Workspaces,
-  type Update
+  type Workspaces
 } from './api'
 import { number, plural } from './format'
+import type { Picks } from './layers'
 import { layers } from './layers.svelte'
+import type { Place } from './menu'
 import { forget, prepare } from './pictures'
+import { isPicture, quickView, type Quick } from './saving'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
 
 export interface Toast {
   text: string
   undo?: () => void
+  /** Goes to what it is about. */
+  show?: () => void
   /** Set for problems. They stay until they are closed. */
   errors?: string[]
 }
@@ -53,6 +59,13 @@ export type Dialog =
       done: (name: string) => Promise<unknown>
     }
   | { kind: 'confirm'; title: string; text: string; button: string; done: () => Promise<unknown> }
+
+/** The menu for a file, or for some layers of the one on screen. */
+export interface FileMenu {
+  at: Place
+  file: Row
+  picks?: Picks
+}
 
 const NO_FILTER: Filter = { text: '', kind: null, tagged: null, bookmarked: false, tag: null }
 
@@ -96,6 +109,7 @@ class App {
   undoable = $state<string | null>(null)
   toast = $state.raw<Toast | null>(null)
   dialog = $state.raw<Dialog | null>(null)
+  menu = $state.raw<FileMenu | null>(null)
   playing = $state.raw<Playing | null>(null)
   /** Open menus and dialogs. The video is hidden meanwhile, because it lies above everything else. */
   overlays = $state(0)
@@ -314,7 +328,7 @@ class App {
   }
 
   bookmark = async (file: Row) => {
-    await api.setBookmark(file.id, !file.bookmarked).catch(this.fail)
+    await api.setBookmark(file, !file.bookmarked).catch(this.fail)
   }
 
   async clearHistory(what: History<boolean>, minutes: number | null) {
@@ -323,8 +337,14 @@ class App {
     this.say({ text: 'History cleared.' })
   }
 
-  openFile = (inFolder = false) => {
-    if (this.focus.file) api.openFile(this.focus.file.id, inFolder).catch(this.fail)
+  openFile = (inFolder = false, file: Row | null = this.focus.file) => {
+    if (file) api.openFile(file, inFolder).catch(this.fail)
+  }
+
+  /** Opens the menu of a file at the mouse. */
+  openMenu = (e: MouseEvent, file: Row, picks?: Picks) => {
+    e.preventDefault()
+    this.menu = { at: { x: e.clientX, y: e.clientY }, file, picks }
   }
 
   // Workspaces and settings
@@ -524,11 +544,51 @@ class App {
       await this.go({ to: 'stay' })
     })
 
-  returnFile = (id: number) =>
+  returnFile = (file: Row) =>
     this.#work(async () => {
-      this.#report(await api.returnFile(id))
+      this.#report(await api.returnFile(file))
       await this.go({ to: 'stay' })
     })
+
+  // Saving and copying
+
+  /** The picture that the keyboard saves and copies. */
+  get picture(): Row | null {
+    const { file, selected } = this.focus
+    return file && isPicture(file) && (!this.grid || selected <= 1) ? file : null
+  }
+
+  quickView = (file: Row) => quickView(file, layers.changed(file.path))
+
+  /** Saves pictures of a file beside it. The file on screen stays the same. */
+  save = (file: Row, { pictures, note }: Quick) =>
+    this.#work(async () => {
+      if (!pictures.length) return
+      const { label, canUndo, failed, errors, cancelled, path } = await api.save(file, pictures)
+      const missed = failed && (failed === 1 ? errors[0] : `${plural(failed, 'file')} could not be saved`)
+      const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
+      this.say({
+        text: text.length ? text.join('. ') : cancelled ? 'Cancelled, nothing was saved' : '',
+        undo: canUndo ? this.undo : undefined,
+        show: path ? () => this.show(path) : undefined,
+        errors: failed ? (failed > 1 ? errors : []) : undefined
+      })
+      await this.go({ to: 'stay' })
+    })
+
+  copy = (file: Row, looks: Wanted['looks']) =>
+    this.#work(async () => {
+      await api.copy(file, looks)
+      this.say({ text: 'Copied. You can paste it in any app.' })
+    })
+
+  /** Goes to a file, also if the filter hides it. */
+  show = async (path: string) => {
+    await this.go({ to: 'file', path })
+    if (this.focus.file?.path === path) return
+    await this.clearFilter()
+    await this.go({ to: 'file', path })
+  }
 
   autoTag = async () => {
     if (!this.workspace.autoTag.trim()) {

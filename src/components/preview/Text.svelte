@@ -2,7 +2,7 @@
   import { api, type FileInfo } from '../../lib/api'
 
   const { file }: { file: FileInfo } = $props()
-  const content = $derived(api.readText(file.id))
+  const content = $derived(api.readText(file))
 </script>
 
 <div class="text">

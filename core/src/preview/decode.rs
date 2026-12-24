@@ -45,6 +45,19 @@ impl From<DynamicImage> for Open {
 }
 
 impl Open {
+    /// The size it is seen in.
+    pub fn size(&self) -> Size {
+        swapped(self.whole, self.turn)
+    }
+
+    pub fn is_opaque(&self) -> bool {
+        use image::DynamicImage::*;
+        match &self.image {
+            ImageRgba8(all) => all.par_chunks(4 << 16).all(|part| part.as_chunks::<4>().0.iter().all(|p| p[3] == 255)),
+            other => !other.color().has_alpha(),
+        }
+    }
+
     /// The picture as it is meant to be seen, no larger than `limit`, and the size of the whole one.
     /// Shrinking comes first, because everything after it is then quick.
     pub fn finish(self, limit: Option<Size>) -> (DynamicImage, Size) {

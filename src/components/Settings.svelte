@@ -25,6 +25,8 @@
     ['← →', 'Previous and next, with Ctrl 5 at a time'],
     ['Enter', 'Tag and go to the next file'],
     ['Ctrl+Z', 'Undo the last change'],
+    ['Ctrl+S', 'Save what you see as a new picture'],
+    ['Ctrl+C', 'Copy the picture'],
     ['Space', 'Play or pause, like a click on the video'],
     ['Shift+← →', 'Back and forward 5 seconds'],
     ['R, M', 'Loop, sound on or off'],

@@ -176,6 +176,15 @@ function inWindow([x, y], commands) {
   return execFileSync('powershell', ['-NoProfile', '-Command', script]).toString().trim()
 }
 
+function rightClick(element) {
+  const { x, y, width, height } = element.getBoundingClientRect()
+  const [clientX, clientY] = [x + width / 2, y + height / 2]
+  const target = document.elementFromPoint(clientX, clientY)
+  const about = { bubbles: true, cancelable: true, button: 2, clientX, clientY }
+  target.dispatchEvent(new PointerEvent('pointerdown', about))
+  target.dispatchEvent(new MouseEvent('contextmenu', about))
+}
+
 class Driven {
   constructor(driver, driverProcess, home, root) {
     Object.assign(this, { driver, driverProcess, home, root })
@@ -290,6 +299,8 @@ class Driven {
   }
 
   async clickOn(element, { ctrl = false, shift = false, double = false, right = false } = {}) {
+    // The driver for WebKit lets go of the left button after a right click, and then holds the right one for good.
+    if (right && !windows) return this.run(rightClick, element)
     const actions = this.driver.actions()
     if (ctrl) actions.keyDown(Key.CONTROL)
     if (shift) actions.keyDown(Key.SHIFT)

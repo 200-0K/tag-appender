@@ -16,6 +16,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageFormat, RgbaImage};
+use layers::{Area, Layers, OnScreen};
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
@@ -43,6 +44,8 @@ enum Source {
     Packed(Picture),
     Moving(ImageFormat),
     Drawing(Drawing),
+    /// Has no finished picture.
+    Layers(Layers),
     /// The direction the picture has to be turned in is written elsewhere in the file.
     Turned(Picture, Orientation),
     Open(Open),
@@ -74,6 +77,11 @@ pub fn view(path: &Path, screen: Size) -> Result<View> {
             let size = if is_large(whole, screen) { within(whole, screen) } else { whole };
             return Ok(View::Pixels { image: drawing.whole(size)?, whole });
         }
+        Source::Layers(layers) => {
+            let (looks, whole) = (layers.looks(), layers.size);
+            let screen = if is_large(whole, screen) { screen } else { whole };
+            return Ok(View::Pixels { image: OnScreen::new(layers, screen).draw(&looks)?, whole });
+        }
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(Some(screen), turn)?,
         Source::Open(open) => open,
     };
@@ -95,14 +103,40 @@ pub enum Whole {
 pub fn whole(path: &Path) -> Result<Whole> {
     Ok(Whole::Pixels(match source(path)? {
         Source::Drawing(drawing) => return Ok(Whole::Drawing(drawing)),
-        Source::Packed(picture) => Packed::new(&picture.bytes)?.open(None, Orientation::NoTransforms)?,
+        // The web view draws the small ones itself, so they were not opened yet.
+        Source::Packed(p) if p.mime == formats::mime(b"svg") => return Ok(Whole::Drawing(Drawing::open(&p.bytes)?)),
+        Source::Packed(picture) => {
+            let open = Packed::new(&picture.bytes).and_then(|p| p.open(None, Orientation::NoTransforms));
+            // The web view knows more formats, and so may the system.
+            open.or_else(|e| system_codec(path).map_err(|_| e))?
+        }
         Source::Moving(_) => decode::first(path)?,
+        Source::Layers(layers) => {
+            let (width, height) = layers.size;
+            let all = Area { left: 0, top: 0, right: width as i32, bottom: height as i32 };
+            DynamicImage::from(layers.draw(&layers.looks(), all)?).into()
+        }
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(None, turn)?,
         Source::Open(open) => open,
     }))
 }
 
 impl Whole {
+    pub fn size(&self) -> Size {
+        match self {
+            Whole::Pixels(open) => open.size(),
+            Whole::Drawing(drawing) => drawing.size(),
+        }
+    }
+
+    /// Whether nothing in it is transparent. For a drawing, that is not known before it is drawn.
+    pub fn is_opaque(&self) -> bool {
+        match self {
+            Whole::Pixels(open) => open.is_opaque(),
+            Whole::Drawing(_) => false,
+        }
+    }
+
     /// The part that starts at `at`. It is smaller at the edge of the picture.
     pub fn part(&self, at: Size, size: Size) -> Result<RgbaImage> {
         match self {
@@ -161,6 +195,14 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
         },
         Source::Moving(_) => decode::first(path)?,
         Source::Drawing(drawing) => return encode(drawing.whole(within(drawing.size(), (size, size)))?.into()),
+        Source::Layers(layers) => {
+            // Drawing them would take long for every file in a folder.
+            if let Ok(small) = psd::thumbnail(path) {
+                return Ok(small);
+            }
+            let looks = layers.looks();
+            DynamicImage::from(OnScreen::new(layers, (size, size)).draw(&looks)?).into()
+        }
         Source::Turned(p, turn) => Packed::new(&p.bytes)?.open(limit, turn)?,
         Source::Open(open) => open,
     };

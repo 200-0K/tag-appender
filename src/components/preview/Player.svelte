@@ -22,12 +22,12 @@
   const visible = $derived(app.overlays === 0 && (file.kind === 'video' || width > 0))
 
   const place = () => api.playerBounds(visible ? boundsOf(screen) : null)
-  const open = (id: number, wanted: string) => api.play(id).catch((e) => onproblem(wanted, String(e)))
+  const open = (file: FileInfo) => api.play(file).catch((e) => onproblem(file.path, String(e)))
 
   // Only another file starts from the beginning, not news about this one, such as a bookmark.
   $effect(() => {
-    const wanted = path
-    untrack(() => open(file.id, wanted))
+    void path
+    untrack(() => open(file))
   })
 
   $effect(() => {
@@ -62,7 +62,7 @@
   {now}
   set={(name, value) => {
     // It was let go of to move it, but that did not work.
-    if (name === 'pause' && now?.idle) open(file.id, path)
+    if (name === 'pause' && now?.idle) open(file)
     else api.playerSet(name, value)
   }}
 >
