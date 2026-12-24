@@ -140,7 +140,7 @@ describe('saving', () => {
     await app.key(Key.CONTROL, 's')
     await app.saved('Saved 1 ملصق 夏 - copy.png')
     await app.waitForText('1 of 2', '.title')
-    await app.clickText('Show', '.toast button')
+    await app.clickText('Show', '.status button')
     await app.waitForFile('1 ملصق 夏 - copy.png')
     await app.until(async () => (await rows())[1] === '1 ملصق 夏 - copy.png', 'the file without the dot')
     // Without the file on screen, the one it was made from is there again.
@@ -163,10 +163,10 @@ describe('saving', () => {
       '2 photo - copy.jpg *',
       '3 moving.gif'
     ])
-    await app.clickText('Undo', '.toast button')
-    await app.waitForText('Undone: Saved 2 photo - copy (2).jpg', '.toast')
+    await app.clickUndo()
+    await app.says('Undone: Saved 2 photo - copy (2).jpg')
     await app.key(Key.CONTROL, 'z')
-    await app.waitForText('Undone: Saved 2 photo - copy.jpg', '.toast')
+    await app.says('Undone: Saved 2 photo - copy.jpg')
     assert.deepEqual(app.files(), app.start)
   })
 
@@ -197,9 +197,9 @@ describe('saving', () => {
     )
     await app.clickOn(row, { right: true })
     await app.choose('Save as PNG')
-    await app.waitForText('Could not save 5 broken - copy.png', '.toast')
+    await app.says('Could not save 5 broken - copy.png')
     assert.deepEqual(app.files(), app.start)
-    assert.doesNotMatch(await app.text('.toast'), /Undo|Show/)
+    assert.equal(await app.text('.status .action'), 'Details', 'there is nothing to show')
   })
 
   it('works in the grid too', async () => {
@@ -231,7 +231,7 @@ describe('saving', () => {
     } else return t.skip('there is no tool to look into the clipboard')
     await app.waitForFile('6 other.psd')
     await app.key(Key.CONTROL, 'c')
-    await app.waitForText('Copied', '.toast')
+    await app.says('Copied')
     assert.equal(size().trim(), '120 90')
   })
 })

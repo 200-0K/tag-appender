@@ -382,7 +382,7 @@ export const api = {
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
-  undoable: () => invoke<string | null>('undoable'),
+  undoable: () => invoke<{ id: number; label: string } | null>('undoable'),
   undo: () => invoke<{ label: string; errors: string[] }>('undo'),
   returnFile: (file: Row) => invoke<Summary>('return_file', { file: known(file) }),
   autoTag: () => invoke<Summary>('auto_tag'),

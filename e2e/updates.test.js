@@ -44,11 +44,11 @@ describe('a new version', () => {
   })
 
   it('is offered at the start', async () => {
-    await app.until(() => button(app, 'Update to 99.0.0'), 'the offer')
+    await app.says('Version 99.0.0 is ready')
   })
 
   it('is installed by the app, or by hand where the app cannot do it', async () => {
-    await app.clickText('Update to 99.0.0')
+    await app.clickText('Update', '.status button')
     await app.until(
       () => button(app, windows ? 'Update and restart' : 'Open the download page'),
       'the button'
@@ -103,8 +103,8 @@ describe('an installed copy', { skip: !windows || !process.env.SETUP }, () => {
     // Something that only the installer can bring back.
     fs.writeFileSync(player, 'old')
 
-    await app.until(() => button(app, 'Update to 99.0.0'), 'the offer')
-    await app.clickText('Update to 99.0.0')
+    await app.says('Version 99.0.0 is ready')
+    await app.clickText('Update', '.status button')
     await app.until(() => button(app, 'Update and restart'), 'the button')
     await app.clickText('Update and restart')
     await app.untilEnded(120000)

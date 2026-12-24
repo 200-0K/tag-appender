@@ -34,7 +34,7 @@ describe('files are safe', () => {
       await app.clickTag('red')
       fs.rmSync(path.join(app.root, 'a.png'))
       await app.click('#tag')
-      await app.waitForText('1 file could not be changed', '.toast')
+      await app.says('1 file could not be changed')
       assert.deepEqual(app.files(), ['b.png'])
     } finally {
       await app.close()
@@ -59,7 +59,7 @@ describe('files are safe', () => {
       assert.equal(there(app, 'a.txt'), 'old')
       assert.equal(there(app, 'a (2).txt'), 'new tag')
       assert.deepEqual(app.files(), ['b.png'])
-      await app.clickText('Undo')
+      await app.clickUndo()
       await app.until(() => app.files().join() === 'a.png,b.png', 'the file to come back')
       assert.deepEqual(app.files(app.done), ['a.png', 'a.txt'])
     } finally {

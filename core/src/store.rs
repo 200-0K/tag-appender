@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -37,13 +37,32 @@ CREATE INDEX step_by_target ON step (b) WHERE kind = 'move';
 ";
 
 /// What later versions added, in order. Things from before have no time, so only clearing everything clears them.
-const CHANGES: [&str; 1] = ["
+const CHANGES: [&str; 2] = [
+    "
 CREATE TABLE viewed (path TEXT PRIMARY KEY, time INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE moved (path TEXT PRIMARY KEY, origin TEXT NOT NULL, time INTEGER NOT NULL) WITHOUT ROWID;
 DROP INDEX step_by_target;
 ALTER TABLE bookmark ADD COLUMN time INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE operation ADD COLUMN time INTEGER NOT NULL DEFAULT 0;
-"];
+",
+    // Ids are never given twice, so that something deleted can always come back with its own.
+    "
+CREATE TABLE new_group (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE,
+  name TEXT NOT NULL, position INTEGER NOT NULL, UNIQUE (list_id, name));
+CREATE TABLE new_tag (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE,
+  group_id INTEGER REFERENCES new_group ON DELETE SET NULL,
+  name TEXT NOT NULL, position INTEGER NOT NULL, locked INTEGER NOT NULL DEFAULT 0, UNIQUE (list_id, name));
+INSERT INTO new_group SELECT id, list_id, name, position FROM tag_group;
+INSERT INTO new_tag SELECT id, list_id, group_id, name, position, locked FROM tag;
+DROP TABLE tag;
+DROP TABLE tag_group;
+ALTER TABLE new_group RENAME TO tag_group;
+ALTER TABLE new_tag RENAME TO tag;
+CREATE INDEX tag_by_group ON tag (group_id);
+",
+];
 
 pub struct Store {
     db: Connection,
@@ -253,16 +272,31 @@ impl Store {
         self.for_each_tag(ids, "DELETE FROM tag WHERE id = ?1")
     }
 
-    /// Puts deleted tags back exactly where they were in the given order.
+    /// Puts deleted tags back behind those they followed in the given order, whatever has happened to the list since.
     pub fn restore_tags(&mut self, list: i64, tags: &[Tag], order: &[i64]) -> Result<()> {
         self.in_transaction(|tx| {
+            let present = in_order(tx, "tag", list)?;
             for t in tags {
                 tx.execute(
                     "INSERT OR IGNORE INTO tag (id, list_id, group_id, name, position, locked) VALUES (?, ?, (SELECT id FROM tag_group WHERE id = ?), ?, 0, ?)",
                     params![t.id, list, t.group, t.name, t.locked],
                 )?;
             }
-            write_order(tx, "tag", order)
+            let known: HashSet<i64> = present.iter().copied().collect();
+            let (mut last, mut behind) = (None, HashMap::<_, Vec<i64>>::new());
+            for &id in order {
+                if known.contains(&id) {
+                    last = Some(id);
+                } else {
+                    behind.entry(last).or_default().push(id);
+                }
+            }
+            let mut order = behind.remove(&None).unwrap_or_default();
+            for id in present {
+                order.push(id);
+                order.extend(behind.remove(&Some(id)).unwrap_or_default());
+            }
+            write_order(tx, "tag", &order)
         })
     }
 
@@ -622,9 +656,14 @@ fn required(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn reorder(tx: &Transaction, table: &str, list: i64, moving: &[i64], before: Option<i64>) -> Result<()> {
+fn in_order(tx: &Transaction, table: &str, list: i64) -> Result<Vec<i64>> {
     let mut query = tx.prepare(&format!("SELECT id FROM {table} WHERE list_id = ? ORDER BY position, id"))?;
-    let ids: Vec<i64> = query.query_map([list], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let ids = query.query_map([list], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+fn reorder(tx: &Transaction, table: &str, list: i64, moving: &[i64], before: Option<i64>) -> Result<()> {
+    let ids = in_order(tx, table, list)?;
     let set: HashSet<i64> = moving.iter().copied().collect();
     let mut order: Vec<i64> = ids.into_iter().filter(|id| !set.contains(id)).collect();
     let at = before.and_then(|b| order.iter().position(|id| *id == b)).unwrap_or(order.len());
@@ -704,16 +743,52 @@ mod tests {
     }
 
     #[test]
+    fn deleted_tags_come_back_behind_those_they_followed() {
+        let mut s = Store::in_memory().unwrap();
+        let list = s.add_list("Main").unwrap();
+        let add = |s: &mut Store, tags| s.add_tags(list, None, &crate::tagfile::split(tags)).unwrap();
+        add(&mut s, "a,b,c,d");
+        let full = s.list(list).unwrap().tags;
+        let id: Vec<i64> = full.iter().map(|t| t.id).collect();
+
+        // The newest one is gone when others are added, which must not take its place.
+        s.delete_tags(&[id[1], id[3]]).unwrap();
+        add(&mut s, "e,f");
+        s.move_tags(list, &[id[2]], None, Some(id[0])).unwrap();
+        s.restore_tags(list, &[full[1].clone(), full[3].clone()], &id).unwrap();
+        assert_eq!(names(&s.list(list).unwrap()), ["c", "d", "a", "b", "e", "f"]);
+
+        let all = s.list(list).unwrap().tags;
+        let id: Vec<i64> = all.iter().map(|t| t.id).collect();
+        s.delete_tags(&id).unwrap();
+        add(&mut s, "x,a");
+        s.restore_tags(list, &all, &id).unwrap();
+        assert_eq!(names(&s.list(list).unwrap()), ["c", "d", "b", "e", "f", "x", "a"], "a was added again already");
+    }
+
+    #[test]
     fn brings_older_databases_up_to_date() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(&format!(
             "{SCHEMA} INSERT INTO bookmark VALUES ('/a.png'); INSERT INTO operation VALUES (3, 'Tagged a.png', 'done', 1);
-             INSERT INTO step VALUES (3, 0, 0, 'move', '/a.png', '/done/a.png'); PRAGMA user_version = 1;"
+             INSERT INTO step VALUES (3, 0, 0, 'move', '/a.png', '/done/a.png');
+             INSERT INTO tag_list VALUES (1, 'Main'); INSERT INTO tag_group VALUES (4, 1, 'Light', 1);
+             INSERT INTO tag VALUES (6, 1, NULL, 'sea', 2, 1), (7, 1, 4, 'dawn', 1, 0); PRAGMA user_version = 1;"
         ))
         .unwrap();
         let mut s = Store::prepare(db).unwrap();
         assert!(!s.created);
         assert_eq!(s.last_operation().unwrap().unwrap().label, "Tagged a.png");
+        let list = s.list(1).unwrap();
+        assert_eq!(list.groups, [Group { id: 4, name: "Light".into() }]);
+        let tag = |id, name: &str, group, locked| Tag { id, name: name.into(), group, locked };
+        assert_eq!(list.tags, [tag(7, "dawn", Some(4), false), tag(6, "sea", None, true)]);
+        s.delete_tags(&[7]).unwrap();
+        s.add_tags(1, Some(4), &["dusk".into()]).unwrap();
+        assert_eq!(s.list(1).unwrap().tags[1], tag(8, "dusk", Some(4), false));
+        s.delete_group(4).unwrap();
+        assert_eq!(s.list(1).unwrap().tags[1].group, None);
+        assert_eq!(s.add_group(1, "Light").unwrap(), 5);
         s.add_viewed("/a.png").unwrap();
         // It is not known when these were made.
         assert_eq!(s.history(Some(60)).unwrap(), History { viewed: 1, ..Default::default() });

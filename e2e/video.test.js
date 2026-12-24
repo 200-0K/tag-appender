@@ -171,12 +171,12 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   it('saves the picture that was clicked', async () => {
     mouse(await app.middle('.screen'), 'right')
     await app.clickText('Save this frame as PNG\nCtrl+S', '.item')
-    await app.waitForText('Saved a old - 0m0', '.toast')
+    await app.says('Saved a old - 0m0')
     const [name] = app.files().filter((name) => name.startsWith('a old - '))
     const picture = readPng(app.bytes(name))
     assert.deepEqual([picture.width, picture.height], [320, 180])
-    await app.clickText('Undo', '.toast button')
-    await app.waitForText('Undone', '.toast')
+    await app.clickUndo()
+    await app.says('Undone')
   })
 
   it('stands still while one chooses a part of the picture', async () => {

@@ -78,6 +78,13 @@ describe('a small window', () => {
   })
 })
 
+/** The free part of the title bar, right beside the status. */
+const beside = (app) =>
+  app.run(() => {
+    const { right, y, height } = document.querySelector('.status').getBoundingClientRect()
+    return [(right + 8) * devicePixelRatio, (y + height / 2) * devicePixelRatio]
+  })
+
 describe('the title bar with a real mouse', { skip: process.platform !== 'win32' }, () => {
   let app
   before(async () => {
@@ -94,11 +101,24 @@ describe('the title bar with a real mouse', { skip: process.platform !== 'win32'
     assert.ok(x >= 0 && y >= 0 && x + width <= free.width && y + height <= free.height, `${x} ${y} ${width}`)
   })
 
-  it('moves the window', async () => {
-    const before = await place()
-    mouse(await app.middle('.progress'), [-40, 30])
-    await app.until(async () => (await place()).y === before.y + 30, 'the window to move')
-    assert.equal((await place()).x, before.x - 40)
+  for (const [name, spot] of [
+    ['the title bar', () => beside(app)],
+    ['the status in its middle', () => app.middle('.status .now')]
+  ]) {
+    it(`moves the window by ${name}`, async () => {
+      const before = await place()
+      mouse(await spot(), [-40, 30])
+      await app.until(async () => (await place()).y === before.y + 30, 'the window to move')
+      assert.equal((await place()).x, before.x - 40)
+      assert.equal(await app.has('.menu'), false, 'that was no click')
+    })
+  }
+
+  it('shows what happened on a click on the status, also after the window was moved by it', async () => {
+    mouse(await app.middle('.status .now'), 'click')
+    await app.waitForText('0 of 2 tagged', '.menu')
+    mouse(await app.middle('.status .now'), 'click')
+    await app.until(async () => !(await app.has('.menu')), 'the list to close')
   })
 
   it('fills the screen but not the taskbar, and goes back', async () => {
@@ -116,19 +136,19 @@ describe('the title bar with a real mouse', { skip: process.platform !== 'win32'
   })
 
   it('has buttons that are no part of what moves the window', async () => {
-    const [button, bar] = [
-      under(await app.middle('[title="Settings"]')),
-      under(await app.middle('.progress'))
-    ]
+    const [button, bar] = [under(await app.middle('[title="Settings"]')), under(await beside(app))]
     assert.notEqual(button, bar)
     for (const title of ['Minimize', 'Close']) {
       assert.equal(under(await app.middle(`[title="${title}"]`)), button, title)
     }
   })
 
-  it('maximizes with a double click', async () => {
-    mouse(await app.middle('.progress'), 'double')
+  it('maximizes with a double click, and goes back with one on the status', async () => {
+    mouse(await beside(app), 'double')
     await app.until(() => app.has('[title="Restore"]'), 'the large window')
+    mouse(await app.middle('.status .now'), 'double')
+    await app.until(() => app.has('[title="Maximize"]'), 'the small window')
+    assert.equal(await app.has('.menu'), false)
   })
 
   // The last one, because other windows can be in front afterwards.
@@ -147,7 +167,7 @@ describe('a click on Close with a real mouse', { skip: process.platform !== 'win
         // An empty part of the taskbar, or of the header.
         const taskbar = () =>
           app.run(() => [8 - screenX, screen.height - 20 - screenY].map((n) => n * devicePixelRatio))
-        mouse(active ? await app.middle('.progress') : await taskbar(), 'click')
+        mouse(active ? await beside(app) : await taskbar(), 'click')
         await app.until(() => app.run((active) => document.hasFocus() === active, active), 'the right window')
         mouse(await app.middle('[title="Close"]'), 'click')
         await app.untilEnded()

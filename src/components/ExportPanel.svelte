@@ -23,7 +23,6 @@
   import { isPlayed } from '../lib/saving'
   import { exact, readTime } from '../lib/time'
   import Icon from './Icon.svelte'
-  import Toast from './Toast.svelte'
 
   const file = $derived(exporting.file)
   const format = $derived(exporting.format)
@@ -360,7 +359,6 @@
     {/if}
   </div>
 
-  <Toast />
   <footer>
     {#if exporting.isEmpty}
       <p class="note inexact">

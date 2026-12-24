@@ -23,7 +23,7 @@ use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::preview::layers::What;
 use tag_core::preview::{OnlyWebView, Whole};
-use tag_core::store::{Group, History, Tag, TagList, Workspace};
+use tag_core::store::{Group, History, HistoryItem, Tag, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
 use tauri::ipc::{self, Channel, InvokeBody};
 use tauri::{AppHandle, Manager, State};
@@ -406,7 +406,7 @@ pub async fn set_filter(app: AppHandle, request: FilterRequest) -> Reply<Focus> 
 
 fn with_tag(app: &App, tag: &str) -> Result<Vec<Id>> {
     let library = app.view().library.clone();
-    app.work(&format!("Looking for {tag}"), |job| {
+    app.work(&format!("Looking for {}", named(tag)), |job| {
         let found = ops::files_with_tag(&library, tag, &job.cancel, |done, total| job.progress(done, total));
         ensure!(!job.cancel.load(Relaxed), "Cancelled.");
         Ok(found)
@@ -590,12 +590,11 @@ pub async fn apply(app: AppHandle, change: Change) -> Reply<Changed> {
             ids,
         };
         let what = what(app, &request.ids);
-        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(folder_name));
+        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(|to| named(&folder_name(to))));
         match to {
             None => change_files(app, &format!("Tagging {what}"), &what, |what| format!("Tagged {what}"), request),
             Some(to) => {
-                let done =
-                    |what: &str| if tags { format!("Tagged {what} and moved to {to}") } else { format!("Moved {what} to {to}") };
+                let done = |what: &str| if tags { format!("Tagged {what} → {to}") } else { format!("Moved {what} to {to}") };
                 change_files(app, &format!("Moving {what} to {to}"), &what, done, request)
             }
         }
@@ -614,6 +613,7 @@ pub async fn change_tag(app: AppHandle, tag: String, to: Option<String>) -> Repl
         let count = plural(ids.len(), "file");
         let to = to.map(|t| t.trim().to_owned());
         let edit = Some(Edit::Replace { from: tag.clone(), to: to.clone() });
+        let (tag, to) = (named(&tag), to.map(|t| named(&t)));
         let request = Request { ids, edit, shared: Some(Shared::Share), ..Default::default() };
         match to {
             Some(to) => {
@@ -697,8 +697,8 @@ pub struct Undone {
 
 /// What undo would take back.
 #[tauri::command]
-pub async fn undoable(app: AppHandle) -> Reply<Option<String>> {
-    run(app, |app| Ok(app.store().last_operation()?.map(|o| o.label))).await
+pub async fn undoable(app: AppHandle) -> Reply<Option<HistoryItem>> {
+    run(app, |app| app.store().last_operation()).await
 }
 
 #[tauri::command]
@@ -733,7 +733,7 @@ pub async fn return_file(app: AppHandle, file: Known) -> Reply<Summary> {
         let from =
             app.store().moved_from(&path.to_string_lossy())?.context("It is no longer known where this file came from.")?;
         let unit = ops::plan_return(&app.view().library, id, Path::new(&from))?;
-        let name = file_name(&path);
+        let name = named(&file_name(&path));
         app.work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &mut [unit], job))
     })
     .await
@@ -942,10 +942,10 @@ fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, ask: &Chann
     let mut units = create::plan(&library, &files.iter().map(new).collect::<Vec<_>>(), folder.as_deref())?;
     drop(library);
     let what = match units.as_slice() {
-        [Unit { made: Some((_, path)), .. }] => file_name(path),
+        [Unit { made: Some((_, path)), .. }] => named(&file_name(path)),
         many => plural(many.len(), "file"),
     };
-    let there = folder.map_or(String::new(), |f| format!(" in {}", file_name(&f)));
+    let there = folder.map_or(String::new(), |f| format!(" in {}", named(&file_name(&f))));
     app.work(&format!("Saving {what}"), |job| {
         let asking = Asking { drawings: &app.drawings, ask, cancel: &job.cancel };
         let (done, turns, videos) = (AtomicUsize::new(0), export::Turns::default(), Mutex::new(()));
@@ -1088,7 +1088,7 @@ pub fn deliver(app: State<App>, request: ipc::Request) -> Reply<()> {
 pub async fn copy(app: AppHandle, file: Known, seen: Seen, ask: Channel<Ask>) -> Reply<()> {
     run(app, move |app| {
         let path = file.path(app)?;
-        app.work(&format!("Copying {}", file_name(&path)), |job| {
+        app.work(&format!("Copying {}", named(&file_name(&path))), |job| {
             let progress = |done, all| {
                 ensure!(!job.cancel.load(Relaxed), "Cancelled.");
                 job.part(0, 1, done as f64 / all as f64);
@@ -1173,7 +1173,7 @@ pub async fn cancel(app: AppHandle) {
 
 fn what(app: &App, ids: &[Id]) -> String {
     match ids {
-        [id] => app.view().library.path(*id).map(|p| file_name(&p)).unwrap_or_default(),
+        [id] => app.view().library.path(*id).map(|p| named(&file_name(&p))).unwrap_or_default(),
         many => plural(many.len(), "file"),
     }
 }
@@ -1202,6 +1202,12 @@ fn number(n: usize) -> String {
 
 fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// A name in a sentence. The marks around it (Unicode's "isolates") keep its writing direction from mixing up the
+/// words beside it, and tell the interface what it can shorten.
+fn named(name: &str) -> String {
+    format!("\u{2068}{}\u{2069}", name.replace(['\u{2068}', '\u{2069}'], ""))
 }
 
 fn folder_name(path: &Path) -> String {

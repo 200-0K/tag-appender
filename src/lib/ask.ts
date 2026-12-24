@@ -26,10 +26,7 @@ export function deleteList(list: TagList) {
     title: `Delete the tag list ${list.name}?`,
     text: `Its ${plural(list.tags.length, 'tag')} and groups are gone from the app. Files keep their tags.`,
     button: 'Delete',
-    done: async () => {
-      await api.deleteList(list.id)
-      await app.openList(null)
-    }
+    done: () => app.deleteList(list.id)
   }
 }
 

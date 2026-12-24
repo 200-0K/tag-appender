@@ -25,10 +25,17 @@ describe('tagging one file at a time', () => {
   })
   after(() => app.close())
 
+  /** How far one is, which a click on the status shows. */
+  async function tagged() {
+    await app.click('.status .now')
+    const text = await app.text('.menu p')
+    await app.key(Key.ESCAPE)
+    return text.trim()
+  }
+
   it('shows the tags of the file and marks those outside the list', async () => {
     assert.deepEqual(await app.marks(), { dog: 'all', park: 'all', sunny: 'all other' })
-    assert.match(await app.text('header'), /2 of 8 tagged/)
-    assert.match(await app.text('header'), /6 left/)
+    assert.equal(await tagged(), '2 of 8 tagged\n6 left')
   })
 
   it('a plain click selects only that tag, and nothing when it was selected', async () => {
@@ -76,7 +83,7 @@ describe('tagging one file at a time', () => {
     await app.key(Key.ENTER)
     await app.waitForFile('c.png')
     assert.equal(app.read('b.txt'), 'park')
-    assert.match(await app.text('header'), /2 of 8 tagged/)
+    assert.equal(await tagged(), '2 of 8 tagged\n6 left')
   })
 
   it('a locked tag stays on for every file, until it is clicked off', async () => {
@@ -157,7 +164,7 @@ describe('tagging one file at a time', () => {
     assert.deepEqual([app.read('c.txt'), app.read('d.txt'), app.read('e.txt')], ['park', 'park', 'park'])
     assert.equal((await rows()).length, 6, 'those that were just tagged are still there')
     await app.key(Key.CONTROL, 's')
-    await app.waitForText('Saved f - copy.jpg', '.toast')
+    await app.says('Saved f - copy.jpg')
     assert.equal((await rows()).length, 7)
     assert.equal(await app.title(), 'f.png')
     for (const files of [6, 6]) {

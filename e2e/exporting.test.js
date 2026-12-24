@@ -242,7 +242,7 @@ describe('exporting', () => {
     await app.undo()
     await app.select('shape', 'Whole picture')
     await app.key(Key.CONTROL, 'c')
-    await app.waitForText('Copied', '.toast')
+    await app.says('Copied')
   })
 
   it('exports many files at once', async () => {

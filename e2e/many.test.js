@@ -131,7 +131,7 @@ describe('changing a tag in every file', () => {
       await app.clickText('Rename')
       await app.until(() => app.read('b.txt') === 'ocean', 'the new name')
       assert.equal(app.read('a.txt'), 'ocean,old')
-      await app.clickText('Undo')
+      await app.clickUndo()
       await app.until(() => app.read('a.txt') === 'sea,old' && app.read('b.txt') === 'sea', 'the undo')
     } finally {
       await app.close()

@@ -11,6 +11,8 @@
 - **A video stays in sight on Windows** behind every menu, list and dialog, and plays on. A right click on it works there too.
 - **Show only images and videos** with one click in the filter, or tick any kinds of files you want to see together.
 - **The checkbox of a tag** adds or removes that tag and leaves the others. A click on its name still selects only that one.
+- **One quiet line at the top** says what happens, instead of messages that cover your work: what was just done, how far long work is, a problem until you have looked at it, and otherwise how many files there are. A click on it shows what happened before and how many files are still without tags.
+- **Undo** also takes back tags and groups deleted from a list, always the last change first, for as long as the app is open.
 - **Scrolling fast** through a big folder no longer shows an empty list until you stop.
 - If the video player crashes on a broken file, the next video plays right away. Before, it did not start on Windows.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.

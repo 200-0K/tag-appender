@@ -303,7 +303,7 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     await app.key(Key.CONTROL, 'e')
     await app.key(Key.CONTROL, 'c')
     await new Promise((done) => setTimeout(done, 1000))
-    assert.match(await app.text('.toast'), /Undone/)
+    assert.match(await app.status(), /Undone/)
     await app.key(Key.ESCAPE)
   })
 

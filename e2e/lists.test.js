@@ -82,7 +82,7 @@ describe('tag lists', () => {
     await app.clickTag('white', { shift: true })
     await app.clickText('Delete')
     await same(app, { Colours: ['red', 'green', 'blue', 'pink'], Ungrouped: ['extra'] })
-    await app.clickText('Undo')
+    await app.clickUndo()
     await same(app, { Colours: ['red', 'green', 'blue', 'pink'], Ungrouped: ['yellow', 'white', 'extra'] })
     await app.clickText('Done')
     assert.equal(app.read('a.txt'), 'extra', 'files keep their tags')
@@ -133,7 +133,7 @@ describe('tag lists', () => {
         .sort(),
       [...colours, 'yellow', 'extra'].sort()
     )
-    await app.clickText('Undo')
+    await app.clickUndo()
     await same(app, { Paint: colours, Ungrouped: ['yellow', 'extra'] })
   })
 

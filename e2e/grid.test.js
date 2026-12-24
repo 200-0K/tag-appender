@@ -128,11 +128,11 @@ describe('the grid', () => {
 
     await app.openFolder(path.join(app.home, 'missing'))
     await app.waitForText('This folder could not be read', 'main')
-    await app.waitForText('1 folder could not be read', '.toast')
+    await app.says('1 folder could not be read')
 
     await app.openFolder(path.join(app.home, 'few'))
     await app.until(() => app.has('.tile'), 'the files')
-    assert.equal(await app.has('.toast'), false, 'the message was about another folder')
+    await app.says('2 files')
 
     await app.type('#filter', 'nothing is called that')
     await app.waitForText('No file matches the filter', 'main')

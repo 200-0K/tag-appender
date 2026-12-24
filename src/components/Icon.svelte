@@ -1,5 +1,7 @@
 <script module lang="ts">
   import warning from '@tabler/icons/outline/alert-triangle.svg?raw'
+  import busy from '@tabler/icons/outline/loader-2.svg?raw'
+  import download from '@tabler/icons/outline/download.svg?raw'
   import back from '@tabler/icons/outline/arrow-back-up.svg?raw'
   import moved from '@tabler/icons/outline/arrow-right.svg?raw'
   import bolt from '@tabler/icons/outline/bolt.svg?raw'
@@ -54,11 +56,13 @@
     bolt,
     bookmark,
     bookmarked,
+    busy,
     check,
     close,
     copy,
     document,
     down,
+    download,
     edit,
     export: exported,
     files,

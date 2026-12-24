@@ -1,0 +1,98 @@
+/** What the line at the top says. It is quiet when nothing happens, and there is only ever one thing in it. */
+import type { Job, Library } from './api'
+import { number, plural } from './format'
+
+export interface Message {
+  text: string
+  kind: 'done' | 'undone' | 'note' | 'problem'
+  at: number
+  /** Until someone has looked at it, as problems do. */
+  stays: boolean
+  /** Goes to what it is about. */
+  show?: () => void
+  errors?: string[]
+}
+
+export interface Status {
+  text: string
+  icon: 'check' | 'back' | 'warning' | 'busy' | 'download' | null
+  /** Numbers that change while the text stays. */
+  count?: string
+  /** In percent. */
+  progress?: number
+  action?: 'cancel' | 'show' | 'details' | 'update'
+}
+
+export interface Now {
+  job: Job | null
+  message: Message | null
+  library: Library
+  /** Whether it takes long enough to say so. */
+  reading: boolean
+  /** The progress of its download is a share of 1. */
+  update: { version: string; progress: number | null } | null
+}
+
+const ICONS = { done: 'check', undone: 'back', note: null, problem: 'warning' } as const
+
+export function statusOf({ job, message, library, reading, update }: Now): Status {
+  if (job) {
+    const { label: text, done, total, percent } = job
+    return {
+      text,
+      icon: 'busy',
+      count: percent ? `${done}%` : `${number(done)} of ${number(total)}`,
+      progress: (done / Math.max(1, total)) * 100,
+      action: 'cancel'
+    }
+  }
+  if (message) {
+    const { text, kind, stays, show, errors } = message
+    const action = errors?.length ? 'details' : show ? 'show' : stays ? 'details' : undefined
+    return { text, icon: ICONS[kind], action }
+  }
+  if (reading) return { text: 'Reading the folder', icon: 'busy', count: plural(library.total, 'file') }
+  if (update && update.progress !== null) {
+    const progress = Math.round(update.progress * 100)
+    return { text: `Downloading version ${update.version}`, icon: 'busy', count: `${progress}%`, progress }
+  }
+  if (update) return { text: `Version ${update.version} is ready`, icon: 'download', action: 'update' }
+  const { shown, total, scanning } = library
+  if (total === 0) return { text: scanning ? '' : 'No files', icon: null }
+  return {
+    text: shown < total ? `${number(shown)} of ${plural(total, 'file')}` : plural(total, 'file'),
+    icon: null
+  }
+}
+
+/** A piece of a sentence. Names can be shortened, but not their `end`. */
+export type Piece = { text: string } | { start: string; end: string }
+
+const [OPEN, CLOSE] = ['\u2068', '\u2069']
+
+export const named = (name: string) => OPEN + name.replaceAll(OPEN, '').replaceAll(CLOSE, '') + CLOSE
+
+const plain = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '')
+
+export function pieces(text: string): Piece[] {
+  return text
+    .split(/(\u2068[^\u2069]*\u2069)/)
+    .filter(Boolean)
+    .map((part) => (part.startsWith(OPEN) ? shortenable(plain(part)) : { text: plain(part) }))
+}
+
+/** The end of a name tells files apart: the last word, such as "v3" or "(2)", and the kind of file. */
+function shortenable(name: string): Piece {
+  const dot = name.lastIndexOf('.')
+  const base = dot > 0 && name.length - dot <= 12 ? dot : name.length
+  const word = name.lastIndexOf(' ', base - 1)
+  const at = word > 0 && base - word <= 9 ? word : base
+  return { start: name.slice(0, at), end: name.slice(at) }
+}
+
+export function ago(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  return new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+}

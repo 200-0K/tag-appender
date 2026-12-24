@@ -2,6 +2,9 @@
   import { app } from '../lib/app.svelte'
   import Dialog from './Dialog.svelte'
 
+  /** What came of looking for a new version, or of getting it. */
+  let answer = $state('')
+
   const choices = {
     theme: [
       ['dark', 'Dark'],
@@ -75,15 +78,21 @@
       {#if app.update}<small>
           Version {app.update.version} is available.
         </small>{:else if !app.boot.updates}<small>This build does not update itself.</small>{/if}
+      {#if answer}<small role="status">{answer}</small>{/if}
     </span>
     {#if app.update?.progress != null}
       <progress value={app.update.progress} aria-label="Download"></progress>
     {:else if app.update}
-      <button class="button primary" type="button" onclick={app.installUpdate}>
+      <button class="button primary" type="button" onclick={async () => (answer = await app.installUpdate())}>
         {app.update.installs ? 'Update and restart' : 'Open the download page'}
       </button>
     {:else}
-      <button class="button" type="button" disabled={!app.boot.updates} onclick={() => app.checkUpdate()}>
+      <button
+        class="button"
+        type="button"
+        disabled={!app.boot.updates}
+        onclick={async () => (answer = await app.checkUpdate())}
+      >
         Check for updates
       </button>
     {/if}

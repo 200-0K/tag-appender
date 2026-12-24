@@ -146,7 +146,7 @@ describe('any language', () => {
     await app.waitForText('旅行 第１０話 (2).png', 'dialog')
     look('language-move')
     await app.clickText('Continue')
-    await app.waitForText('移動先 フォルダ（写真）', '.toast')
+    await app.says('移動先 フォルダ（写真）')
     assert.deepEqual(app.files(to), ['旅行 第１０話 (2).png', '旅行 第１０話 (2).txt', '旅行 第１０話.png'])
     assert.equal(fs.readFileSync(path.join(to, '旅行 第１０話 (2).txt'), 'utf8'), '犬')
   })
@@ -159,7 +159,14 @@ it('long names stay in their place, also in the smallest window', async () => {
     app.run(() => {
       const box = (e) => e.getBoundingClientRect()
       const faults = []
-      const row = [...document.querySelectorAll('header button, header .progress')].map((e) => [e, box(e)])
+      const row = [
+        ...document.querySelectorAll(
+          'header .where > button, header .status, header .tools button, .buttons button'
+        )
+      ]
+        // The path is out of sight where there is no room for it.
+        .filter((e) => box(e).top < box(document.querySelector('header .where')).bottom)
+        .map((e) => [e, box(e)])
       for (const [i, [a, left]] of row.entries())
         for (const [b, right] of row.slice(i + 1))
           if (!a.contains(b) && left.right > right.left + 1) faults.push(`${a.className} over ${b.className}`)
@@ -247,7 +254,7 @@ it('works with files so deep in folders that Windows needs a special path for th
     look('language-deep')
     await app.clickText('4 請求書.pdf', '.row')
     await app.waitForText('1 page', '.stage')
-    await app.clickText('Undo')
+    await app.clickUndo()
     await app.until(() => fs.existsSync(path.join(deep, '2 音.wav')), 'the sound to come back')
   } finally {
     await app.close()

@@ -270,6 +270,15 @@ class Driven {
     return this.until(async () => (await this.text(selector))?.includes(text), `"${text}"`)
   }
 
+  /** What the line at the top says. */
+  status() {
+    return this.run(() => document.querySelector('.status .now').textContent.trim())
+  }
+
+  says(text) {
+    return this.until(async () => (await this.status()).includes(text), `the status "${text}"`)
+  }
+
   /** The entries of the menu, each with its key. */
   menu() {
     return this.run(() =>
@@ -456,14 +465,19 @@ class Driven {
   }
 
   async saved(text) {
-    await this.waitForText(text, '.toast')
+    await this.says(text)
     return this.added()
+  }
+
+  async clickUndo() {
+    await this.until(() => this.has('.status .undo:not(:disabled)'), 'something to undo')
+    await this.click('.status .undo')
   }
 
   /** Takes back the only change. */
   async undo() {
-    await this.clickText('Undo', '.toast button')
-    await this.waitForText('Undone', '.toast')
+    await this.clickUndo()
+    await this.says('Undone')
     assert.deepEqual(this.files(), this.start)
   }
 

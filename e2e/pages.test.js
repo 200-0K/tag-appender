@@ -104,7 +104,7 @@ describe('pages of documents', () => {
     assert.deepEqual(readPng(app.bytes('1 契約書 - page 3.png')).at(0.5, 0.5).slice(0, 3), COLOURS[2])
     await app.undo()
     await app.key(Key.CONTROL, 'c')
-    await app.waitForText('Copied', '.toast')
+    await app.says('Copied')
   })
 
   it('makes a document of the chosen pages', async () => {
@@ -205,7 +205,7 @@ describe('many documents', () => {
     await app.key(Key.CONTROL, 'e')
     await app.waitForText('1 PDF', PANEL)
     await app.key(Key.CONTROL, 'c')
-    await app.waitForText('Copied', '.toast')
+    await app.says('Copied')
   })
 
   it('stops when it is cancelled, also while it counts the pages', async () => {
@@ -214,7 +214,7 @@ describe('many documents', () => {
     await app.clickText('Export 200 files')
     await app.waitForText('Counting pages', 'header')
     await app.clickText('Cancel', 'header button')
-    await app.waitForText('Cancelled, nothing was saved', '.toast')
+    await app.says('Cancelled, nothing was saved')
     assert.equal(app.files().length, 200)
   })
 })

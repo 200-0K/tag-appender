@@ -12,7 +12,6 @@
   import Menu from './Menu.svelte'
   import TagFooter from './TagFooter.svelte'
   import TagMenu from './TagMenu.svelte'
-  import Toast from './Toast.svelte'
 
   /** Where a dragged tag or group would land: in a group, before a tag or at its end. */
   type Drop = { group: number | null; before: number | null }
@@ -384,8 +383,6 @@
       <p class="mute">No tag matches.</p>
     {/if}
   </div>
-
-  <Toast />
 
   <div class="foot">
     {#if editing}
