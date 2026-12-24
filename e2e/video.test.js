@@ -4,9 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { Key, mouse, openApp, photograph } from './app.js'
-import { png, readPng } from './samples.js'
+import { media, png, readPng } from './samples.js'
 
-const media = (name) => fs.readFileSync(path.join(import.meta.dirname, 'media', name))
 const seconds = (app) => app.run(() => Number(document.querySelector('[aria-label="Position"]')?.value ?? 0))
 
 /** How many strong colours the screen has where the video is, or where something else is. */
@@ -96,7 +95,7 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.clickText('Save this frame as PNG\nCtrl+S', '.item')
     await app.waitForText('Saved a old - 0m0', '.toast')
     const [name] = app.files().filter((name) => name.startsWith('a old - '))
-    const picture = readPng(fs.readFileSync(path.join(app.root, name)))
+    const picture = readPng(app.bytes(name))
     assert.deepEqual([picture.width, picture.height], [320, 180])
     await app.clickText('Undo', '.toast button')
     await app.waitForText('Undone', '.toast')
@@ -105,11 +104,7 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   it('stands still while one chooses a part of the picture', async () => {
     await app.key(Key.CONTROL, 'e')
     await app.clickText('Picture')
-    await app.run(() => {
-      const shape = document.getElementById('shape')
-      shape.selectedIndex = [...shape.options].findIndex((o) => o.textContent.trim().startsWith('Square'))
-      shape.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await app.select('shape', 'Square')
     await app.until(() => app.has('.controls [title^="Play"]'), 'the pause')
     await app.until(() => app.has('.area img'), 'a picture of the video')
     assert.ok((await colours(app, 'crop')) >= 4)

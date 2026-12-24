@@ -473,7 +473,7 @@ mod tests {
             }
             places
         };
-        for name in ["hdr.mkv", "recording.ts"] {
+        for name in ["hdr.mkv", "recording.m2ts"] {
             for (at, place) in [(0.0, 0), (0.5, 5), (0.55, 5), (0.598, 5), (0.6, 6), (1.23, 12), (1.95, 19), (2.0, 19)] {
                 let png = frame(&mpv, &media.join(name), at).unwrap();
                 assert_eq!(look(&png, name), [place], "{name} at {at}");

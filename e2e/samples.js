@@ -1,6 +1,11 @@
 /** Small valid files, so that the tests need nothing from outside. */
 
+import fs from 'node:fs'
+import path from 'node:path'
 import zlib from 'node:zlib'
+
+/** Videos, which are too much work to make here. */
+export const media = (name) => fs.readFileSync(path.join(import.meta.dirname, 'media', name))
 
 const crcTable = Array.from({ length: 256 }, (_, n) => {
   for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1
@@ -67,20 +72,16 @@ export function gif(width, height, colours) {
   ])
 }
 
+const psdHeader = (width, height) =>
+  Buffer.concat([
+    ...[Buffer.from('8BPS'), u16(1), Buffer.alloc(6), u16(3)],
+    ...[u32(height), u32(width), u16(8), u16(3)]
+  ])
+
 /** A flat Photoshop file without compression. */
 export function psd(width = 120, height = 90, colour = [200, 90, 60]) {
-  const header = Buffer.concat([
-    Buffer.from('8BPS'),
-    u16(1),
-    Buffer.alloc(6),
-    u16(3),
-    u32(height),
-    u32(width),
-    u16(8),
-    u16(3)
-  ])
   const channels = colour.map((value) => Buffer.alloc(width * height, value))
-  return Buffer.concat([header, u32(0), u32(0), u32(0), u16(0), ...channels])
+  return Buffer.concat([psdHeader(width, height), u32(0), u32(0), u32(0), u16(0), ...channels])
 }
 
 /** One page that says "Hello". */
@@ -209,14 +210,7 @@ export function layeredPsd(width, height, layers, finished = [255, 255, 255]) {
   const info = Buffer.concat([u16(count), ...about, ...pixels])
   const even = Buffer.concat([info, Buffer.alloc(info.length % 2)])
   return Buffer.concat([
-    Buffer.from('8BPS'),
-    u16(1),
-    Buffer.alloc(6),
-    u16(3),
-    u32(height),
-    u32(width),
-    u16(8),
-    u16(3),
+    psdHeader(width, height),
     u32(0),
     u32(0),
     u32(even.length + 4),

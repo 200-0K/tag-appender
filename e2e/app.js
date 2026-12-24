@@ -189,6 +189,7 @@ function rightClick(element) {
 class Driven {
   constructor(driver, driverProcess, home, root) {
     Object.assign(this, { driver, driverProcess, home, root })
+    this.start = this.files()
   }
 
   /** Also makes the test fail if something went wrong in the page without being seen. */
@@ -264,6 +265,18 @@ class Driven {
     return this.until(async () => (await this.text(selector))?.includes(text), `"${text}"`)
   }
 
+  /** The entries of the menu, each with its key. */
+  menu() {
+    return this.run(() =>
+      [...document.querySelectorAll('.menu .item')].map((e) => e.innerText.replace(/\s+/g, ' ').trim())
+    )
+  }
+
+  /** What the Export panel calls the new file. */
+  newName() {
+    return this.run(() => document.querySelector('[aria-label="Name of the new file"]').value)
+  }
+
   /** Every tag that is not off, with its state. */
   marks() {
     return this.run(() =>
@@ -321,6 +334,31 @@ class Driven {
         ),
       'something to click on'
     )
+  }
+
+  /** Chooses from the menu, whose entries may name a key too. */
+  async choose(text) {
+    const entry = (text) =>
+      [...document.querySelectorAll('.menu .item')].find((e) => e.innerText.trim().startsWith(text)) ?? null
+    await this.clickOn(await this.until(() => this.run(entry, text), text))
+  }
+
+  /** Chooses from a list, which belongs to the system once it is open. */
+  select(id, text) {
+    return this.run(
+      (id, text) => {
+        const list = document.getElementById(id)
+        list.selectedIndex = [...list.options].findIndex((o) => o.textContent.trim().startsWith(text))
+        list.dispatchEvent(new Event('change', { bubbles: true }))
+      },
+      id,
+      text
+    )
+  }
+
+  async next(name, key = Key.ARROW_RIGHT) {
+    await this.key(key)
+    await this.waitForFile(name)
   }
 
   async tagRow(name) {
@@ -399,8 +437,29 @@ class Driven {
     }
   }
 
+  bytes(name) {
+    return fs.readFileSync(path.join(this.root, name))
+  }
+
   files(folder = this.root) {
     return fs.readdirSync(folder, { recursive: true }).map(String).sort()
+  }
+
+  /** The files that were not there in the beginning. */
+  added() {
+    return this.files().filter((name) => !this.start.includes(name))
+  }
+
+  async saved(text) {
+    await this.waitForText(text, '.toast')
+    return this.added()
+  }
+
+  /** Takes back the only change. */
+  async undo() {
+    await this.clickText('Undo', '.toast button')
+    await this.waitForText('Undone', '.toast')
+    assert.deepEqual(this.files(), this.start)
   }
 
   async screenshot(file) {

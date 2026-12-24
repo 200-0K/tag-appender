@@ -88,10 +88,6 @@ describe('layers', () => {
   const eye = async (name) => (await layer(name)).findElement({ css: '.eye' })
   const row = async (name, options) =>
     app.clickOn(await (await layer(name)).findElement({ css: '.name' }), options)
-  const next = async (name, key = Key.ARROW_RIGHT) => {
-    await app.key(key)
-    await app.waitForFile(name)
-  }
   const grey = [90, 90, 90, 255]
 
   it('lists them from the top to the bottom, and shows the picture that Photoshop made', async () => {
@@ -192,13 +188,13 @@ describe('layers', () => {
   })
 
   it('keeps what was changed for the time that the app is open, but never in the file', async () => {
-    await next('2 photo.png')
+    await app.next('2 photo.png')
     assert.equal(await app.has(PANEL), false)
     assert.equal(await app.has('[title="Layers (Y)"]'), false)
-    await next('1 poster.psd', Key.ARROW_LEFT)
+    await app.next('1 poster.psd', Key.ARROW_LEFT)
     await look([nothing, nothing, hill])
     await app.waitForText('1 of 4', PANEL)
-    assert.deepEqual(fs.readFileSync(path.join(app.root, '1 poster.psd')), poster)
+    assert.deepEqual(app.bytes('1 poster.psd'), poster)
     await app.clickText('Reset')
     await look([grey, grey, grey])
   })
@@ -211,13 +207,13 @@ describe('layers', () => {
   })
 
   it('says when a file has no layers', async () => {
-    await next('2 photo.png')
-    await next('3 flat.psd')
+    await app.next('2 photo.png')
+    await app.next('3 flat.psd')
     await app.waitForText('This file has no layers.', PANEL)
   })
 
   it('shows every pixel of what was changed', async () => {
-    await next('4 large.psd')
+    await app.next('4 large.psd')
     await app.waitForText('2 of 2', PANEL)
     await app.clickOn(await eye('Below'))
     await app.until(async () => (await colours([0.9, 0.5]))[0][3] === 0, 'the hidden layer')
@@ -235,7 +231,7 @@ describe('layers', () => {
 
   it('notices that another program changed the file', async () => {
     const file = '5 صورة 空.psd'
-    await next(file)
+    await app.next(file)
     await app.waitForText('3 of 4', PANEL)
     fs.writeFileSync(path.join(app.root, file), large)
     await app.clickOn(await eye('空'))

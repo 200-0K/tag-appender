@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { By, Key, openApp } from './app.js'
 import { gif, layeredPsd, png, readPng } from './samples.js'
@@ -36,7 +34,6 @@ const files = {
   '7 スタイル.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><style>
     :root { --Farbe: rgb(0, 120, 60) } rect { fill: var(--Farbe) }</style><rect x="10" width="30" height="20"/></svg>`
 }
-const start = Object.keys(files).sort()
 
 describe('exporting', () => {
   let app
@@ -47,32 +44,8 @@ describe('exporting', () => {
   })
   after(() => app.close())
 
-  const added = () =>
-    app
-      .files()
-      .filter((name) => !start.includes(name) && name !== 'Exports')
-      .map((name) => name.replaceAll('\\', '/'))
-  const open = (name) => fs.readFileSync(path.join(app.root, name))
-  const saved = async (text) => {
-    await app.waitForText(text, '.toast')
-    return added()
-  }
-  const undo = async () => {
-    await app.clickText('Undo', '.toast button')
-    await app.waitForText('Undone', '.toast')
-    assert.deepEqual(app.files(), start)
-  }
-  const choose = (id, text) =>
-    app.run(
-      (id, text) => {
-        const list = document.getElementById(id)
-        list.selectedIndex = [...list.options].findIndex((o) => o.textContent.trim().startsWith(text))
-        list.dispatchEvent(new Event('change', { bubbles: true }))
-      },
-      id,
-      text
-    )
-  const name = () => app.run(() => document.querySelector('[aria-label="Name of the new file"]').value)
+  const saved = async (text) =>
+    (await app.saved(text)).filter((name) => name !== 'Exports').map((name) => name.replaceAll('\\', '/'))
   const sizes = () =>
     app.run(() => [...document.querySelectorAll('#share option')].map((o) => o.innerText.trim()))
   const drag = async (selector, x, y) => {
@@ -80,11 +53,6 @@ describe('exporting', () => {
     const actions = app.driver.actions()
     await actions.move({ origin: element }).press().move({ origin: element, x, y }).release().perform()
   }
-  const next = async (name) => {
-    await app.key(Key.ARROW_RIGHT)
-    await app.waitForFile(name)
-  }
-
   it('takes the place of the tags, and gives it back', async () => {
     await app.click('[title="Export (Ctrl+E)"]')
     await app.waitForText('Export PNG', PANEL)
@@ -101,39 +69,39 @@ describe('exporting', () => {
     await app.key(Key.CONTROL, 'e')
     await app.until(() => app.has(PANEL), 'the panel')
     assert.deepEqual(await sizes(), ['Full, 400 × 200', 'Half, 200 × 100', 'Quarter, 100 × 50'])
-    assert.equal(await name(), '1 夏の海 - copy')
+    assert.equal(await app.newName(), '1 夏の海 - copy')
   })
 
   it('cuts out what is in the frame, in the chosen size', async () => {
     assert.equal(await app.has(FRAME), false)
-    await choose('shape', 'Square')
+    await app.select('shape', 'Square')
     assert.deepEqual(await sizes(), ['Full, 200 × 200', 'Half, 100 × 100', 'Quarter, 50 × 50'])
-    assert.equal(await name(), '1 夏の海 - part')
+    assert.equal(await app.newName(), '1 夏の海 - part')
     assert.equal(await app.run(() => document.querySelectorAll('.handle').length), 4)
     await drag('.handle.se', -80, -10)
     assert.equal((await sizes())[0], 'Full, 190 × 190')
     await drag(FRAME, 250, 150)
     const place = () => app.run((f) => ['left', 'top'].map((s) => document.querySelector(f).style[s]), FRAME)
     assert.deepEqual(await place(), ['52.5%', '5%'], 'it ends at the edge of the picture')
-    await choose('share', 'Half')
+    await app.select('share', 'Half')
     await app.clickText('Export PNG')
     assert.deepEqual(await saved('Saved 1 夏の海 - part.png'), ['1 夏の海 - part.png', '1 夏の海 - part.txt'])
-    const picture = readPng(open('1 夏の海 - part.png'))
+    const picture = readPng(app.bytes('1 夏の海 - part.png'))
     assert.deepEqual([picture.width, picture.height, picture.at(0.5, 0.5)], [95, 95, [80, 140, 220]])
     assert.equal(app.read('1 夏の海 - part.txt'), '海, море')
     assert.equal(await app.title(), '1 夏の海.png')
     assert.ok(await app.has(PANEL), 'it stays open')
-    await undo()
-    await choose('share', 'Full')
+    await app.undo()
+    await app.select('share', 'Full')
   })
 
   it('has any shape too, and the keyboard moves the frame', async () => {
-    await choose('shape', 'Any shape')
+    await app.select('shape', 'Any shape')
     assert.equal(await app.run(() => document.querySelectorAll('.handle').length), 8)
-    assert.equal(await name(), '1 夏の海 - copy', 'the frame is as large as the picture')
+    assert.equal(await app.newName(), '1 夏の海 - copy', 'the frame is as large as the picture')
     await drag('.handle.w', 100, 0)
     assert.equal((await sizes())[0], 'Full, 300 × 200')
-    assert.equal(await name(), '1 夏の海 - part')
+    assert.equal(await app.newName(), '1 夏の海 - part')
     const left = () => app.run((frame) => document.querySelector(frame).style.left, FRAME)
     assert.equal(await left(), '25%')
     await app.key(Key.SHIFT, Key.ARROW_LEFT)
@@ -142,8 +110,8 @@ describe('exporting', () => {
     assert.equal(await app.title(), '1 夏の海.png', 'the arrow keys are for the frame now')
     await app.key(Key.ENTER)
     await saved('Saved 1 夏の海 - part.png')
-    await undo()
-    await next('2 ملصق.psd')
+    await app.undo()
+    await app.next('2 ملصق.psd')
     await app.until(async () => (await sizes())[0] === 'Full, 80 × 40', 'a frame of its own')
     await app.key(Key.ARROW_LEFT)
     await app.waitForFile('1 夏の海.png')
@@ -151,7 +119,7 @@ describe('exporting', () => {
       async () => (await sizes())[0] === 'Full, 300 × 200',
       'the frame, which is still the same'
     )
-    await choose('shape', 'Whole picture')
+    await app.select('shape', 'Whole picture')
     assert.equal(await app.has(FRAME), false)
   })
 
@@ -182,16 +150,16 @@ describe('exporting', () => {
 
   it('writes other formats, under any name and in a folder of their own', async () => {
     await app.clickText('WebP', `${PANEL} button`)
-    await choose('place', 'Exports')
-    assert.equal(await name(), '1 夏の海', 'there, it can have the same name')
+    await app.select('place', 'Exports')
+    assert.equal(await app.newName(), '1 夏の海', 'there, it can have the same name')
     await app.clickText('Export WebP')
     assert.deepEqual(await saved('Saved 1 夏の海.webp in Exports'), [
       'Exports/1 夏の海.txt',
       'Exports/1 夏の海.webp'
     ])
-    assert.equal(open('Exports/1 夏の海.webp').toString('latin1', 8, 12), 'WEBP')
+    assert.equal(app.bytes('Exports/1 夏の海.webp').toString('latin1', 8, 12), 'WEBP')
     await app.waitForText('1 of 7', '.title')
-    await undo()
+    await app.undo()
 
     const field = await app.driver.findElement(By.css('[aria-label="Name of the new file"]'))
     await app.clickOn(field)
@@ -201,24 +169,24 @@ describe('exporting', () => {
       'Exports/Été - صيف.txt',
       'Exports/Été - صيف.webp'
     ])
-    await app.until(async () => (await name()) === '1 夏の海', 'a name of its own for the next one')
-    await undo()
-    await choose('place', 'Next')
+    await app.until(async () => (await app.newName()) === '1 夏の海', 'a name of its own for the next one')
+    await app.undo()
+    await app.select('place', 'Next')
     await app.clickText('JPG', `${PANEL} button`)
     await app.waitForText('Empty areas turn white in a JPG.', PANEL)
     await app.waitForText('90%', PANEL)
     await app.key(Key.CONTROL, 's')
     assert.deepEqual(await saved('Saved 1 夏の海 - copy.jpg'), ['1 夏の海 - copy.jpg', '1 夏の海 - copy.txt'])
-    await undo()
+    await app.undo()
     await app.clickText('PNG', `${PANEL} button`)
   })
 
   it('says whether a Photoshop file is exact', async () => {
-    await next('2 ملصق.psd')
+    await app.next('2 ملصق.psd')
     await app.waitForText('Photoshop’s own picture, exact.', PANEL)
     await app.click('[aria-label="Hide 空"]')
     await app.waitForText('Not exact: the shadow of “Солнце” is not drawn.', PANEL)
-    assert.equal(await name(), '2 ملصق - 1 layer')
+    assert.equal(await app.newName(), '2 ملصق - 1 layer')
     await app.click('[aria-label="Hide Солнце"]')
     await app.waitForText('No layer is shown', PANEL)
     assert.ok(await app.run(() => document.getElementById('export').disabled))
@@ -226,53 +194,53 @@ describe('exporting', () => {
     await app.waitForText('Drawn from the layers, same as Photoshop.', PANEL)
     await app.key(Key.ENTER)
     await saved('Saved 2 ملصق - 1 layer.png')
-    assert.deepEqual(readPng(open('2 ملصق - 1 layer.png')).at(0.2, 0.5), [...SKY, 255])
-    await undo()
+    assert.deepEqual(readPng(app.bytes('2 ملصق - 1 layer.png')).at(0.2, 0.5), [...SKY, 255])
+    await app.undo()
     await app.clickText('Reset')
   })
 
   it('makes drawings larger, and only takes what it can export', async () => {
-    await next('3 icon.svg')
+    await app.next('3 icon.svg')
     await app.until(async () => (await sizes())[1] === '2 times, 80 × 40', 'the sizes')
-    await choose('share', '16 times')
+    await app.select('share', '16 times')
     await app.clickText('Export PNG')
     await saved('Saved 3 icon - copy.png')
-    const picture = readPng(open('3 icon - copy.png'))
+    const picture = readPng(app.bytes('3 icon - copy.png'))
     assert.deepEqual(
       [picture.width, picture.at(0.499, 0.5), picture.at(0.501, 0.5)],
       [640, [204, 0, 0, 255], [0, 0, 0, 0]]
     )
-    await undo()
-    await choose('share', 'As it is')
-    await next('4 moving.gif')
+    await app.undo()
+    await app.select('share', 'As it is')
+    await app.next('4 moving.gif')
     await app.waitForText('Only the first picture, without movement.', PANEL)
-    await next('5 フォント.ttf')
+    await app.next('5 フォント.ttf')
     await app.waitForText('This file cannot be exported.', PANEL)
     assert.ok(await app.run(() => document.getElementById('export').disabled))
   })
 
   it('exports and copies drawings that only the web view can draw', async () => {
     const GREEN = [0, 120, 60, 255]
-    await next('6 broken.jpg')
-    await next('7 スタイル.svg')
+    await app.next('6 broken.jpg')
+    await app.next('7 スタイル.svg')
     await app.until(async () => (await sizes())[1] === '2 times, 80 × 40', 'the sizes')
-    await choose('share', '8 times')
+    await app.select('share', '8 times')
     await app.clickText('Export PNG')
     await saved('Saved 7 スタイル - copy.png')
-    let picture = readPng(open('7 スタイル - copy.png'))
+    let picture = readPng(app.bytes('7 スタイル - copy.png'))
     assert.deepEqual(
       [picture.width, picture.height, picture.at(0.249, 0.5), picture.at(0.251, 0.5)],
       [320, 160, [0, 0, 0, 0], GREEN]
     )
-    await undo()
-    await choose('share', 'As it is')
-    await choose('shape', 'Square')
+    await app.undo()
+    await app.select('share', 'As it is')
+    await app.select('shape', 'Square')
     await app.clickText('Export PNG')
     await saved('Saved 7 スタイル - part.png')
-    picture = readPng(open('7 スタイル - part.png'))
+    picture = readPng(app.bytes('7 スタイル - part.png'))
     assert.deepEqual([picture.width, picture.height, picture.at(0, 0)], [20, 20, GREEN.slice(0, 3)])
-    await undo()
-    await choose('shape', 'Whole picture')
+    await app.undo()
+    await app.select('shape', 'Whole picture')
     await app.key(Key.CONTROL, 'c')
     await app.waitForText('Copied', '.toast')
   })
@@ -283,14 +251,14 @@ describe('exporting', () => {
     await app.key(Key.CONTROL, 'a')
     await app.waitForText('6 pictures, 1 from Photoshop', PANEL)
     await app.waitForText('1 other file cannot be exported and is left out.', PANEL)
-    await choose('limit', 'At most 1080')
+    await app.select('limit', 'At most 1080')
     await app.clickText('Export 6 files')
     const names = ['1 夏の海', '2 ملصق', '3 icon', '4 moving', '7 スタイル'].map((n) => `${n} - 1080.png`)
     const made = await saved('Saved 5 of 6 files. Could not save 6 broken - 1080.png')
     assert.deepEqual(made, [names[0], '1 夏の海 - 1080.txt', ...names.slice(1)])
-    const widths = [names[0], names[2], names[4]].map((name) => readPng(open(name)).width)
+    const widths = [names[0], names[2], names[4]].map((name) => readPng(app.bytes(name)).width)
     assert.deepEqual(widths, [400, 40, 40], 'nothing gets larger')
-    await undo()
+    await app.undo()
 
     // Right click on one that is not selected takes only that.
     const tile = (nth) => app.run((nth) => document.querySelectorAll('.tile')[nth], nth)

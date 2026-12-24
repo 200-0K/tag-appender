@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { By, Key, openApp } from './app.js'
-import { png, readPng, wav } from './samples.js'
+import { media, png, readPng, wav } from './samples.js'
 
 const PANEL = '[aria-label="Export"]'
 const FRAME = '[aria-label="Part to export"]'
@@ -17,7 +16,7 @@ const COLOURS = [
   [32, 32, 192],
   [192, 192, 32]
 ]
-const colours = fs.readFileSync(path.join(import.meta.dirname, 'media', 'colours.webm'))
+const colours = media('colours.webm')
 const files = {
   '1 夏の歌.webm': colours,
   '1 夏の歌.txt': 'музыка, 歌',
@@ -25,7 +24,6 @@ const files = {
   '3 second.webm': colours,
   '4 picture.png': png()
 }
-const start = Object.keys(files).sort()
 
 /** How long an MP4 or M4A is, in seconds. */
 function lengthOf(file) {
@@ -53,18 +51,6 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
   })
   after(() => app.close())
 
-  const added = () => app.files().filter((name) => !start.includes(name) && !name.endsWith('.txt'))
-  const read = (name) => fs.readFileSync(path.join(app.root, name))
-  const saved = async (text) => {
-    await app.waitForText(text, '.toast')
-    return added()
-  }
-  const undo = async () => {
-    await app.clickText('Undo', '.toast button')
-    await app.waitForText('Undone', '.toast')
-    assert.deepEqual(app.files(), start)
-  }
-  const name = () => app.run(() => document.querySelector('[aria-label="Name of the new file"]').value)
   const time = () => app.run(() => Number(document.querySelector('[aria-label="Position"]').value))
   const plays = () => app.has('.controls [title^="Pause"]')
   const part = () =>
@@ -123,21 +109,24 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     await goTo(1.5)
     await app.click('.screen', { right: true })
     await app.clickText('Save this frame as PNG\nCtrl+S', '.item')
-    assert.deepEqual(await saved('1 夏の歌 - 0m01.5s.png'), ['1 夏の歌 - 0m01.5s.png'])
-    const picture = readPng(read('1 夏の歌 - 0m01.5s.png'))
+    assert.deepEqual(await app.saved('1 夏の歌 - 0m01.5s.png'), [
+      '1 夏の歌 - 0m01.5s.png',
+      '1 夏の歌 - 0m01.5s.txt'
+    ])
+    const picture = readPng(app.bytes('1 夏の歌 - 0m01.5s.png'))
     assert.deepEqual([picture.width, picture.height], [320, 180])
     looksLike(picture.at(0.25, 0.5), COLOURS[1])
     looksLike(picture.at(0.75, 0.5), [255, 255, 255])
     assert.equal(app.read('1 夏の歌 - 0m01.5s.txt'), 'музыка, 歌')
     assert.equal(await app.title(), '1 夏の歌.webm', 'the video stays on the screen')
-    await undo()
+    await app.undo()
 
     // Right after a jump, it is the picture from there.
     await goTo(3.5)
     await app.key(Key.CONTROL, 's')
-    await saved('1 夏の歌 - 0m03.5s.png')
-    looksLike(readPng(read('1 夏の歌 - 0m03.5s.png')).at(0.25, 0.5), COLOURS[3])
-    await undo()
+    await app.saved('1 夏の歌 - 0m03.5s.png')
+    looksLike(readPng(app.bytes('1 夏の歌 - 0m03.5s.png')).at(0.25, 0.5), COLOURS[3])
+    await app.undo()
   })
 
   it('waits while the menu is open', async () => {
@@ -161,7 +150,7 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
   it('has handles for the part in the panel', async () => {
     await app.key(Key.CONTROL, 'e')
     await app.waitForText('Export MP4', PANEL)
-    assert.equal(await name(), '1 夏の歌 - copy')
+    assert.equal(await app.newName(), '1 夏の歌 - copy')
     const [from, to] = await part()
     assert.equal(from, 0)
     near(to, 4.02, 0.05, 'the end')
@@ -176,7 +165,7 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
       async () => Math.abs((await time()) - (await part())[0]) < 0.05,
       'the picture at the start'
     )
-    assert.equal(await name(), '1 夏の歌 - part')
+    assert.equal(await app.newName(), '1 夏の歌 - part')
 
     await app.run((end) => document.querySelector(end).focus(), END)
     await app.key(Key.ARROW_LEFT)
@@ -226,10 +215,10 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
 
   it('saves the part as video and as GIF', async () => {
     await app.clickText('Export MP4')
-    assert.deepEqual(await saved('1 夏の歌 - part.mp4'), ['1 夏の歌 - part.mp4'])
-    near(lengthOf(read('1 夏の歌 - part.mp4')), 1, 0.12, 'the length')
+    assert.deepEqual(await app.saved('1 夏の歌 - part.mp4'), ['1 夏の歌 - part.mp4', '1 夏の歌 - part.txt'])
+    near(lengthOf(app.bytes('1 夏の歌 - part.mp4')), 1, 0.12, 'the length')
     assert.equal(app.read('1 夏の歌 - part.txt'), 'музыка, 歌')
-    await undo()
+    await app.undo()
 
     await app.clickText('GIF')
     await app.waitForText('Without sound, and larger than MP4.', PANEL)
@@ -239,19 +228,19 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
       size.dispatchEvent(new Event('change', { bubbles: true }))
     })
     await app.clickText('Export GIF')
-    await saved('1 夏の歌 - part.gif')
-    const gif = read('1 夏の歌 - part.gif')
+    await app.saved('1 夏の歌 - part.gif')
+    const gif = app.bytes('1 夏の歌 - part.gif')
     assert.equal(gif.toString('latin1', 0, 6), 'GIF89a')
     assert.deepEqual([gif.readUInt16LE(6), gif.readUInt16LE(8)], [320, 180])
-    await undo()
+    await app.undo()
   })
 
   it('saves its sound', async () => {
     await app.clickText('Sound')
     await app.clickText('WAV')
     await app.clickText('Export WAV')
-    await saved('1 夏の歌 - part.wav')
-    const sound = read('1 夏の歌 - part.wav')
+    await app.saved('1 夏の歌 - part.wav')
+    const sound = app.bytes('1 夏の歌 - part.wav')
     const from = sound.indexOf('data') + 8
     near((sound.length - from) / sound.readUInt32LE(28), 1, 0.002, 'the length')
     const loudest = (from, to) => {
@@ -260,7 +249,7 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
       return most
     }
     assert.ok(loudest(from, sound.length) > 10_000, 'the second second is loud')
-    await undo()
+    await app.undo()
 
     for (const [format, start] of [
       ['M4A', /^....ftyp/s],
@@ -269,9 +258,9 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
       await app.clickText(format)
       await app.clickText(`Export ${format}`)
       const file = `1 夏の歌 - part.${format.toLowerCase()}`
-      await saved(file)
-      assert.match(read(file).toString('latin1', 0, 8), start)
-      await undo()
+      await app.saved(file)
+      assert.match(app.bytes(file).toString('latin1', 0, 8), start)
+      await app.undo()
     }
   })
 
@@ -279,11 +268,7 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     await app.clickText('Picture')
     await goTo(2.5)
     await app.waitForText('0:02.5, the picture you see', PANEL)
-    await app.run(() => {
-      const shape = document.getElementById('shape')
-      shape.selectedIndex = [...shape.options].findIndex((o) => o.textContent.trim().startsWith('Square'))
-      shape.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await app.select('shape', 'Square')
     await app.until(() => app.has(FRAME), 'the frame')
     const size = () => app.run(() => document.querySelector('#share option').textContent.trim())
     assert.equal(await size(), 'Full, 180 × 180')
@@ -294,14 +279,13 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     const x = await app.run((frame) => -20 - document.querySelector(frame).offsetLeft, FRAME)
     await drag.move({ origin: frame }).press().move({ origin: frame, x, y: 0 }).release().perform()
     await app.clickText('Export PNG')
-    await saved('1 夏の歌 - 0m02.5s')
-    const [file] = added()
-    const picture = readPng(read(file))
+    const [file] = await app.saved('1 夏の歌 - 0m02.5s')
+    const picture = readPng(app.bytes(file))
     assert.deepEqual([picture.width, picture.height], [180, 180])
     looksLike(picture.at(0.1, 0.5), COLOURS[2])
     looksLike(picture.at(0.8, 0.5), COLOURS[2])
     looksLike(picture.at(0.95, 0.5), [255, 255, 255])
-    await undo()
+    await app.undo()
     await app.key(Key.ESCAPE)
   })
 
@@ -312,9 +296,9 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     await app.waitForText('Save as M4A', '.menu')
     assert.doesNotMatch(await app.text('.menu'), /Copy/)
     await app.clickText('Save as M4A\nCtrl+S', '.item')
-    await saved('2 صوت - copy.m4a')
-    near(lengthOf(read('2 صوت - copy.m4a')), 4, 0.12, 'the length')
-    await undo()
+    await app.saved('2 صوت - copy.m4a')
+    near(lengthOf(app.bytes('2 صوت - copy.m4a')), 4, 0.12, 'the length')
+    await app.undo()
   })
 
   it('exports many at once, each in the format for its kind', async () => {
@@ -326,14 +310,14 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     await app.waitForText('1 sound', PANEL)
     await app.waitForText('1 picture', PANEL)
     await app.clickText('Export 4 files')
-    await saved('Saved 4 files')
     // The formats of the last time.
-    assert.deepEqual(added(), [
+    assert.deepEqual(await app.saved('Saved 4 files'), [
       '1 夏の歌 - copy.gif',
+      '1 夏の歌 - copy.txt',
       '2 صوت - copy.mp3',
       '3 second - copy.gif',
       '4 picture - copy.jpg'
     ])
-    await undo()
+    await app.undo()
   })
 })

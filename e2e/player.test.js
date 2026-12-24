@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { Key, openApp } from './app.js'
-import { wav } from './samples.js'
+import { media, wav } from './samples.js'
 
 describe('playing', () => {
   let app
@@ -70,7 +70,7 @@ describe('playing', () => {
   })
 
   it('starts every video, however fast one goes through them', async () => {
-    const colours = fs.readFileSync(path.join(import.meta.dirname, 'media', 'colours.webm'))
+    const colours = media('colours.webm')
     const names = [...Array(9).keys()].map((i) => `v${i + 1}.webm`)
     // Something without a meaning at the end, so that not all of it is loaded at once.
     const nothing = Buffer.alloc(15 << 20)

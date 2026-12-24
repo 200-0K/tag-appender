@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { openApp, photograph } from './app.js'
-import { japanesePdf, png, wav } from './samples.js'
+import { japanesePdf, media, png, wav } from './samples.js'
 
 /** For people to look at. Other systems have other fonts. */
 const look = (name) => process.platform === 'win32' && photograph(name)
@@ -215,7 +215,7 @@ it('works with files so deep in folders that Windows needs a special path for th
   for (const [name, content] of Object.entries({
     '1 写真.png': png(120, 60),
     '2 音.wav': wav(4),
-    '3 動画.avi': fs.readFileSync(path.join(import.meta.dirname, 'media/old.avi')),
+    '3 動画.avi': media('old.avi'),
     '4 請求書.pdf': japanesePdf()
   }))
     fs.writeFileSync(path.join(deep, name), content)

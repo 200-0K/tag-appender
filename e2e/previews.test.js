@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp } from './app.js'
+import { openApp } from './app.js'
 import { gif, pdf, png, psd, wav } from './samples.js'
 
 /** The size of the picture on screen, once it is there. */
@@ -46,28 +46,23 @@ describe('previews', () => {
   })
   after(() => app.close())
 
-  const next = async (name) => {
-    await app.key(Key.ARROW_RIGHT)
-    await app.waitForFile(name)
-  }
-
   it('shows a picture with its size', async () => {
     assert.deepEqual(await picture(app), [200, 100])
     await app.waitForText('200 × 100', '.title')
   })
 
   it('shows a picture whose name has special characters', async () => {
-    await next('2 [2024] #50% é.png')
+    await app.next('2 [2024] #50% é.png')
     await app.waitForText('120 × 60', '.title')
   })
 
   it('shows a Photoshop file', async () => {
-    await next('3 design.psd')
+    await app.next('3 design.psd')
     await app.waitForText('120 × 90', '.title')
   })
 
   it('shows a PDF', async () => {
-    await next('4 paper.pdf')
+    await app.next('4 paper.pdf')
     await app.waitForText('1 page', '.stage')
     const ink = () =>
       app.run(() => {
@@ -81,7 +76,7 @@ describe('previews', () => {
   })
 
   it('plays sound', async () => {
-    await next('5 sound.wav')
+    await app.next('5 sound.wav')
     const playing = () =>
       app.run(() => {
         const media = document.querySelector('.stage video')
@@ -93,19 +88,19 @@ describe('previews', () => {
   })
 
   it('shows text', async () => {
-    await next('6 readme.md')
+    await app.next('6 readme.md')
     await app.waitForText('Some text', '.stage')
   })
 
   it('shows a drawing', async () => {
-    await next('7 drawing.svg')
+    await app.next('7 drawing.svg')
     assert.deepEqual(await picture(app), [80, 40])
   })
 
   it('says so when a file cannot be shown, and offers to open it', async () => {
-    await next('8 broken.png')
+    await app.next('8 broken.png')
     await app.waitForText('This picture cannot be shown.', '.stage')
-    await next('9 unknown.xyz')
+    await app.next('9 unknown.xyz')
     await app.waitForText('Open in its own app', '.stage')
   })
 
@@ -120,7 +115,7 @@ describe('previews', () => {
   })
 
   it('shows a large picture in the size of the screen, and every pixel after a click', async () => {
-    await next('91 large.png')
+    await app.next('91 large.png')
     await app.waitForText('6000 × 4000', '.title')
     const [width, height] = await picture(app, 'canvas')
     assert.ok(width < 6000 && height < 4000 && Math.abs(width / height - 1.5) < 0.01, `${width} × ${height}`)
@@ -189,7 +184,7 @@ describe('previews', () => {
       look()
     })
     const [red, green, blue] = ['200,30,30', '30,160,30', '30,30,200']
-    await next('92 moving.gif')
+    await app.next('92 moving.gif')
     await app.waitForText('1600 × 1200', '.title')
     if (await app.run(() => 'ImageDecoder' in window)) {
       await app.until(() => app.run(() => window.seen.length === 4), 'the second round')
@@ -205,7 +200,7 @@ describe('previews', () => {
   })
 
   it('says so when a text file is empty', async () => {
-    await next('93 empty.md')
+    await app.next('93 empty.md')
     await app.waitForText('This file is empty.', '.stage')
   })
 })
