@@ -1,7 +1,7 @@
 <!-- Video and sound by the web view, for systems without the bundled player. -->
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { url, type FileInfo, type PlayerSetting, type Playing } from '../../lib/api'
+  import { url, type FileInfo, type PlayerSetting } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
   import Controls from './Controls.svelte'
 
@@ -13,7 +13,7 @@
   const { file, onsize, onproblem }: Props = $props()
 
   let media: HTMLVideoElement
-  let now = $state.raw<Playing | null>(null)
+  const now = $derived(app.playing?.path === file.path ? app.playing : null)
   /** Done here, because the web view of Linux stops after the first round of its own. */
   let loop = false
 
@@ -29,7 +29,17 @@
   function tell() {
     const { currentTime: time, duration, paused, ended, videoWidth: width, videoHeight: height } = media
     const known = Number.isFinite(duration) ? duration : 0
-    now = { path: file.path, time, duration: known, paused, ended, idle: false, width, height, error: null }
+    app.playing = {
+      path: file.path,
+      time,
+      duration: known,
+      paused,
+      ended,
+      idle: false,
+      width,
+      height,
+      error: null
+    }
   }
 
   function setUp(node: HTMLVideoElement) {
@@ -41,6 +51,8 @@
       set(name, (settings[name] as number | boolean | undefined) ?? usual[name])
     }
     node.onloadedmetadata = () => {
+      // By itself, the web view of Linux sometimes waits forever for more of the file.
+      set('pause', false)
       tell()
       onsize({ width: node.videoWidth, height: node.videoHeight })
     }
@@ -71,10 +83,9 @@
 </script>
 
 <Controls {file} {now} {set}>
-  <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay -->
+  <!-- svelte-ignore a11y_media_has_caption -->
   <video
     src={app.boot.stream ? app.boot.stream + encodeURIComponent(file.path) : url(file.path, 'file')}
-    autoplay
     {@attach setUp}
   ></video>
 </Controls>

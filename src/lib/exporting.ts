@@ -26,6 +26,29 @@ export const PAPERS: [Paper['format'], string][] = [
   ['jpg', 'JPG']
 ]
 
+export type Video = 'mp4' | 'gif' | 'mp3'
+export type Sound = 'm4a' | 'mp3' | 'wav'
+
+/** What a video can become. The last one is only its sound. */
+export const VIDEOS: [Video, string][] = [
+  ['mp4', 'MP4'],
+  ['gif', 'GIF'],
+  ['mp3', 'MP3']
+]
+
+export const SOUNDS: [Sound, string][] = [
+  ['m4a', 'M4A'],
+  ['mp3', 'MP3'],
+  ['wav', 'WAV']
+]
+
+/** How many pixels the longer side of a GIF gets at most. */
+export const GIFS: [number, string][] = [
+  [320, 'Small'],
+  [480, 'Normal'],
+  [720, 'Large']
+]
+
 /** How many pixels an inch of a page gets. */
 export const DETAILS: [number, string][] = [
   [100, 'Small'],
@@ -87,6 +110,13 @@ export function hint(name: string, format: Format): string {
   if (format === 'jpg' && !photo.test(kind)) return 'Empty areas turn white in a JPG.'
   return ''
 }
+
+export const clipHint = (format: Video | Sound) =>
+  format === 'gif'
+    ? 'Without sound, and larger than MP4.'
+    : format === 'wav'
+      ? 'Nothing is lost, but it is about ten times as large.'
+      : ''
 
 export const placeName = (place: Place) =>
   place === 'beside' ? 'Next to the original' : place === 'exports' ? 'Exports' : folderName(place.at)

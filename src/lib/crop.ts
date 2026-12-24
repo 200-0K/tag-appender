@@ -59,8 +59,8 @@ export function drag(
 }
 
 /** How a picture is shown in a place: as large as it fits, but never larger than it is. */
-export function fitted(of: Extent, place: Extent): Area & { scale: number } {
-  const scale = Math.min(place.width / of.width, place.height / of.height, 1)
+export function fitted(of: Extent, place: Extent, enlarged = false): Area & { scale: number } {
+  const scale = Math.min(place.width / of.width, place.height / of.height, enlarged ? Infinity : 1)
   const [width, height] = [of.width * scale, of.height * scale]
   return { x: (place.width - width) / 2, y: (place.height - height) / 2, width, height, scale }
 }

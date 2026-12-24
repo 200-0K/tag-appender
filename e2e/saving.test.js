@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { Key, openApp } from './app.js'
-import { gif, layeredPsd, png, psd, readPng, wav } from './samples.js'
+import { gif, layeredPsd, png, psd, readPng } from './samples.js'
 
 const SKY = [40, 90, 200, 255]
 const SUN = [250, 200, 40, 255]
@@ -29,7 +29,7 @@ const files = {
     [200, 30, 30],
     [30, 30, 200]
   ]),
-  '4 sound.wav': wav(),
+  '4 フォント.ttf': 'letters',
   '5 broken.jpg': 'not a picture',
   '6 other.psd': psd()
 }
@@ -208,7 +208,7 @@ describe('saving', () => {
     assert.equal(await app.title(), '2 photo.png')
     await undo()
 
-    await app.clickOn(await row('4 sound.wav'), { right: true })
+    await app.clickOn(await row('4 フォント.ttf'), { right: true })
     assert.deepEqual(
       await menu(),
       ['Open in its own app', 'Show in folder', 'Bookmark'],

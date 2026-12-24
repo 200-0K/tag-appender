@@ -4,7 +4,7 @@
   import { exporting } from '../lib/exporting.svelte'
   import { number } from '../lib/format'
   import { layers } from '../lib/layers.svelte'
-  import { all, canExport, isPicture, quickLayers, type Quick } from '../lib/saving'
+  import { all, isDocument, isPlayed, quickLayers, type Quick } from '../lib/saving'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
@@ -29,9 +29,22 @@
   }
 
   const what = $derived(
-    picks ? (picks.size === 1 ? 'layer' : 'layers') : isPicture(file) ? 'picture' : 'page'
+    picks
+      ? picks.size === 1
+        ? 'layer'
+        : 'layers'
+      : isPlayed(file)
+        ? 'frame'
+        : isDocument(file)
+          ? 'page'
+          : 'picture'
   )
-  const isEmpty = (option: Quick) => !option.papers && option.pictures.length === 0
+  const isEmpty = (option: Quick) => !option.papers && !option.clips && option.pictures.length === 0
+  /** What is copied, unless it is a sound. */
+  const seen = $derived.by(() => {
+    if (picks) return first?.pictures[0] ? all(first.pictures[0].looks) : null
+    return keys && exporting.open ? exporting.seen : app.seenOf(file)
+  })
 </script>
 
 <Menu at={menu.at} {close} width={280}>
@@ -48,16 +61,17 @@
     </button>
   {/each}
   {#if first}
-    <button
-      class="item"
-      role="menuitem"
-      disabled={isEmpty(first)}
-      onclick={() =>
-        app.copy(file, keys && exporting.open ? exporting.seen : all(first.pictures[0]?.looks ?? null))}
-    >
-      <Icon name="copy" /> <span>Copy {what}</span>
-      {#if keys}<kbd>Ctrl+C</kbd>{/if}
-    </button>
+    {#if seen || !first.clips}
+      <button
+        class="item"
+        role="menuitem"
+        disabled={isEmpty(first) || !seen}
+        onclick={() => seen && app.copy(file, seen)}
+      >
+        <Icon name="copy" /> <span>Copy {what}</span>
+        {#if keys}<kbd>Ctrl+C</kbd>{/if}
+      </button>
+    {/if}
     <hr />
   {/if}
   {#if picks}
@@ -65,7 +79,7 @@
       <Icon name="shown" /> <span>Show only {picks.size === 1 ? 'this' : 'these'}</span>
     </button>
   {:else}
-    {#if many || canExport(file)}
+    {#if many || app.canExport(file)}
       <button class="item" role="menuitem" onclick={exportFile}>
         <Icon name="export" />
         <span>{many ? `Export ${number(app.focus.selected)} files…` : 'Export…'}</span>

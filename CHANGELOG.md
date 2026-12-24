@@ -6,7 +6,11 @@
 - **Save and copy with a right click**: a picture, what you see of a Photoshop file, or some of its layers, in one PNG or in one for each. The new file is put beside the original and gets its tags.
 - **Export** (Ctrl+E): cut out a part, make it smaller, and choose PNG, JPG or WebP, a name and a folder. For one picture, or for all that are selected in the grid.
 - **Pages of a PDF** can be saved with a right click, as a picture or as a PDF of their own. In Export, click the pages you want or type `2-4, 7`.
+- **Parts of videos and sounds**: drag the handles on the timeline, and export what is between them as MP4, GIF, M4A, MP3 or WAV. A right click saves or copies the frame you see.
+- **A new timeline** shows where a video or sound is loud.
+- **A menu or dialog no longer blanks the video** behind it on Windows, and a right click on a video works there too.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
+- On Linux, every video starts by itself. Before, a large one sometimes did not.
 - A filter by tags stays correct when it is set while a folder is still being read.
 
 ## 3.0.0

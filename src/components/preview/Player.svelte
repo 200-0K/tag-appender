@@ -3,6 +3,7 @@
   import { untrack } from 'svelte'
   import { api, boundsOf, on, type FileInfo } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
+  import { exporting } from '../../lib/exporting.svelte'
   import Controls from './Controls.svelte'
 
   interface Props {
@@ -18,16 +19,63 @@
   const now = $derived(app.playing?.path === path ? app.playing : null)
   const width = $derived(now?.width ?? 0)
   const height = $derived(now?.height ?? 0)
-  /** The video lies above everything else in the window. Sound may come with a cover picture. */
-  const visible = $derived(app.overlays === 0 && (file.kind === 'video' || width > 0))
+  /** Sound may come with a cover picture. */
+  const hasPicture = $derived(file.kind === 'video' || width > 0)
+  const cropping = $derived(exporting.path === path && exporting.isStill && exporting.area !== null)
+  /** The video lies above everything else in the window, so a picture of it takes its place meanwhile. */
+  const covered = $derived(hasPicture && (app.overlays > 0 || cropping))
+  let hidden = $state(false)
+  let still = $state<string | null>(null)
+  const visible = $derived(hasPicture && !(covered && hidden))
 
-  const place = () => api.playerBounds(visible ? boundsOf(screen) : null)
+  function show(picture: string | null) {
+    if (still) URL.revokeObjectURL(still)
+    still = picture
+  }
+
+  let taking = false
+  /** Shows what the video shows. While it plays, one picture is enough, otherwise it follows the timeline. */
+  async function takePicture() {
+    if (taking) return
+    taking = true
+    let taken = NaN
+    while (covered && (!hidden || (now?.paused && now.time !== taken))) {
+      const from = path
+      taken = now?.time ?? 0
+      const shown = api.playerView(cropping).then(async (picture) => {
+        const image = new Image()
+        image.src = URL.createObjectURL(new Blob([picture]))
+        await image.decode()
+        if (from === path) show(image.src)
+      })
+      // A menu does not wait for long.
+      await Promise.race([shown.catch(() => {}), new Promise((done) => setTimeout(done, 400))])
+      hidden = covered
+    }
+    taking = false
+  }
+
+  $effect(() => {
+    void now?.time
+    if (covered) takePicture()
+    else hidden = false
+  })
+
+  async function place() {
+    await api.playerBounds(visible ? boundsOf(screen) : null)
+    // Only now is the video there again.
+    if (!covered) show(null)
+  }
   const open = (file: FileInfo) => api.play(file).catch((e) => onproblem(file.path, String(e)))
 
   // Only another file starts from the beginning, not news about this one, such as a bookmark.
   $effect(() => {
     void path
-    untrack(() => open(file))
+    untrack(() => {
+      show(null)
+      hidden = false
+      open(file)
+    })
   })
 
   $effect(() => {
@@ -46,11 +94,17 @@
     const sized = new ResizeObserver(place)
     sized.observe(node)
     addEventListener('resize', place)
-    const tapped = on('tap', () => controls.toggle())
+    const events = [
+      on('tap', () => controls.toggle()),
+      on('menu', ([x, y]) => {
+        const place = node.getBoundingClientRect()
+        app.menu = { at: { x: place.x + x / devicePixelRatio, y: place.y + y / devicePixelRatio }, file }
+      })
+    ]
     return () => {
       sized.disconnect()
       removeEventListener('resize', place)
-      tapped.then((stop) => stop())
+      events.forEach((event) => event.then((stop) => stop()))
       api.stopPlayer()
     }
   }
@@ -66,12 +120,20 @@
     else api.playerSet(name, value)
   }}
 >
-  <div class="area" {@attach follow}></div>
+  <div class="area" {@attach follow}>
+    {#if still}<img src={still} alt="" />{/if}
+  </div>
 </Controls>
 
 <style>
   .area {
     width: 100%;
     height: 100%;
+    overflow: hidden;
+  }
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
   }
 </style>

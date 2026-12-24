@@ -136,10 +136,10 @@ impl Library {
         &self.root
     }
 
-    /// Those of the files that are shown in this way.
-    pub fn shown_as(&self, viewer: Viewer, ids: &[Id]) -> Vec<Id> {
-        let fits = |id: &Id| self.entries.get(*id as usize).is_some_and(|e| formats::of(self.extension(e)).1 == viewer);
-        ids.par_iter().copied().filter(fits).collect()
+    /// Those of the files that are of a certain kind, or are shown in a certain way.
+    pub fn shown_as(&self, ids: &[Id], fits: impl Fn(Kind, Viewer) -> bool + Sync) -> Vec<Id> {
+        let of = |id: &Id| self.entries.get(*id as usize).map(|e| formats::of(self.extension(e)));
+        ids.par_iter().copied().filter(|id| of(id).is_some_and(|(kind, viewer)| fits(kind, viewer))).collect()
     }
 
     /// Whether it is a file from Photoshop.

@@ -9,6 +9,7 @@ Tag any file quickly, in folders of any size. Tags are saved in a small text fil
 - **Stays quick**, with a million files in the folder and with files of any size. Large photos, GIFs, videos and documents show something at once. Click a picture to see every pixel.
 - **Shows almost everything**: photos including camera raw, videos and sound of nearly any format, PDF, Photoshop, and other project files through the picture saved inside them. Files it cannot show can still be tagged, and open in their own app with one key.
 - **Saves pictures as PNG, JPG or WebP**, whole or a part of them, also many at once and with only some layers of a Photoshop file. Takes pages out of a PDF, as pictures or as a new PDF.
+- **Cuts videos and sounds**: a part as MP4, GIF, M4A, MP3 or WAV, or a single frame as a picture.
 - **Tags one file or many** with the same clicks. For many files it shows which tags they share.
 - **Keeps files safe**: it never overwrites a file without asking, and every change can be undone, also after a restart.
 - **Moves tagged files** to another folder if you want.
@@ -19,8 +20,8 @@ Tag any file quickly, in folders of any size. Tags are saved in a small text fil
 Get the newest version from the [releases](../../releases/latest).
 
 - **Windows**: run the `.exe`. Windows may warn that it does not know the publisher. Choose "More info", then "Run anyway".
-- **Linux**: use the `.AppImage` or the `.deb`. Which videos play depends on the installed GStreamer plugins.
-- **macOS**: open the `.dmg`. macOS blocks the first start. Allow it in System Settings under "Privacy & Security".
+- **Linux**: use the `.AppImage` or the `.deb`. Which videos play depends on the installed GStreamer plugins. To cut videos and sounds, install `mpv`.
+- **macOS**: open the `.dmg`. macOS blocks the first start. Allow it in System Settings under "Privacy & Security". To cut videos and sounds, install `mpv`, for example with Homebrew.
 
 New versions show a button in the app. On Windows, and as an AppImage, it installs them. Otherwise it opens the page with the downloads. What is new is in the [changes](CHANGELOG.md).
 

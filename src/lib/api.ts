@@ -175,6 +175,8 @@ export interface Boot {
   lists: Named[]
   messages: string[]
   player: boolean
+  /** Whether parts of video and sound can be saved. */
+  clips: boolean
   /** Where the web view has to get video and sound from, if not from `media:`. */
   stream: string | null
   updates: boolean
@@ -204,6 +206,8 @@ export interface Job {
 export interface Seen {
   /** For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture. */
   looks: readonly number[] | null
+  /** For the picture of a video at this time. */
+  at?: number
   /** What is cut out, from a picture `of` this size. */
   area: { at: Size; size: Size; of: Size } | null
   /** How many pixels the longer side gets at most. */
@@ -219,6 +223,26 @@ export interface Wanted extends Seen {
   format: Format
   /** For a JPG, up to 100. */
   quality: number
+}
+
+export type ClipFormat = 'mp4' | 'gif' | 'm4a' | 'mp3' | 'wav'
+
+/** A part of a video or sound to be made from a file. */
+export interface Clip {
+  name: Wanted['name']
+  format: ClipFormat
+  /** In seconds. Without them, it is all of the file. */
+  start: number | null
+  end: number | null
+  /** How many pixels the longer side of a GIF gets at most. */
+  longest: number
+}
+
+/** What becomes of the selected files, by what they are. */
+export interface Every {
+  picture: Wanted | null
+  video: Clip | null
+  sound: Clip | null
 }
 
 /** A file that is drawn here, and only written by the app. */
@@ -243,6 +267,8 @@ export interface Counted {
   pictures: number
   /** How many of the pictures are from Photoshop. */
   layered: number
+  videos: number
+  sounds: number
   documents: number
 }
 
@@ -307,11 +333,11 @@ export const api = {
   layers: (file: Row, screen: Size) => invoke<LayerList>('layers', { file: known(file), screen }),
   openFile: (file: Row, inFolder: boolean) => invoke<void>('open_file', { file: known(file), inFolder }),
 
-  save: (file: Row, pictures: Wanted[], place: Place) =>
-    invoke<Saved>('save', { file: known(file), pictures, place }),
-  /** Saves one `picture` of each selected file that is one, and what `draw` makes. */
+  save: (file: Row, pictures: Wanted[], clips: Clip[], place: Place) =>
+    invoke<Saved>('save', { file: known(file), pictures, clips, place }),
+  /** Saves what `every` says for the selected files, and what `draw` makes. */
   saveMany(
-    picture: Wanted | null,
+    every: Every,
     drawn: Drawn[],
     place: Place,
     draw: (nth: number) => Promise<Uint8Array | Pixels>
@@ -322,7 +348,7 @@ export const api = {
       if ('width' in answer) headers.width = String(answer.width)
       await invoke('deliver', 'pixels' in answer ? answer.pixels : answer, { headers })
     })
-    return invoke<Saved>('save_many', { picture, drawn, place, ask })
+    return invoke<Saved>('save_many', { every, drawn, place, ask })
   },
   countSelected: () => invoke<Counted>('count_selected'),
   selectedDocuments: () => invoke<string[]>('selected_documents'),
@@ -349,7 +375,12 @@ export const api = {
   play: (file: Row) => invoke<void>('play', { file: known(file) }),
   playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
   playerSet: (name: PlayerSetting, value: number | boolean) => invoke<void>('player_set', { name, value }),
+  /** The video as it is seen, or `alone` without the area around it. */
+  playerView: (alone: boolean) => invoke<ArrayBuffer>('player_view', { alone }),
   stopPlayer: () => invoke<void>('stop_player'),
+  /** Tells how loud each part is, from 0 to 255, and tells it again as more is known. */
+  waves: (file: Row, duration: number, tell: (levels: number[]) => void) =>
+    invoke<void>('waves', { file: known(file), duration, tell: new Channel(tell) }),
   maximizeButton: (bounds: Bounds) => invoke<void>('maximize_button', { bounds }),
 
   checkUpdate: () => invoke<Update | null>('check_update'),
@@ -362,6 +393,8 @@ interface Events {
   player: Playing
   /** A click on the video, which is a window of its own above the interface. */
   tap: null
+  /** A right click on it, in real pixels from its corner. */
+  menu: Size
   update: number
   /** What the mouse does on the maximize button, where only Windows can see it. */
   maximize: 'over' | 'out' | 'click'

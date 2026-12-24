@@ -1,9 +1,10 @@
 /** What can be saved of a file with one click, and what that is called. */
 
-import type { Format, LayerRow, Row, Seen, Wanted } from './api'
-import { plural } from './format'
+import type { Clip, ClipFormat, Format, LayerRow, Row, Seen, Wanted } from './api'
+import { extension, plural } from './format'
 import type { Paper } from './pdf'
 import { count, note, numbers, only, type Look, type Picks } from './layers'
+import { timeName } from './time'
 
 export interface Quick {
   text: string
@@ -11,6 +12,8 @@ export interface Quick {
   pictures: Wanted[]
   /** The same for pages of a document. */
   papers?: Paper[]
+  /** The same for parts of video and sound. */
+  clips?: Clip[]
   /** What is missing in them. */
   note: string | null
 }
@@ -30,7 +33,8 @@ const wanted = (added: string, format: Format, looks: Seen['looks']): Wanted => 
 
 export const isPicture = (file: Row) => file.viewer === 'picture'
 export const isDocument = (file: Row) => file.viewer === 'pdf'
-export const canExport = (file: Row) => isPicture(file) || isDocument(file)
+/** Video and sound. */
+export const isPlayed = (file: Row) => file.viewer === 'player'
 
 /** The picture on screen. `changed` is there if the user has changed which layers are seen. */
 export function quickView(
@@ -63,6 +67,27 @@ export function quickPage(path: string, page: number): Quick[] {
     papers: [{ path, name: { added: `page ${page}` }, pages: [page], format, quality: QUALITY, dpi: DPI }],
     note: null
   }))
+}
+
+/** The picture of a video at this time. */
+export const quickFrame = (time: number): Quick => ({
+  text: 'Save this frame as PNG',
+  pictures: [{ ...wanted(timeName(time), 'png', null), at: time }],
+  note: null
+})
+
+/** How large a GIF gets at most, if nothing else is chosen. */
+export const GIF = 480
+
+/** All of a sound, in the format that most programs know. */
+export function quickSound(name: string): Quick {
+  const format: ClipFormat = extension(name) === 'm4a' ? 'mp3' : 'm4a'
+  return {
+    text: `Save as ${format.toUpperCase()}`,
+    pictures: [],
+    clips: [{ name: { added: '' }, format, start: null, end: null, longest: GIF }],
+    note: null
+  }
 }
 
 /** Layers by themselves: all in one picture, and each in its own. */

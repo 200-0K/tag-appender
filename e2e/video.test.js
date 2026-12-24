@@ -4,17 +4,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { Key, mouse, openApp, photograph } from './app.js'
-import { png } from './samples.js'
+import { png, readPng } from './samples.js'
 
 const media = (name) => fs.readFileSync(path.join(import.meta.dirname, 'media', name))
 const seconds = (app) => app.run(() => Number(document.querySelector('[aria-label="Position"]')?.value ?? 0))
 
-/** How many strong colours the screen has where the video is. */
-const colours = async (app, name) => {
-  const area = await app.run(() => {
-    const { x, y, width, height } = document.querySelector('.screen').getBoundingClientRect()
+/** How many strong colours the screen has where the video is, or where something else is. */
+const colours = async (app, name, selector = '.screen') => {
+  const area = await app.run((selector) => {
+    const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect()
     return [screenX + x, screenY + y, width, height].map((n) => Math.round(n * devicePixelRatio))
-  })
+  }, selector)
   return photograph(name, area)
 }
 
@@ -60,13 +60,62 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(() => app.has('.controls [title^="Pause"]'), 'the space bar to work')
   })
 
-  it('makes room for menus and dialogs', async () => {
-    await app.click('[title="Settings"]')
+  it('stays behind menus and dialogs', async (t) => {
+    mouse(await app.middle('.screen'), 'right')
+    await app.waitForText('Save this frame as PNG', '.menu')
+    await app.until(() => app.has('.area img'), 'a picture of the video')
+    assert.ok((await colours(app, 'behind the menu')) >= 4, 'one still sees the video')
+    assert.ok((await colours(app, 'menu', '.menu')) < 4, 'it does not cover the menu')
+    await app.key(Key.ESCAPE)
+    await app.until(async () => !(await app.has('.menu')), 'the menu to close')
+    await app.until(() => app.has('.controls [title^="Pause"]'), 'the video to go on')
+
+    const took = await app.driver.executeAsyncScript((done) => {
+      const start = performance.now()
+      const look = () =>
+        document.querySelector('.area img')
+          ? done(Math.round(performance.now() - start))
+          : requestAnimationFrame(look)
+      document.querySelector('[title="Settings"]').click()
+      look()
+    })
+    t.diagnostic(`The picture of the video took ${took} ms.`)
     await app.waitForText('Auto tagging program', 'dialog')
-    await app.until(async () => (await colours(app, 'dialog')) < 4, 'the video to make room')
+    await app.until(async () => (await colours(app, 'dialog', 'dialog')) < 4, 'the video to make room')
     await app.key(Key.ESCAPE)
     await app.until(async () => !(await app.has('dialog')), 'the dialog to close')
     await app.until(async () => (await colours(app, 'back')) >= 4, 'the video to come back')
+  })
+
+  it('saves the picture that was clicked', async () => {
+    mouse(await app.middle('.screen'), 'right')
+    await app.clickText('Save this frame as PNG\nCtrl+S', '.item')
+    await app.waitForText('Saved a old - 0m0', '.toast')
+    const [name] = app.files().filter((name) => name.startsWith('a old - '))
+    const picture = readPng(fs.readFileSync(path.join(app.root, name)))
+    assert.deepEqual([picture.width, picture.height], [320, 180])
+    await app.clickText('Undo', '.toast button')
+    await app.waitForText('Undone', '.toast')
+  })
+
+  it('stands still while one chooses a part of the picture', async () => {
+    await app.key(Key.CONTROL, 'e')
+    await app.clickText('Picture')
+    await app.run(() => {
+      const shape = document.getElementById('shape')
+      shape.selectedIndex = [...shape.options].findIndex((o) => o.textContent.trim().startsWith('Square'))
+      shape.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await app.until(() => app.has('.controls [title^="Play"]'), 'the pause')
+    await app.until(() => app.has('.area img'), 'a picture of the video')
+    assert.ok((await colours(app, 'crop')) >= 4)
+    // What is left out is darker, so the real mouse has to reach the frame.
+    const left = () => app.run(() => document.querySelector('[aria-label="Part to export"]').offsetLeft)
+    const before = await left()
+    mouse(await app.middle('[aria-label="Part to export"]'), [-60, 0])
+    await app.until(async () => (await left()) < before - 30, 'the frame to move')
+    await app.key(Key.ESCAPE)
+    await app.until(async () => !(await app.has('.area img')), 'the video itself')
   })
 
   it('plays HEVC and ProRes', async () => {

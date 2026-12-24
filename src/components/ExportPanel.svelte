@@ -1,35 +1,47 @@
 <!-- Makes new files from the one on screen or from the selected ones. It takes the place of the tags meanwhile. -->
 <script lang="ts">
-  import { api } from '../lib/api'
   import { app } from '../lib/app.svelte'
-  import { DETAILS, FORMATS, hint, LIMITS, PAPERS, placeName, shares, SHAPES } from '../lib/exporting'
+  import {
+    clipHint,
+    DETAILS,
+    FORMATS,
+    GIFS,
+    hint,
+    LIMITS,
+    PAPERS,
+    placeName,
+    shares,
+    SHAPES,
+    SOUNDS,
+    VIDEOS
+  } from '../lib/exporting'
   import { exporting } from '../lib/exporting.svelte'
   import { number, plural } from '../lib/format'
   import { keyName } from '../lib/keys'
   import { readPages, writePages } from '../lib/pages'
+  import { isPlayed } from '../lib/saving'
+  import { exact, readTime } from '../lib/time'
   import Icon from './Icon.svelte'
   import Toast from './Toast.svelte'
 
   const file = $derived(exporting.file)
   const format = $derived(exporting.format)
-  const { place, limit, quality, dpi, paper } = $derived(exporting.kept)
-  const counted = $derived(exporting.counted)
-  const found = $derived(counted.pictures + counted.documents)
+  const { place, limit, quality, dpi, paper, gif } = $derived(exporting.kept)
+  const { counted, found, part } = $derived(exporting)
   const others = $derived(Math.max(app.focus.selected, 1) - found)
   const pages = $derived(exporting.pages)
   const tip = $derived(file ? hint(file.name, format) : '')
-  const ending = $derived(exporting.isDocument ? paper : format)
+  const ending = $derived(exporting.isDocument ? paper : exporting.isTrimming ? exporting.clip : format)
   const action = $derived.by(() => {
     if (app.grid) return plural(found, 'file')
-    const name = [...FORMATS, ...PAPERS].find(([id]) => id === ending)![1]
+    const name = [...FORMATS, ...PAPERS, ...VIDEOS, ...SOUNDS].find(([id]) => id === ending)![1]
     return exporting.isEach ? plural(pages.length, `${name} file`) : name
   })
   const isEmpty = $derived(exporting.isEmpty || (exporting.isDocument && pages.length === 0))
 
   // Only asked for while it is needed, because the selection can be large.
   $effect(() => {
-    if (!app.grid || !app.focus.file) exporting.counted = { pictures: 0, layered: 0, documents: 0 }
-    else api.countSelected().then((found) => (exporting.counted = found), app.fail)
+    exporting.count().catch(app.fail)
   })
 
   const places = $derived([
@@ -46,6 +58,22 @@
     if (value === 'other') exporting.choosePlace()
     else if (value !== 'at') exporting.keep({ place: value as 'beside' | 'exports' })
   }
+  const WHATS = [
+    ['video', 'Video'],
+    ['still', 'Picture'],
+    ['sound', 'Sound']
+  ] as const
+
+  /** What cannot be understood is taken back. */
+  function typeTime(field: HTMLInputElement, side: 'start' | 'end') {
+    const time = readTime(field.value)
+    if (time !== null) {
+      exporting.setPart({ [side]: time })
+      exporting.cut(exporting.part[side])
+    }
+    field.value = exact(exporting.part[side])
+  }
+
   /** After a click, the arrow keys go to the next file again instead of changing the same thing further. */
   function release(e: Event) {
     const field = e.target as HTMLElement
@@ -64,9 +92,19 @@
   }
 </script>
 
-{#snippet choice(names: readonly (readonly [string, string])[], now: string, choose: (id: never) => void)}
-  <span class="label">Format</span>
-  <div class="choice" role="group" aria-label="Format">
+{#snippet choice(
+  names: readonly (readonly [string, string])[],
+  now: string,
+  choose: (id: never) => void,
+  title = 'Format'
+)}
+  <span class="label">{title}</span>
+  <div
+    class="choice"
+    role="group"
+    aria-label={title}
+    style:grid-template-columns="repeat({names.length}, 1fr)"
+  >
     {#each names as [id, name] (id)}
       <button class={{ on: now === id }} aria-pressed={now === id} onclick={() => choose(id as never)}>
         {name}
@@ -106,6 +144,46 @@
       {#each DETAILS as [dots, name] (dots)}<option value={String(dots)}>{name}, {dots} dpi</option>{/each}
     </select>
   {/if}
+{/snippet}
+
+{#snippet clips(names: typeof VIDEOS | typeof SOUNDS, now: (typeof VIDEOS | typeof SOUNDS)[number][0])}
+  {@render choice(names, now, (format) =>
+    exporting.keep(names[0]![0] === 'mp4' ? { video: format } : { sound: format })
+  )}
+  {#if now === 'gif'}
+    <label class="label" for="gif">Size</label>
+    <select
+      id="gif"
+      value={String(gif)}
+      onchange={(e) => exporting.keep({ gif: Number(e.currentTarget.value) })}
+    >
+      {#each GIFS as [most, name] (most)}<option value={String(most)}>{name}, {most} pixels</option>{/each}
+    </select>
+  {/if}
+  {#if clipHint(now)}<span class="label wide">{clipHint(now)}</span>{/if}
+{/snippet}
+
+{#snippet time(side: 'start' | 'end', name: string)}
+  <label class="label" for={side}>{name}</label>
+  <div class="time">
+    <input
+      id={side}
+      type="text"
+      class="numbers"
+      title="Minutes and seconds, like 1:07.5"
+      spellcheck="false"
+      autocomplete="off"
+      value={exact(part[side])}
+      onchange={(e) => typeTime(e.currentTarget, side)}
+    />
+    <button
+      class="button"
+      title="{name} at the position in the timeline"
+      onclick={() => exporting.setPart({ [side]: app.playing?.time ?? 0 })}
+    >
+      Here
+    </button>
+  </div>
 {/snippet}
 
 {#snippet folder()}
@@ -174,6 +252,18 @@
           </select>
         </section>
       {/if}
+      {#if counted.videos > 0}
+        <section>
+          <span class="wide">{plural(counted.videos, 'video')}</span>
+          {@render clips(VIDEOS, exporting.kept.video)}
+        </section>
+      {/if}
+      {#if counted.sounds > 0}
+        <section>
+          <span class="wide">{plural(counted.sounds, 'sound')}</span>
+          {@render clips(SOUNDS, exporting.kept.sound)}
+        </section>
+      {/if}
       {#if counted.documents > 0}
         <section>
           <span class="wide">{plural(counted.documents, 'PDF')}, one picture for each page</span>
@@ -184,11 +274,29 @@
       {#if others > 0}
         <p class="mute">
           {found === 0
-            ? 'Select pictures or PDFs to export them.'
+            ? app.boot.clips
+              ? 'Select pictures, videos, sounds or PDFs to export them.'
+              : 'Select pictures or PDFs to export them.'
             : `${plural(others, 'other file')} cannot be exported and ${others === 1 ? 'is' : 'are'} left out.`}
         </p>
       {/if}
     {:else if file}
+      {#if exporting.taken}
+        <section>
+          {#if file.kind === 'video'}
+            {@render choice(WHATS, exporting.taken, (what) => (exporting.what = what), 'Take')}
+          {/if}
+          {#if exporting.isStill}
+            <span class="label">Time</span>
+            <span class="numbers">{exact(app.playing?.time ?? 0, 1)}, the picture you see</span>
+          {:else}
+            {@render time('start', 'Start')}
+            {@render time('end', 'End')}
+            <span class="label">Length</span>
+            <span class="numbers">{exact(part.end - part.start)}</span>
+          {/if}
+        </section>
+      {/if}
       {#if exporting.isDocument}
         <section>
           <label class="label" for="pages">Pages</label>
@@ -221,6 +329,10 @@
           {@render papers(PAPERS, exporting.kept.paper)}
           {#if exporting.isEach}<span class="label wide">One picture for each page.</span>{/if}
         </section>
+      {:else if exporting.isTrimming}
+        <section>
+          {@render clips(exporting.taken === 'sound' ? SOUNDS : VIDEOS.slice(0, 2), exporting.clip)}
+        </section>
       {:else}
         {@render picture(file.name)}
       {/if}
@@ -243,7 +355,11 @@
         {@render folder()}
       </section>
     {:else}
-      <p class="mute">This file cannot be exported.</p>
+      <p class="mute">
+        {app.focus.file && isPlayed(app.focus.file)
+          ? 'To export videos and sounds, install mpv and start the app again.'
+          : 'This file cannot be exported.'}
+      </p>
     {/if}
   </div>
 
@@ -335,7 +451,6 @@
   }
   .choice {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
     padding: 2px;
     border-radius: 7px;
     background: var(--bg);
@@ -351,6 +466,11 @@
   .choice .on {
     background: var(--raise);
     color: var(--text);
+  }
+  .time {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
   }
   .both {
     display: grid;

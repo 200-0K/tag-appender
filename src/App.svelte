@@ -12,8 +12,6 @@
   import { exporting } from './lib/exporting.svelte'
   import { keyName } from './lib/keys'
   import { hasLayers } from './lib/layers'
-  import { layers } from './lib/layers.svelte'
-  import { all } from './lib/saving'
 
   /** There the system draws its own buttons over the header. */
   const mac = navigator.userAgent.includes('Mac')
@@ -57,9 +55,10 @@
       y: () => !app.grid && app.focus.file && hasLayers(app.focus.file) && app.toggleLayers()
     }
     const { target: file } = app
+    const [seen, [quick]] = file ? [app.seenOf(file), app.quick(file)] : [null, []]
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),
-      c: () => file && app.copy(file, exporting.open ? exporting.seen : all(layers.numbers(file.path))),
+      c: () => file && seen && app.copy(file, exporting.open ? exporting.seen : seen),
       Delete: clearHistory,
       // The delete key of a Mac.
       Backspace: clearHistory,
@@ -67,7 +66,7 @@
       f: () => field('filter')?.focus(),
       r: app.refresh,
       // What is seen, which in the panel can be a part of the picture.
-      s: () => (exporting.open ? exporting.save() : file && app.save(file, app.quick(file)[0]!)),
+      s: () => (exporting.open ? exporting.save() : file && quick && app.save(file, quick)),
       z: app.undo
     }
     const name = keyName(e)

@@ -138,6 +138,11 @@ impl Whole {
         Ok(Whole::Pixels(DynamicImage::from(image).into()))
     }
 
+    pub fn of_png(bytes: &[u8]) -> Result<Self> {
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?;
+        Ok(Whole::Pixels(image.into()))
+    }
+
     pub fn size(&self) -> Size {
         match self {
             Whole::Pixels(open) => open.size(),

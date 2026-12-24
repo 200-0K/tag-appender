@@ -3,10 +3,12 @@
 //! mpv runs as its own process and draws into a child window that lies over the preview area, so a
 //! broken file can never take the app down with it. The controls are part of the interface.
 
+use crate::waves::Waves;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// A part of the window, in real pixels.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -64,6 +66,7 @@ pub struct Player {
     surface: Mutex<Option<surface::Surface>>,
     /// Where the interface wants the picture, or `None` while something else is there.
     bounds: Arc<Mutex<Option<Bounds>>>,
+    pub waves: Waves,
 }
 
 /// What mpv tells about.
@@ -76,11 +79,15 @@ const REPEATED: &[&str] = &["duration", "vid", "dwidth", "dheight", "video-out-p
 /// How often the interface hears about the time, which is often enough for a smooth timeline.
 const TICK: Duration = Duration::from_millis(33);
 
+type Asked = Arc<Mutex<HashMap<u64, oneshot::Sender<bool>>>>;
+
 /// A running mpv and the way to talk to it.
 struct Link {
     commands: mpsc::UnboundedSender<Value>,
     /// Whether mpv has let go of every file.
     idle: watch::Receiver<bool>,
+    /// Who waits for the answer to which command.
+    asked: Asked,
     /// Ends mpv when dropped.
     process: Child,
     #[cfg(windows)]
@@ -96,6 +103,7 @@ impl Player {
             playing: Default::default(),
             surface: Default::default(),
             bounds: Default::default(),
+            waves: Default::default(),
         }
     }
 
@@ -129,8 +137,8 @@ impl Player {
         // Kept until the end, so that files asked for while mpv starts are opened in the same order.
         let _one_at_a_time = self.starting.lock().await;
         self.start().await?;
+        let file = reachable(path).to_string_lossy().into_owned();
         let path = path.to_string_lossy().into_owned();
-        let file = if cfg!(windows) { reachable(&path) } else { path.clone() };
         *self.playing.lock().unwrap() = Playing { path, ..Default::default() };
         let usual = [("volume", json!(100)), ("muted", json!(false)), ("loop", json!(false)), ("speed", json!(1))];
         for (name, usual) in usual {
@@ -160,6 +168,30 @@ impl Player {
         }
     }
 
+    /// The video as it is seen, as a JPG, to put into its place while it is hidden. Without the area around it, the
+    /// picture is `alone`.
+    pub async fn view(&self, alone: bool) -> Result<Vec<u8>> {
+        self.picture(if alone { "subtitles" } else { "window" }, "jpg").await
+    }
+
+    /// The picture that is on screen now, as a PNG with every pixel. `None` if this is not the file that is open.
+    pub async fn frame(&self, path: &Path) -> Result<Option<Vec<u8>>> {
+        let is_open = Path::new(&self.playing.lock().unwrap().path) == path;
+        if !is_open || self.link.lock().unwrap().is_none() {
+            return Ok(None);
+        }
+        self.picture("subtitles", "png").await.map(Some)
+    }
+
+    async fn picture(&self, what: &str, format: &str) -> Result<Vec<u8>> {
+        let (commands, asked) = {
+            let link = self.link.lock().unwrap();
+            let link = link.as_ref().context("There is no video.")?;
+            (link.commands.clone(), link.asked.clone())
+        };
+        picture(&commands, &asked, what, format).await
+    }
+
     /// Moves the picture, or hides it so that dialogs and menus are not covered.
     pub fn place(&self, bounds: Option<Bounds>) {
         *self.bounds.lock().unwrap() = bounds;
@@ -181,9 +213,14 @@ impl Player {
 
     /// Closes the file if it is one of these, and waits until that is done, because Windows cannot move a file that is
     /// being played. Not for async code.
-    pub fn release<'a>(&self, mut paths: impl Iterator<Item = &'a Path>) {
+    pub fn release<'a>(&self, paths: impl Iterator<Item = &'a Path>) {
         let open = self.playing.lock().unwrap().path.clone();
-        if !paths.any(|p| p == Path::new(&open)) {
+        let mut is_open = false;
+        for path in paths {
+            is_open |= path == Path::new(&open);
+            self.waves.stop(|p| p == path);
+        }
+        if !is_open {
             return;
         }
         let Some(mut idle) = self.link.lock().unwrap().as_ref().map(|l| l.idle.clone()) else { return };
@@ -204,13 +241,33 @@ impl Player {
     }
 }
 
-fn program<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
-    let name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
-    let path = app.path().resource_dir()?.join("mpv").join(name);
-    if path.is_file() {
-        Ok(path)
+/// The bundled mpv. Other systems use the one that is installed, if there is one.
+pub fn program<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
+    let folders = if cfg!(windows) {
+        vec![app.path().resource_dir()?.join("mpv")]
     } else {
-        bail!("The video player is missing from this installation.")
+        let usual = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from);
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain(usual).collect()
+    };
+    let name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
+    let found = folders.into_iter().map(|folder| folder.join(name)).find(|path| path.is_file());
+    found.context("The video player is missing from this installation.")
+}
+
+/// Lets mpv write what it shows into a file and reads it, which is the only way to get it.
+async fn picture(commands: &mpsc::UnboundedSender<Value>, asked: &Asked, what: &str, format: &str) -> Result<Vec<u8>> {
+    let id = stamp() >> 12;
+    let path = std::env::temp_dir().join(format!("tag-appender-{id}.{format}"));
+    let (tell, answer) = oneshot::channel();
+    asked.lock().unwrap().insert(id, tell);
+    commands.send(json!({ "command": ["screenshot-to-file", path.to_string_lossy(), what], "request_id": id }))?;
+    let answer = tokio::time::timeout(Duration::from_secs(10), answer).await;
+    asked.lock().unwrap().remove(&id);
+    let found = tokio::fs::read(&path).await;
+    let _ = tokio::fs::remove_file(&path).await;
+    match answer {
+        Ok(Ok(true)) => found.context("The picture is gone"),
+        _ => bail!("There is no picture at this time."),
     }
 }
 
@@ -235,25 +292,21 @@ async fn connect(
             "--osd-level=0",
         ])
         .args(["--no-input-default-bindings", "--input-vo-keyboard=no", "--input-cursor=no", "--ytdl=no", "--load-scripts=no"])
-        .args([
-            "--hwdec=auto-safe",
-            "--audio-fallback-to-null=yes",
-            "--cover-art-auto=no",
-            "--background=color",
-            "--background-color=#141517",
-        ])
+        .args(["--hwdec=auto-safe", "--audio-fallback-to-null=yes", "--cover-art-auto=no"])
+        // Pictures of the video are only passed on, so they do not have to be small.
+        .args(["--screenshot-png-compression=1", "--screenshot-high-bit-depth=no", "--screenshot-jpeg-quality=92"])
         .arg(format!("--input-ipc-server={address}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     match window {
-        Some(id) => command.arg(format!("--wid={id}")),
+        Some(id) => command.arg(format!("--wid={id}")).args(["--background=color", "--background-color=#141517"]),
         None => command.args(["--vo=null", "--ao=null"]),
     };
     let mut process = command.spawn().context("Could not start the video player")?;
     #[cfg(windows)]
-    let tie = tie_to_app(&process)?;
+    let tie = tie_to_app(process.raw_handle().context("The video player stopped right after starting.")?)?;
     let started = Instant::now();
     let stream = loop {
         match dial(&address).await {
@@ -283,11 +336,16 @@ async fn connect(
         }
     });
     let (now_idle, idle) = watch::channel(true);
+    let asked = Asked::default();
+    let answers = asked.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(read).lines();
         let mut told = Instant::now();
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(news) = serde_json::from_str::<Value>(&line) else { continue };
+            if let Some(waiting) = news["request_id"].as_u64().and_then(|id| answers.lock().unwrap().remove(&id)) {
+                let _ = waiting.send(news["error"] == "success");
+            }
             if matches!(news["event"].as_str(), Some("file-loaded" | "video-reconfig")) {
                 observe(&again, REPEATED);
             }
@@ -307,10 +365,12 @@ async fn connect(
             }
         }
         let _ = now_idle.send(true);
+        answers.lock().unwrap().clear();
     });
     Ok(Link {
         commands,
         idle,
+        asked,
         process,
         #[cfg(windows)]
         _tie: tie,
@@ -320,11 +380,10 @@ async fn connect(
 /// Lets Windows end mpv together with the app, even if the app crashes. This works as long as the result is kept,
 /// because Windows closes it with the app.
 #[cfg(windows)]
-fn tie_to_app(process: &Child) -> Result<std::os::windows::io::OwnedHandle> {
+pub fn tie_to_app(process: std::os::windows::io::RawHandle) -> Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::JobObjects::*;
-    let process = process.raw_handle().context("The video player stopped right after starting.")?;
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     unsafe {
@@ -416,7 +475,7 @@ mod surface {
     const BACKGROUND: COLORREF = COLORREF(0x171514);
 
     /// A plain child window that mpv draws into. It never takes the keyboard from the interface, and tells it about
-    /// clicks. mpv's own window in it does not take part in any of this.
+    /// clicks of both buttons. mpv's own window in it does not take part in any of this.
     #[derive(Clone, Copy)]
     pub struct Surface(isize);
 
@@ -486,6 +545,14 @@ mod surface {
                 }
                 return LRESULT(0);
             }
+            WM_RBUTTONUP => {
+                // Two numbers of 16 bits in one.
+                let at = (lparam.0 as i16, (lparam.0 >> 16) as i16);
+                if let Some(app) = app.as_ref() {
+                    let _ = app.emit("menu", at);
+                }
+                return LRESULT(0);
+            }
             WM_NCDESTROY if !app.is_null() => {
                 SetWindowLongPtrW(window, GWLP_USERDATA, 0);
                 drop(Box::from_raw(app));
@@ -521,8 +588,16 @@ mod surface {
     }
 }
 
+/// A path in the form that other programs can open.
+pub fn reachable(path: &Path) -> OsString {
+    match path.to_str() {
+        Some(path) if cfg!(windows) => long(path).into(),
+        _ => path.into(),
+    }
+}
+
 /// Programs can open a path of 260 characters and more only in this form, unless Windows was set up otherwise.
-fn reachable(path: &str) -> String {
+fn long(path: &str) -> String {
     match path.strip_prefix(r"\\") {
         _ if path.encode_utf16().count() < 260 || path.starts_with(r"\\?\") => path.to_owned(),
         Some(share) => format!(r"\\?\UNC\{share}"),
@@ -537,16 +612,17 @@ mod tests {
     #[test]
     fn long_paths_get_the_form_that_windows_needs() {
         let deep = r"\とても長いフォルダ".repeat(30);
-        assert_eq!(reachable(r"C:\短い\動画.mp4"), r"C:\短い\動画.mp4");
-        assert_eq!(reachable(&format!("C:{deep}")), format!(r"\\?\C:{deep}"));
-        assert_eq!(reachable(&format!(r"\\server\share{deep}")), format!(r"\\?\UNC\server\share{deep}"));
-        assert_eq!(reachable(&format!(r"\\?\C:{deep}")), format!(r"\\?\C:{deep}"));
+        assert_eq!(long(r"C:\短い\動画.mp4"), r"C:\短い\動画.mp4");
+        assert_eq!(long(&format!("C:{deep}")), format!(r"\\?\C:{deep}"));
+        assert_eq!(long(&format!(r"\\server\share{deep}")), format!(r"\\?\UNC\server\share{deep}"));
+        assert_eq!(long(&format!(r"\\?\C:{deep}")), format!(r"\\?\C:{deep}"));
     }
 
-    /// Runs against a real mpv when one is given: MPV=/usr/bin/mpv MPV_FILE=some.avi cargo test
+    /// Runs against a real mpv when one is given: MPV=/usr/bin/mpv.
     #[test]
-    fn plays_a_file_and_lets_go_of_it() {
-        let (Ok(mpv), Ok(file)) = (std::env::var("MPV"), std::env::var("MPV_FILE")) else { return };
+    fn plays_a_file_and_lets_go_of_it_with_a_real_player() {
+        let Ok(mpv) = std::env::var("MPV") else { return };
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../e2e/media/old.avi");
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let playing = Arc::new(Mutex::new(Playing::default()));
             let mut link = connect(Path::new(&mpv), None, playing.clone(), |_| {}).await.unwrap();
@@ -560,6 +636,10 @@ mod tests {
             }
             let shape = |p: &Playing| (p.duration > 0.0, p.width > 0, p.height > 0);
             assert_eq!(shape(&playing.lock().unwrap()), (true, true, true));
+            let png = picture(&link.commands, &link.asked, "subtitles", "png").await.unwrap();
+            assert_eq!((&png[1..4], &png[18..20], &png[22..24]), (&b"PNG"[..], &[1, 64][..], &[0, 180][..]));
+            assert!(picture(&link.commands, &link.asked, "nonsense", "png").await.is_err());
+            assert!(link.asked.lock().unwrap().is_empty());
             // Ending does not pause. That could hit the next file, which then would not start.
             link.commands.send(json!({ "command": ["seek", 99, "absolute-percent"] })).unwrap();
             let start = Instant::now();

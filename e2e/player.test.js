@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { Key, openApp } from './app.js'
 import { wav } from './samples.js'
@@ -65,6 +67,25 @@ describe('playing', () => {
     assert.equal(back.name, 'c.wav', 'these keys do not change the file')
     await app.key(' ')
     await until((s) => s.plays, 'the space bar to work')
+  })
+
+  it('starts every video, however fast one goes through them', async () => {
+    const colours = fs.readFileSync(path.join(import.meta.dirname, 'media', 'colours.webm'))
+    const names = [...Array(9).keys()].map((i) => `v${i + 1}.webm`)
+    // Something without a meaning at the end, so that not all of it is loaded at once.
+    const nothing = Buffer.alloc(15 << 20)
+    nothing.writeBigUInt64BE((1n << 56n) + BigInt(nothing.length - 9), 1)
+    nothing[0] = 0xec
+    const large = Buffer.concat([colours, nothing])
+    names.forEach((name) => fs.writeFileSync(path.join(app.root, name), large))
+    await app.key(Key.F5)
+    await app.waitForText('of 12', '.title')
+    for (let nth = 0; nth < 27; nth++) {
+      const name = names[(nth * 4) % 9]
+      await app.click(`.row:nth-child(${4 + ((nth * 4) % 9)}) button[role=option]`)
+      await until((s) => s.name === name && s.time > 0.05 && s.time < 3, `${name} to play`)
+    }
+    await open('c')
   })
 
   it('fits into a small window', async () => {

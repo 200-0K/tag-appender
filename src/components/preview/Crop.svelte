@@ -6,13 +6,20 @@
   import { ratio } from '../../lib/exporting'
   import { keyName } from '../../lib/keys'
 
-  /** `place` is the size of the place for the picture. */
-  const { area, of, place }: { area: Area; of: { width: number; height: number }; place: Size } = $props()
+  interface Props {
+    area: Area
+    of: { width: number; height: number }
+    /** The size of the place for the picture. */
+    place: Size
+    /** A small video fills its place, unlike a small picture. */
+    enlarged?: boolean
+  }
+  const { area, of, place, enlarged = false }: Props = $props()
 
   const corners: Handle[] = ['nw', 'ne', 'sw', 'se']
   const sides: Handle[] = ['n', 'e', 's', 'w']
 
-  const seen = $derived(fitted(of, { width: place[0], height: place[1] }))
+  const seen = $derived(fitted(of, { width: place[0], height: place[1] }, enlarged))
   const proportions = $derived(ratio(exporting.shape))
   const percent = (part: number, all: number) => `${(part / all) * 100}%`
 

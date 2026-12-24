@@ -1,15 +1,16 @@
 /** The Export panel: what it is set to, for the file on screen or for the selected ones. */
 
-import { api, type Counted, type Format, type Place, type Seen, type Wanted } from './api'
+import { api, type Clip, type Counted, type Format, type Place, type Seen, type Wanted } from './api'
 import { app } from './app.svelte'
 import { largest, type Area } from './crop'
-import { longest, newName, ratio, sized, usualFormat, type Shape } from './exporting'
+import { longest, newName, ratio, sized, usualFormat, type Shape, type Sound, type Video } from './exporting'
 import { plural } from './format'
 import { count, note } from './layers'
 import { layers } from './layers.svelte'
-import { canExport, DPI, isDocument, QUALITY } from './saving'
+import { DPI, GIF, isDocument, isPlayed, QUALITY } from './saving'
 import { pagesName } from './pages'
 import type { Paper, Printer } from './pdf'
+import { timeName } from './time'
 
 /** What is kept for the next time. */
 interface Kept {
@@ -19,9 +20,18 @@ interface Kept {
   paper: Paper['format']
   dpi: number
   quality: number
+  /** For videos, for sounds, and how large a GIF gets at most. */
+  video: Video
+  sound: Sound
+  gif: number
   place: Place
   limit: number | null
 }
+
+const NOTHING: Counted = { pictures: 0, layered: 0, videos: 0, sounds: 0, documents: 0 }
+
+/** Parts of video and sound are at least this long, in seconds. */
+const SHORTEST = 0.05
 
 class Exporting {
   open = $state(false)
@@ -32,28 +42,44 @@ class Exporting {
   #typed = $state.raw<{ path: string; name: string } | null>(null)
   #pages = $state.raw<{ path: string; chosen: readonly number[] } | null>(null)
   /** What of the selected files can be exported. */
-  counted = $state.raw<Counted>({ pictures: 0, layered: 0, documents: 0 })
+  counted = $state.raw(NOTHING)
+  /** What is taken from a video: a part of it, one picture, or its sound. */
+  what = $state<'video' | 'still' | 'sound'>('video')
+  #part = $state.raw<{ path: string; start: number; end: number } | null>(null)
 
   kept: Kept = $derived({
     format: null,
     paper: 'pdf',
     dpi: DPI,
     quality: QUALITY,
+    video: 'mp4',
+    sound: 'm4a',
+    gif: GIF,
     place: 'beside',
     limit: null,
     ...(app.settings.export as Partial<Kept> | undefined)
   })
 
   /** Nothing if the file on screen cannot be exported. */
-  file = $derived(!app.grid && app.focus.file && canExport(app.focus.file) ? app.focus.file : null)
+  file = $derived(!app.grid && app.focus.file && app.canExport(app.focus.file) ? app.focus.file : null)
   path = $derived(this.file?.path ?? null)
   isDocument = $derived(this.file !== null && isDocument(this.file))
+  /** What is taken from the file on screen, if it is a video or sound. */
+  taken = $derived(
+    this.file && isPlayed(this.file) ? (this.file.kind === 'audio' ? 'sound' : this.what) : null
+  )
+  isStill = $derived(this.taken === 'still')
+  isTrimming = $derived(this.open && this.taken !== null && !this.isStill)
+  /** It becomes a picture, of which one can take a part. */
+  isPicture = $derived(this.file !== null && !this.isDocument && (this.taken === null || this.isStill))
+  #playing = $derived(app.playing?.path === this.path ? app.playing : null)
+
   size = $derived(app.measured && app.measured.path === this.path ? app.measured : null)
   format: Format = $derived(this.kept.format ?? (this.file ? usualFormat(this.file.name) : 'jpg'))
 
   /** What is cut out, unless it is the whole picture. */
   area: Area | null = $derived.by(() => {
-    if (!this.open || !this.size || this.shape === 'whole') return null
+    if (!this.open || !this.size || !this.isPicture || this.shape === 'whole') return null
     return this.#frame?.path === this.path ? this.#frame.area : largest(this.size, ratio(this.shape))
   })
   #cut = $derived(
@@ -79,6 +105,31 @@ class Exporting {
   note = $derived(this.layers.drawn ? note(this.layers.rows, this.layers.looks) : null)
   isEmpty = $derived(this.layers.changed !== null && count(this.layers.rows, this.layers.looks).seen === 0)
 
+  /** The part that is chosen, in seconds. At first, it is all of the file. */
+  part = $derived(
+    this.#part?.path === this.path ? this.#part! : { start: 0, end: this.#playing?.duration ?? 0 }
+  )
+  isTrimmed = $derived(this.part.start > 0 || this.part.end < (this.#playing?.duration ?? 0))
+
+  /** Shows the picture at this time, and stays there. The controls of the player know how. */
+  cut: (time: number) => void = () => {}
+
+  /** The other end stays where it is. */
+  setPart({ start, end }: { start?: number; end?: number }) {
+    const [part, duration] = [this.part, this.#playing?.duration ?? 0]
+    if (this.path === null || duration <= SHORTEST) return
+    this.#part = {
+      path: this.path,
+      start: Math.max(0, Math.min(start ?? part.start, part.end - SHORTEST)),
+      end: Math.min(duration, Math.max(end ?? part.end, part.start + SHORTEST))
+    }
+  }
+
+  /** The format of the new video or sound. */
+  clip = $derived(
+    this.taken === 'sound' ? this.kept.sound : this.kept.video === 'mp3' ? 'mp4' : this.kept.video
+  )
+
   /** The pages that are chosen, from the first to the last. At first, it is the one in view. */
   get pages(): readonly number[] {
     if (!this.isDocument || app.page?.path !== this.path) return []
@@ -97,8 +148,11 @@ class Exporting {
     // The number is added to each.
     if (this.isEach) return 'page'
     if (this.isDocument) return this.pages.length === app.page?.count ? '' : pagesName(this.pages)
+    if (this.isTrimming) return this.isTrimmed ? 'part' : ''
+    const time = this.isStill && timeName(this.#playing?.time ?? 0)
     const { changed, rows, looks } = this.layers
     return [
+      time,
       changed && plural(count(rows, looks).seen, 'layer'),
       /\.gif$/i.test(this.file.name) && 'first picture',
       this.#cut && 'part'
@@ -124,6 +178,7 @@ class Exporting {
     const from = cut ?? size
     return {
       looks: this.path === null ? null : layers.numbers(this.path),
+      ...(this.taken !== null && { at: this.#playing?.time ?? 0 }),
       area: cut &&
         size && { at: [cut.x, cut.y], size: [cut.width, cut.height], of: [size.width, size.height] },
       longest: from && longest(from.width, from.height, this.share)
@@ -152,19 +207,34 @@ class Exporting {
 
   get ready() {
     if (app.job) return false
-    if (app.grid) return this.counted.pictures + this.counted.documents > 0
-    return this.isDocument ? this.pages.length > 0 : this.size !== null && !this.isEmpty
+    if (app.grid) return this.found > 0
+    if (this.isDocument) return this.pages.length > 0
+    if (this.isTrimming) return this.#playing !== null
+    return this.size !== null && !this.isEmpty
+  }
+
+  /** How many of the selected files can be exported. */
+  found = $derived(this.counted.pictures + this.counted.videos + this.counted.sounds + this.counted.documents)
+
+  count = async () => {
+    const counted = app.grid && app.focus.file ? await api.countSelected() : NOTHING
+    this.counted = app.boot.clips ? counted : { ...counted, videos: 0, sounds: 0 }
   }
 
   save = async () => {
     if (!this.ready) return
-    const { quality, place, limit, dpi, paper } = this.kept
+    const { quality, place, limit, dpi, paper, video, sound, gif } = this.kept
     const typed = this.#typed?.path === this.path && this.#typed!.name.trim() ? this.#typed : null
     const name = typed ? { whole: typed.name } : { added: this.#added }
     const picture: Wanted = { name, format: this.format, quality, ...this.seen }
     if (!this.file) {
-      const every = { ...picture, looks: null, area: null, longest: limit }
-      return app.saveMany(this.counted.pictures ? every : null, this.#everyPage, place)
+      const clip = { name: { added: '' }, start: null, end: null, longest: gif }
+      const every = {
+        picture: this.counted.pictures ? { ...picture, looks: null, area: null, longest: limit } : null,
+        video: this.counted.videos ? { ...clip, format: video } : null,
+        sound: this.counted.sounds ? { ...clip, format: sound } : null
+      }
+      return app.saveMany(every, this.#everyPage, place)
     }
     if (this.isDocument) {
       const { path, pages, isEach } = this
@@ -175,6 +245,18 @@ class Exporting {
         name: isEach ? numbered(pages[0]!) : name
       }))
       await app.save(this.file, { pictures: [], papers, note: null }, place)
+    } else if (this.isTrimming) {
+      const { start, end } = this.part
+      // Without an end, it does not matter if the file is a little longer than it says.
+      const isWhole = end >= (this.#playing?.duration ?? 0)
+      const clip: Clip = {
+        name,
+        format: this.clip,
+        start: start || null,
+        end: isWhole ? null : end,
+        longest: gif
+      }
+      await app.save(this.file, { pictures: [], clips: [clip], note: null }, place)
     } else await app.save(this.file, { pictures: [picture], note: null }, place)
     // The next one gets a name of its own.
     if (this.#typed === typed) this.resetName()

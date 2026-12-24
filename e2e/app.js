@@ -123,17 +123,18 @@ export function photograph(name, [left, top, width, height] = [0, 0, 1, 1]) {
 }
 
 /**
- * Moves the real mouse on Windows to a spot in the window and rests there, clicks, or drags by some pixels. The web
- * driver only simulates a mouse inside of the page.
+ * Moves the real mouse on Windows to a spot in the window and rests there, clicks with either button, or drags by some
+ * pixels. The web driver only simulates a mouse inside of the page.
  */
 export function mouse([x, y], action) {
-  const down = '[Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)'
-  const up = '[Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)'
+  const button = (what) => `[Mouse]::mouse_event(${what}, 0, 0, 0, [UIntPtr]::Zero)`
+  const [down, up] = [button(2), button(4)]
   const wait = (ms) => `Start-Sleep -Milliseconds ${ms}`
   const move = (dx, dy) => `[void][Mouse]::SetCursorPos($p.X + ${dx}, $p.Y + ${dy}); ${wait(40)}`
   const steps = {
     click: [down, wait(30), up],
-    double: [down, up, wait(60), down, up]
+    double: [down, up, wait(60), down, up],
+    right: [button(8), wait(30), button(16)]
   }
   const drag = Array.isArray(action)
     ? [down, ...[0.2, 0.4, 0.6, 0.8, 1].map((part) => move(action[0] * part, action[1] * part)), up]

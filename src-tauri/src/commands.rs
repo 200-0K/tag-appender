@@ -1,7 +1,8 @@
 //! Everything the interface can ask for.
 
+use crate::clip::{self, Clip};
 use crate::drawings::{Ask, Drawing};
-use crate::player::{Bounds, Player};
+use crate::player::{self, Bounds, Player};
 use crate::state::{App, Job};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -11,12 +12,13 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::thread;
 use std::time::SystemTime;
 use tag_core::create::{self, Name, New};
 use tag_core::edit::Edit;
 use tag_core::export::{self, Cut, Format};
-use tag_core::formats::Viewer;
+use tag_core::formats::{Kind, Viewer};
 use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::preview::layers::{Look, What};
@@ -50,6 +52,8 @@ pub struct Boot {
     messages: Vec<String>,
     /// Whether the bundled player is there. Without it the web view plays what it can.
     player: bool,
+    /// Whether parts of video and sound can be saved.
+    clips: bool,
     /// Where the web view gets video and sound from on systems where it cannot use `media:`.
     stream: Option<String>,
     updates: bool,
@@ -60,6 +64,7 @@ pub struct Boot {
 pub async fn boot(app: AppHandle) -> Reply<Boot> {
     let version = app.package_info().version.to_string();
     let (player, updates) = (Player::is_available(&app), crate::updates::are_available());
+    let clips = player::program(&app).is_ok();
     #[cfg(target_os = "linux")]
     let stream = Some(app.state::<crate::stream::Stream>().0.clone());
     #[cfg(not(target_os = "linux"))]
@@ -76,6 +81,7 @@ pub async fn boot(app: AppHandle) -> Reply<Boot> {
             lists: store.lists()?,
             messages: std::mem::take(&mut *app.messages.lock().unwrap()),
             player,
+            clips,
             stream,
             updates,
             can_replace: !cfg!(target_os = "macos"),
@@ -734,6 +740,8 @@ pub struct Wanted {
 pub struct Seen {
     /// For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture.
     looks: Option<Vec<u8>>,
+    /// For the picture of a video at this time.
+    at: Option<f64>,
     #[serde(flatten)]
     cut: Cut,
 }
@@ -741,8 +749,21 @@ pub struct Seen {
 impl Seen {
     /// Lets something be done with these pixels.
     fn of<T>(&self, app: &App, path: &Path, task: impl FnOnce(export::View) -> Result<T>) -> Result<T> {
+        if let Some(at) = self.at {
+            let picture = Whole::of_png(&frame(app, path, at)?)?;
+            return task(export::View::new(export::Seen::Picture(&picture), &self.cut)?);
+        }
         let looks: Option<Vec<Look>> = self.looks.as_ref().map(|all| all.iter().copied().map(Look::from).collect());
         app.media.seen(path, looks.as_deref(), |seen| task(export::View::new(seen, &self.cut)?))
+    }
+}
+
+/// The player has the picture that is on screen. Without it, the file has to be opened again.
+fn frame(app: &App, path: &Path, at: f64) -> Result<Vec<u8>> {
+    let player = app.handle.state::<Player>();
+    match tauri::async_runtime::block_on(player.frame(path))? {
+        Some(png) => Ok(png),
+        None => clip::frame(&player::program(&app.handle)?, path, at),
     }
 }
 
@@ -767,14 +788,31 @@ pub struct Saved {
     listed: bool,
 }
 
-/// Writes pictures of one file, with its tags.
+/// A part of a video or sound to be made from a file.
+#[derive(Clone, Deserialize)]
+pub struct Cutting {
+    name: Name,
+    #[serde(flatten)]
+    clip: Clip,
+}
+
+/// Writes pictures and parts of one file, with its tags.
 #[tauri::command]
-pub async fn save(app: AppHandle, file: Known, pictures: Vec<Wanted>, place: Place) -> Reply<Saved> {
+pub async fn save(app: AppHandle, file: Known, pictures: Vec<Wanted>, clips: Vec<Cutting>, place: Place) -> Reply<Saved> {
     run(app, move |app| {
         let original = file.path(app)?;
-        save_all(app, pictures.into_iter().map(|p| (original.clone(), Content::Picture(p))).collect(), &place, 1)
+        let contents = pictures.into_iter().map(Content::Picture).chain(clips.into_iter().map(Content::Clip));
+        save_all(app, contents.map(|c| (original.clone(), c)).collect(), &place, 1)
     })
     .await
+}
+
+/// What becomes of the selected files, by what they are.
+#[derive(Deserialize)]
+pub struct Every {
+    picture: Option<Wanted>,
+    video: Option<Cutting>,
+    sound: Option<Cutting>,
 }
 
 /// A file that the web view offers to make, such as a page of a document.
@@ -789,27 +827,26 @@ pub struct Drawn {
     quality: u8,
 }
 
-/// Writes these files, and one `picture` of each selected file that is one.
+/// Writes these files, and what `every` says for the selected ones.
 #[tauri::command]
-pub async fn save_many(
-    app: AppHandle,
-    picture: Option<Wanted>,
-    drawn: Vec<Drawn>,
-    place: Place,
-    ask: Channel<Ask>,
-) -> Reply<Saved> {
+pub async fn save_many(app: AppHandle, every: Every, drawn: Vec<Drawn>, place: Place, ask: Channel<Ask>) -> Reply<Saved> {
     run(app, move |app| {
         let view = app.view();
-        let pictures = picture.map_or(vec![], |picture| {
-            let ids = view.library.shown_as(Viewer::Picture, &view.chosen());
-            let paths = ids.into_iter().filter_map(|id| view.library.path(id));
-            paths.map(|path| (path, Content::Picture(picture.clone()))).collect()
+        let paths = |ids: Vec<Id>| ids.into_iter().filter_map(|id| view.library.path(id));
+        let chosen = view.chosen();
+        let mut files: Vec<_> = every.picture.map_or(vec![], |picture| {
+            let ids = view.library.shown_as(&chosen, |_, viewer| viewer == Viewer::Picture);
+            paths(ids).map(|path| (path, Content::Picture(picture.clone()))).collect()
         });
+        for (clip, kind) in [(every.video, Kind::Video), (every.sound, Kind::Audio)] {
+            let Some(clip) = clip else { continue };
+            files.extend(paths(played(&view.library, &chosen, kind)).map(|path| (path, Content::Clip(clip.clone()))));
+        }
         let drawn = drawn.into_iter().enumerate().map(|(nth, d)| {
             ensure!(view.library.find(&d.path).is_some(), "{} is no longer in the list.", file_name(&d.path));
             Ok((d.path.clone(), Content::Drawn(d, nth, ask.clone())))
         });
-        let files = pictures.into_iter().map(Ok).chain(drawn).collect::<Result<_>>()?;
+        let files = files.into_iter().map(Ok).chain(drawn).collect::<Result<_>>()?;
         drop(view);
         // The disk would hardly be faster with more.
         let at_once = thread::available_parallelism().map_or(1, |n| n.get().min(4));
@@ -821,6 +858,7 @@ pub async fn save_many(
 /// What a new file gets.
 enum Content {
     Picture(Wanted),
+    Clip(Cutting),
     Drawn(Drawn, usize, Channel<Ask>),
 }
 
@@ -828,6 +866,7 @@ impl Content {
     fn name(&self) -> (&Name, &'static str) {
         match self {
             Content::Picture(p) => (&p.name, p.format.extension()),
+            Content::Clip(c) => (&c.name, c.clip.format.extension()),
             Content::Drawn(d, ..) => (&d.name, d.format.map_or("pdf", Format::extension)),
         }
     }
@@ -853,15 +892,26 @@ fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: u
     let there = folder.map_or(String::new(), |f| format!(" in {}", file_name(&f)));
     app.work(&format!("Saving {what}"), |job| {
         let (done, turns) = (AtomicUsize::new(0), export::Turns::default());
+        // One already keeps every core busy.
+        let clips = Mutex::new(());
         let write = |at: usize, to: &Path| {
             let (original, content) = &files[at];
-            let mut out = BufWriter::new(File::options().write(true).open(to)?);
-            let progress = |rows, all| {
+            let share = |share| {
                 ensure!(!job.cancel.load(Relaxed), "Cancelled.");
-                job.part(done.load(Relaxed), files.len(), rows as f64 / all as f64);
+                job.part(done.load(Relaxed), files.len(), share);
                 Ok(())
             };
+            let progress = |rows, all| share(rows as f64 / all as f64);
+            let mut out = BufWriter::new(File::options().write(true).open(to)?);
             match content {
+                Content::Clip(c) => {
+                    drop(out);
+                    let _turn = clips.lock().unwrap();
+                    share(0.0)?;
+                    clip::save(&player::program(&app.handle)?, original, &c.clip, to, &share)?;
+                    done.fetch_add(1, Relaxed);
+                    return Ok(());
+                }
                 Content::Picture(p) => {
                     let _turn = turns.wait_for(original);
                     p.seen.of(app, original, |view| view.write(p.format, p.quality, &mut out, &progress))?;
@@ -902,6 +952,8 @@ pub struct Counted {
     pictures: usize,
     /// How many of the pictures are from Photoshop.
     layered: usize,
+    videos: usize,
+    sounds: usize,
     documents: usize,
 }
 
@@ -910,11 +962,20 @@ pub async fn count_selected(app: AppHandle) -> Reply<Counted> {
     run(app, |app| {
         let view = app.view();
         let chosen = view.chosen();
-        let pictures = view.library.shown_as(Viewer::Picture, &chosen);
-        let layered = pictures.iter().filter(|id| view.library.has_layers(**id)).count();
-        Ok(Counted { pictures: pictures.len(), layered, documents: view.library.shown_as(Viewer::Pdf, &chosen).len() })
+        let pictures = view.library.shown_as(&chosen, |_, viewer| viewer == Viewer::Picture);
+        Ok(Counted {
+            pictures: pictures.len(),
+            layered: pictures.iter().filter(|id| view.library.has_layers(**id)).count(),
+            videos: played(&view.library, &chosen, Kind::Video).len(),
+            sounds: played(&view.library, &chosen, Kind::Audio).len(),
+            documents: view.library.shown_as(&chosen, |_, viewer| viewer == Viewer::Pdf).len(),
+        })
     })
     .await
+}
+
+fn played(library: &Library, ids: &[Id], kind: Kind) -> Vec<Id> {
+    library.shown_as(ids, |k, viewer| viewer == Viewer::Player && k == kind)
 }
 
 /// The selected files that have pages.
@@ -922,7 +983,8 @@ pub async fn count_selected(app: AppHandle) -> Reply<Counted> {
 pub async fn selected_documents(app: AppHandle) -> Reply<Vec<String>> {
     run(app, |app| {
         let view = app.view();
-        let paths = view.library.shown_as(Viewer::Pdf, &view.chosen()).into_iter().filter_map(|id| view.library.path(id));
+        let documents = view.library.shown_as(&view.chosen(), |_, viewer| viewer == Viewer::Pdf);
+        let paths = documents.into_iter().filter_map(|id| view.library.path(id));
         Ok(paths.map(|path| path.to_string_lossy().into_owned()).collect())
     })
     .await
@@ -1180,6 +1242,24 @@ pub fn player_bounds(app: AppHandle, bounds: Option<Bounds>) {
 #[tauri::command]
 pub async fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()> {
     app.state::<Player>().set(&name, value).map_err(|e| e.to_string())
+}
+
+/// The video as it is seen, to put into its place while something else is above it.
+#[tauri::command]
+pub async fn player_view(app: AppHandle, alone: bool) -> Reply<ipc::Response> {
+    app.state::<Player>().view(alone).await.map(ipc::Response::new).map_err(|e| e.to_string())
+}
+
+/// Tells how loud each part of a file is, as far as that is known.
+#[tauri::command]
+pub async fn waves(app: AppHandle, file: Known, duration: f64, tell: Channel<Vec<u8>>) -> Reply<()> {
+    run(app, move |app| {
+        ensure!(duration > 0.0, "It has no length.");
+        let program = player::program(&app.handle)?;
+        let tell = |levels| drop(tell.send(levels));
+        app.handle.state::<Player>().waves.listen(&program, &file.path(app)?, duration, tell)
+    })
+    .await
 }
 
 #[tauri::command]

@@ -65,4 +65,9 @@ test('a picture is shown in the middle and never enlarged', () => {
     ...area(40, 45, 20, 10),
     scale: 1
   })
+  // A small video fills its place.
+  expect(fitted({ width: 20, height: 10 }, { width: 100, height: 100 }, true)).toEqual({
+    ...area(0, 25, 100, 50),
+    scale: 5
+  })
 })

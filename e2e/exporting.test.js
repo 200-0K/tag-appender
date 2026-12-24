@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { By, Key, openApp } from './app.js'
-import { gif, layeredPsd, png, readPng, wav } from './samples.js'
+import { gif, layeredPsd, png, readPng } from './samples.js'
 
 const PANEL = '[aria-label="Export"]'
 const FRAME = '[aria-label="Part to export"]'
@@ -30,7 +30,7 @@ const files = {
     [200, 30, 30],
     [30, 30, 200]
   ]),
-  '5 sound.wav': wav(),
+  '5 フォント.ttf': 'letters',
   '6 broken.jpg': 'not a picture'
 }
 const start = Object.keys(files).sort()
@@ -198,7 +198,7 @@ describe('exporting', () => {
       'Exports/Été - صيف.txt',
       'Exports/Été - صيف.webp'
     ])
-    assert.equal(await name(), '1 夏の海', 'the next one has its own name')
+    await app.until(async () => (await name()) === '1 夏の海', 'a name of its own for the next one')
     await undo()
     await choose('place', 'Next')
     await app.clickText('JPG', `${PANEL} button`)
@@ -243,7 +243,7 @@ describe('exporting', () => {
     await choose('share', 'As it is')
     await next('4 moving.gif')
     await app.waitForText('Only the first picture, without movement.', PANEL)
-    await next('5 sound.wav')
+    await next('5 フォント.ttf')
     await app.waitForText('This file cannot be exported.', PANEL)
     assert.ok(await app.run(() => document.getElementById('export').disabled))
   })

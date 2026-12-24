@@ -7,6 +7,7 @@ import {
   type Boot,
   type Change,
   type Changed,
+  type Every,
   type Filter,
   type Focus,
   type History,
@@ -26,7 +27,6 @@ import {
   type TagList,
   type Target,
   type Update,
-  type Wanted,
   type Workspace,
   type Workspaces
 } from './api'
@@ -36,7 +36,18 @@ import { layers } from './layers.svelte'
 import type { Place as Spot } from './menu'
 import { Printer, type Paper } from './pdf'
 import { forget, prepare } from './pictures'
-import { canExport, DPI, isDocument, isPicture, quickPage, quickView, type Quick } from './saving'
+import {
+  all,
+  DPI,
+  isDocument,
+  isPicture,
+  isPlayed,
+  quickFrame,
+  quickPage,
+  quickSound,
+  quickView,
+  type Quick
+} from './saving'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
 
 export interface Toast {
@@ -196,6 +207,9 @@ class App {
     })
     return this.#last
   }
+
+  /** Once everything is done that was asked for. */
+  done = () => this.#last
 
   #report(s: Summary) {
     const notes = [
@@ -563,12 +577,25 @@ class App {
   /** The file that the keyboard saves and copies. */
   get target(): Row | null {
     const { file, selected } = this.focus
-    return file && canExport(file) && (!this.grid || selected <= 1) ? file : null
+    return file && this.canExport(file) && (!this.grid || selected <= 1) ? file : null
+  }
+
+  canExport = (file: Row) => isPicture(file) || isDocument(file) || (isPlayed(file) && this.boot.clips)
+
+  /** The time in a video, if its picture is on screen. */
+  frameOf(file: Row): number | null {
+    const shown = !this.grid && this.playing?.path === file.path && this.playing.width > 0
+    return shown && file.kind === 'video' && this.boot.clips ? this.playing!.time : null
   }
 
   /** What can be saved of a file with one click. The first one is what Ctrl+S does. */
   quick = (file: Row): Quick[] => {
     if (isDocument(file)) return quickPage(file.path, this.pageOf(file))
+    if (isPlayed(file)) {
+      const time = this.frameOf(file)
+      if (time !== null) return [quickFrame(time)]
+      return file.kind === 'audio' && this.boot.clips ? [quickSound(file.name)] : []
+    }
     if (!isPicture(file)) return []
     const quick = quickView(file, layers.changed(file.path))
     // Without a finished picture, it is drawn from its layers in any case.
@@ -580,13 +607,13 @@ class App {
   pageOf = (file: Row) => (this.page?.path === file.path ? this.page.now : 1)
 
   /** Saves what is chosen of a file. The file on screen stays the same. */
-  save = (file: Row, { pictures, papers, note }: Omit<Quick, 'text'>, place: Place = 'beside') =>
+  save = (file: Row, { pictures, papers, clips, note }: Omit<Quick, 'text'>, place: Place = 'beside') =>
     papers
-      ? this.saveMany(null, async () => papers, place)
-      : this.#save(() => api.save(file, pictures, place), note)
+      ? this.saveMany({ picture: null, video: null, sound: null }, async () => papers, place)
+      : this.#save(() => api.save(file, pictures, clips ?? [], place), note)
 
-  /** Saves one picture of each selected file that is one, and pages of documents. */
-  saveMany = (picture: Wanted | null, find: (printer: Printer) => Promise<Paper[]>, place: Place) =>
+  /** Saves what `every` says for the selected files, and pages of documents. */
+  saveMany = (every: Every, find: (printer: Printer) => Promise<Paper[]>, place: Place) =>
     this.#save(async () => {
       const printer = new Printer()
       try {
@@ -594,7 +621,7 @@ class App {
         const drawn = papers.map(({ path, name, format, quality }) => {
           return { path, name, format: format === 'pdf' ? null : format, quality }
         })
-        return await api.saveMany(picture, drawn, place, (nth) => printer.make(papers[nth]!))
+        return await api.saveMany(every, drawn, place, (nth) => printer.make(papers[nth]!))
       } finally {
         printer.close()
       }
@@ -614,7 +641,16 @@ class App {
       await this.go({ to: 'stay' })
     })
 
-  /** Copies a picture, or the page of a document that is in view. */
+  /** What is seen of a file and can be copied. */
+  seenOf(file: Row): Seen | null {
+    if (isPlayed(file)) {
+      const at = this.frameOf(file)
+      return at === null ? null : { ...all(null), at }
+    }
+    return all(isPicture(file) ? layers.numbers(file.path) : null)
+  }
+
+  /** Copies a picture, the picture of a video, or the page of a document that is in view. */
   copy = (file: Row, seen: Seen) =>
     this.#work(async () => {
       if (isDocument(file)) {

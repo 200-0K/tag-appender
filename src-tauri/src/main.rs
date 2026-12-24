@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clip;
 mod commands;
 mod drawings;
 mod media;
@@ -10,6 +11,7 @@ mod state;
 #[cfg(target_os = "linux")]
 mod stream;
 mod updates;
+mod waves;
 
 use anyhow::{ensure, Context, Result};
 use commands::plural;
@@ -106,6 +108,8 @@ fn main() {
             commands::play,
             commands::player_bounds,
             commands::player_set,
+            commands::player_view,
+            commands::waves,
             commands::stop_player,
             commands::maximize_button,
             updates::check_update,
