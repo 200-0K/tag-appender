@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { By, Key, mouse, openApp, photograph } from './app.js'
-import { media, png, readPng } from './samples.js'
+import { media, png, readPng, wav } from './samples.js'
 
 const seconds = (app) => app.run(() => Number(document.querySelector('[aria-label="Position"]')?.value ?? 0))
 
@@ -41,7 +41,7 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
       'b phone.mp4': media('phone.mp4'),
       'c edit.mov': media('edit.mov')
     }
-    app = await openApp({ files: { ...files, 'd broken.mp4': 'nothing', 'e.png': png() } })
+    app = await openApp({ files: { ...files, 'd broken.mp4': 'nothing', 'e.png': png(), 'f 音.wav': wav() } })
   })
   after(() => app.close())
 
@@ -222,6 +222,29 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(() => there('a old.avi') && there('a old.txt'), 'the moved video and its tags')
     assert.equal(fs.readFileSync(path.join(done, 'a old.txt'), 'utf8'), 'x')
     assert.ok(!app.files().includes('a old.avi'))
+  })
+
+  it('shows the icon of a sound without a cover', async () => {
+    await app.clickText('f 音.wav', '.row')
+    await app.waitForFile('f 音.wav')
+    await app.until(async () => (await app.text('.controls'))?.includes('of 0:0'), 'the sound')
+    const isOnTop = () =>
+      app.run(() => {
+        const { x, y, width, height } = document.querySelector('.screen').getBoundingClientRect()
+        return document.elementFromPoint(x + width / 2, y + height / 2).closest('.mute') !== null
+      })
+    await app.until(isOnTop, 'the icon')
+  })
+
+  it('shows the next video after the player has crashed', async () => {
+    await app.clickText('b phone.mp4', '.row')
+    await app.waitForText('180 × 320', '.title')
+    await app.until(async () => isSeen((await look(app, 'before the crash')).video), 'the video')
+    execFileSync('powershell', ['-NoProfile', '-Command', 'Stop-Process -Name mpv -Force'])
+    await app.until(() => players().length === 0, 'the player to end')
+    await app.clickText('c edit.mov', '.row')
+    await app.waitForText('160 × 90', '.title')
+    await app.until(async () => isSeen((await look(app, 'after the crash')).video), 'the video')
   })
 
   it('ends the player when the app is killed', async () => {

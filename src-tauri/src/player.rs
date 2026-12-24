@@ -159,7 +159,12 @@ impl Player {
         if self.link.lock().unwrap().as_ref().is_some_and(|l| !l.commands.is_closed()) {
             return Ok(());
         }
-        let surface = surface::create(&self.app).await?;
+        // One that is there already also serves another mpv, after the first has ended.
+        let known = *self.surface.lock().unwrap();
+        let surface = match known {
+            Some(surface) => surface,
+            None => surface::create(&self.app).await?,
+        };
         *self.surface.lock().unwrap() = Some(surface);
         self.follow();
         let link = connect(&program(&self.app)?, Some(surface.id()), self.playing.clone(), {
@@ -603,7 +608,6 @@ mod surface {
                     hbrBackground: CreateSolidBrush(BACKGROUND),
                     ..Default::default()
                 };
-                // Does nothing if a player was there before.
                 RegisterClassW(&class);
                 // Without WS_CLIPSIBLINGS, because nothing would be left of it below the web view.
                 let style = WS_CHILD | WS_CLIPCHILDREN;

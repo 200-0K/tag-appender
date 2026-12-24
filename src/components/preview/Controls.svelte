@@ -122,10 +122,10 @@
 <div class="player">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="screen" onclick={toggle} bind:clientWidth={width} bind:clientHeight={height}>
+    {@render children?.()}
     {#if !(now?.picture ?? file.kind === 'video')}<span class="mute">
         <Icon name="audio" size={72} weight={1.25} />
       </span>{/if}
-    {@render children?.()}
     {#if cropping}<Crop area={exporting.area!} of={size!} place={[width, height]} enlarged />{/if}
   </div>
   <div class="below">
