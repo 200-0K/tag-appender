@@ -57,9 +57,6 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("media", media::answer)
         .setup(move |app| {
             let handle = app.handle().clone();
-            if updates::are_available(&handle) {
-                handle.plugin(tauri_plugin_updater::Builder::new().build())?;
-            }
             if let Err(e) = start(&handle, own_data.as_deref(), folder.as_deref()) {
                 handle.dialog().message(format!("{e:#}")).kind(MessageDialogKind::Error).title("Tag Appender").blocking_show();
                 handle.exit(1);

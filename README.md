@@ -21,7 +21,9 @@ Get the newest version from the [releases](../../releases/latest).
 - **Linux**: use the `.AppImage` or the `.deb`. Which videos play depends on the installed GStreamer plugins.
 - **macOS**: open the `.dmg`. macOS blocks the first start. Allow it in System Settings under "Privacy & Security".
 
-Coming from version 2: install version 3 by hand once. It brings over your workspaces and tag lists when it first starts, and leaves the old files as they are. You can then uninstall version 2.
+New versions show a button in the app. On Windows, and as an AppImage, it installs them. Otherwise it opens the page with the downloads. What is new is in the [changes](CHANGELOG.md).
+
+Coming from version 2: on Windows, press its update button. Otherwise install version 3 by hand once. It brings over your workspaces and tag lists when it first starts, and leaves the old files as they are. You can then uninstall version 2.
 
 ## Tagging
 
@@ -88,15 +90,17 @@ To support another file type, add it to the table in `core/src/formats.rs`. If i
 
 ### Releases
 
-1. Change the version in `src-tauri/Cargo.toml`, and commit.
-2. Push a tag with the same version, such as `v3.0.1`.
-3. The installers appear in a draft release after some minutes. Publish it when you are happy with it.
+A new version is published by itself when it reaches `master`:
 
-Updates are signed, so that nobody else can send one. This needs a key, once:
+1. Change the version in `src-tauri/Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
+2. Say what is new in `CHANGELOG.md`, under a heading with only the version. The checks fail without it.
+3. Merge into `master`.
 
-1. Run `npx tauri signer generate -w tag-appender.key` and choose a password.
-2. In the repository settings, under *Secrets and variables, Actions*, add the secrets `TAURI_SIGNING_PRIVATE_KEY` (the content of `tag-appender.key`) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and the variable `UPDATER_PUBLIC_KEY` (the content of `tag-appender.key.pub`).
-3. Keep the key and the password somewhere safe, outside the repository. Without them, installed copies cannot be updated any more.
+When all tests have passed on every system and the installers are built, GitHub makes the tag and the release. Nothing asks again. A merge that leaves the version alone publishes nothing.
+
+The app looks for the newest release when it starts, and compares the download with the checksum that GitHub has for it. To take a bad release back, delete it or mark it as a pre-release. Whoever has it already needs a release with a higher version.
+
+To try a version before that, open the run of its commit under *Actions* and download the installer at the bottom of the page.
 
 ## License
 

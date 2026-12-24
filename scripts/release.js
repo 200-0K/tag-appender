@@ -1,62 +1,111 @@
 /**
- * Used by the release workflow.
+ * Publishes a version once it is on master, see .github/workflows/ci.yml.
  *
- * `configure` checks the version and writes release.json, the settings that only releases have.
- * `collect <from> <to>` gathers the installers and writes latest.json, where the app looks for updates.
+ * `check` tells whether this commit is a new version. `publish <folder>` makes its page on GitHub, with the installers
+ * that are somewhere in the folder.
+ *
+ * The version is the one in src-tauri/Cargo.toml, and its part of CHANGELOG.md says what is new.
  */
 
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const { GITHUB_REPOSITORY, GITHUB_REF_NAME, GITHUB_REF_TYPE, PUBLIC_KEY, TAURI_SIGNING_PRIVATE_KEY } =
-  process.env
-const releases = `https://github.com/${GITHUB_REPOSITORY}/releases`
+const { GITHUB_REF, GITHUB_REPOSITORY, GITHUB_SHA } = process.env
+const version = fs.readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "(.+)"$/m)[1]
+const tag = `v${version}`
 
-/** Which systems an installer updates. The first match counts. */
-const PLATFORMS = [
-  [/\.exe$/, ['windows-x86_64']],
-  [/\.AppImage$/, ['linux-x86_64', 'linux-x86_64-appimage']],
-  [/\.deb$/, ['linux-x86_64-deb']],
-  [/\.app\.tar\.gz$/, ['darwin-aarch64', 'darwin-x86_64']]
+/** What each system needs, and what to do with it. */
+const DOWNLOADS = [
+  [
+    /-setup\.exe$/,
+    'Windows 10 or 11',
+    'Run it. If Windows warns, choose **More info**, then **Run anyway**.'
+  ],
+  [/\.AppImage$/, 'Linux', 'Allow it to run as a program, then open it.'],
+  [/\.deb$/, 'Debian, Ubuntu', 'Install it with your package manager.'],
+  [/\.dmg$/, 'macOS', 'Open it. Allow the first start in System Settings, under **Privacy & Security**.']
 ]
 
-function configure() {
-  const version = fs.readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "(.+)"$/m)[1]
-  if (GITHUB_REF_TYPE === 'tag' && GITHUB_REF_NAME !== `v${version}`) {
-    throw new Error(`The tag is ${GITHUB_REF_NAME}, but src-tauri/Cargo.toml says ${version}.`)
-  }
-  const signed = PUBLIC_KEY && TAURI_SIGNING_PRIVATE_KEY
-  if (!signed) console.log('::warning::There is no signing key, so this version will not update itself.')
-  const updater = { pubkey: PUBLIC_KEY, endpoints: [`${releases}/latest/download/latest.json`] }
-  const config = signed ? { bundle: { createUpdaterArtifacts: true }, plugins: { updater } } : {}
-  fs.writeFileSync('release.json', JSON.stringify(config))
+function changes() {
+  const parts = fs.readFileSync('CHANGELOG.md', 'utf8').split(/^## /m)
+  const own = parts.find((part) => part.split(/\r?\n/, 1)[0] === version)
+  const text = own?.slice(version.length).trim()
+  if (!text) throw new Error(`CHANGELOG.md does not say what is new in ${version}.`)
+  return text
 }
 
-function collect(from, to) {
-  fs.mkdirSync(to, { recursive: true })
-  const found = fs.readdirSync(from, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
-  const platforms = {}
-  for (const file of found) {
-    const source = path.join(file.parentPath, file.name)
-    if (file.name.endsWith('.sig')) {
-      const signature = fs.readFileSync(source, 'utf8')
-      const signed = file.name.slice(0, -4)
-      // GitHub replaces spaces in file names with dots.
-      const url = `${releases}/download/${GITHUB_REF_NAME}/${signed.replaceAll(' ', '.')}`
-      const [, names] = PLATFORMS.find(([pattern]) => pattern.test(signed)) ?? [null, []]
-      for (const name of names) platforms[name] = { signature, url }
-    } else {
-      fs.copyFileSync(source, path.join(to, file.name.replaceAll(' ', '.')))
-    }
-  }
-  if (Object.keys(platforms).length > 0) {
-    const latest = { version: GITHUB_REF_NAME.slice(1), pub_date: new Date().toISOString(), platforms }
-    fs.writeFileSync(path.join(to, 'latest.json'), JSON.stringify(latest, null, 2))
-  }
-  console.log(fs.readdirSync(to).join('\n'))
+function check() {
+  changes()
+  const isOut = () => execFileSync('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).length > 0
+  console.log(`release=${GITHUB_REF === 'refs/heads/master' && !isOut()}`)
 }
 
-const [, , command, ...args] = process.argv
-if (command === 'configure') configure()
-else if (command === 'collect') collect(...args)
-else throw new Error('Use configure or collect.')
+/** Where version 2 for Windows looks for a new version. */
+function forVersion2(file) {
+  const content = fs.readFileSync(file)
+  const sha512 = createHash('sha512').update(content).digest('base64')
+  const name = path.basename(file)
+  return `version: ${version}
+files:
+  - url: ${name}
+    sha512: ${sha512}
+    size: ${content.length}
+path: ${name}
+sha512: ${sha512}
+releaseDate: '${new Date().toISOString()}'
+`
+}
+
+/** Gathers what belongs to the release in a new folder, and returns the files with the text for the page. */
+export function collect(from, to) {
+  fs.mkdirSync(to)
+  const found = fs.readdirSync(from, { recursive: true }).map((name) => path.join(from, name))
+  const rows = DOWNLOADS.map(([pattern, system, how]) => {
+    const [file, ...more] = found.filter((f) => pattern.test(f))
+    if (!file || more.length > 0)
+      throw new Error(`There must be one file for ${system}, not ${more.length + !!file}.`)
+    // GitHub does not keep spaces in names.
+    const name = path.basename(file).replaceAll(' ', '.')
+    fs.copyFileSync(file, path.join(to, name))
+    if (name.endsWith('.exe')) fs.writeFileSync(path.join(to, 'latest.yml'), forVersion2(path.join(to, name)))
+    return `| ${system} | [${name}](https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/${name}) | ${how} |`
+  })
+  const page = `${changes()}
+
+## Download
+
+Have version 3 already? It shows a button when this version is there.
+
+| System | File | To install |
+| --- | --- | --- |
+${rows.join('\n')}
+
+The Windows version comes with the video player [mpv](https://github.com/mpv-player/mpv/releases), which has its source there.
+`
+  return { page, files: fs.readdirSync(to).map((name) => path.join(to, name)) }
+}
+
+function publish(from) {
+  const { page, files } = collect(from, 'release')
+  // It stays a draft, which nobody sees, until every file is there.
+  const args = [
+    'release',
+    'create',
+    tag,
+    ...files,
+    '--target',
+    GITHUB_SHA,
+    '--title',
+    `Tag Appender ${version}`
+  ]
+  execFileSync('gh', [...args, '--notes-file', '-'], { input: page, stdio: ['pipe', 'inherit', 'inherit'] })
+}
+
+const [, script, command, ...args] = process.argv
+if (script && path.resolve(script) === import.meta.filename) {
+  if (command === 'check') check()
+  else if (command === 'publish') publish(...args)
+  else throw new Error('Use check or publish.')
+}

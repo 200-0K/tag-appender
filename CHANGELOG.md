@@ -1,0 +1,16 @@
+# Changes
+
+## 3.0.0
+
+A new app, written from scratch. Your tag files stay as they are, and your workspaces and tag lists come along.
+
+- **Fast with folders of any size**, also with a million files, and with large photos, GIFs, videos and documents.
+- **Shows almost everything**: photos including camera raw, videos and sound of nearly any format, PDF, Photoshop, and the pictures saved inside other project files.
+- **Tag many files at once** in the grid, and see which tags they share.
+- **Rename or remove a tag** in every file of a folder.
+- **Undo** for every change, also after a restart. Nothing is overwritten without asking.
+- **Any language** in the names of files, folders and tags, and in the search.
+- **History** of viewed and moved files, which you can clear like in a browser.
+- **Updates itself** after a click on Windows, and as an AppImage on Linux.
+
+**Coming from version 2 on Windows?** Press its update button, or run the installer below. The new app takes over your workspaces and tag lists when it first starts and leaves the old files as they are. You can then uninstall version 2. `.ta` files are no longer used.

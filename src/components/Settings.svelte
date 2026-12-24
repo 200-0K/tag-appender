@@ -75,7 +75,9 @@
     {#if app.update?.progress != null}
       <progress value={app.update.progress} aria-label="Download"></progress>
     {:else if app.update}
-      <button class="button primary" type="button" onclick={app.installUpdate}>Update and restart</button>
+      <button class="button primary" type="button" onclick={app.installUpdate}>
+        {app.update.installs ? 'Update and restart' : 'Open the download page'}
+      </button>
     {:else}
       <button class="button" type="button" disabled={!app.boot.updates} onclick={() => app.checkUpdate()}>
         Check for updates
