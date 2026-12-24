@@ -12,6 +12,7 @@
 - **Show only images and videos** with one click in the filter, or tick any kinds of files you want to see together.
 - **The checkbox of a tag** adds or removes that tag and leaves the others. A click on its name still selects only that one.
 - **Scrolling fast** through a big folder no longer shows an empty list until you stop.
+- If the video player crashes on a broken file, the next video plays right away. Before, it did not start on Windows.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
 - On Linux, every video starts by itself. Before, a large one sometimes did not.
 - A filter by tags stays correct when it is set while a folder is still being read.

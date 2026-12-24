@@ -78,7 +78,6 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     ['the menu of the file', '.menu', () => app.click('.area', { right: true })],
     ['the tag lists', '.menu', () => app.click('[title="Tag lists"]')],
     ['the workspaces', '.menu', () => app.click('[title="Workspace and folder"]')],
-    ['the filter', '.menu', () => app.click('[title="Show only some files"]')],
     ['the menu of a tag', '.menu', async () => app.clickOn(await app.tagRow('海'), { right: true })],
     ['the menu of a group', '.menu', () => app.click('[title="Rename or delete 日本語"]')],
     ['the settings', 'dialog', () => app.click('[title="Settings"]')],
@@ -162,7 +161,11 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(() => app.run(() => innerWidth > 1000), 'the large window')
     await app.key('l')
     await app.until(() => app.has('.row'), 'the list')
-    assert.ok(isSeen((await look(app, 'large window')).video))
+    // This button belongs to the list.
+    await app.click('[title="Show only some files"]')
+    const { video, other } = await look(app, 'the filter', '.menu')
+    assert.deepEqual([isSeen(video), isSeen(other)], [true, false])
+    await app.key(Key.ESCAPE)
   })
 
   it('saves the picture that was clicked', async () => {
@@ -236,12 +239,17 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(isOnTop, 'the icon')
   })
 
-  it('shows the next video after the player has crashed', async () => {
+  it('plays on after the player has crashed, the same video and the next one', async () => {
     await app.clickText('b phone.mp4', '.row')
     await app.waitForText('180 × 320', '.title')
     await app.until(async () => isSeen((await look(app, 'before the crash')).video), 'the video')
     execFileSync('powershell', ['-NoProfile', '-Command', 'Stop-Process -Name mpv -Force'])
-    await app.until(() => players().length === 0, 'the player to end')
+    await app.until(() => app.has('.controls [title^="Play"]'), 'the button to play')
+    await app.key(' ')
+    await app.until(() => app.has('.controls [title^="Pause"]'), 'the video to play again')
+    await app.until(async () => isSeen((await look(app, 'played again')).video), 'the same video')
+    execFileSync('powershell', ['-NoProfile', '-Command', 'Stop-Process -Name mpv -Force'])
+    await app.until(() => app.has('.controls [title^="Play"]'), 'the button to play')
     await app.clickText('c edit.mov', '.row')
     await app.waitForText('160 × 90', '.title')
     await app.until(async () => isSeen((await look(app, 'after the crash')).video), 'the video')

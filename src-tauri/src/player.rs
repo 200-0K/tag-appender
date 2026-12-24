@@ -156,7 +156,8 @@ impl Player {
     }
 
     async fn start(&self) -> Result<()> {
-        if self.link.lock().unwrap().as_ref().is_some_and(|l| !l.commands.is_closed()) {
+        // It may have ended by itself. Commands for it would only get lost.
+        if self.link.lock().unwrap().as_mut().is_some_and(|l| matches!(l.process.try_wait(), Ok(None))) {
             return Ok(());
         }
         // One that is there already also serves another mpv, after the first has ended.
@@ -432,6 +433,13 @@ async fn connect(
                 tell(playing);
             }
         }
+        // It has ended, so nothing plays any more. Whoever presses Play then gets a new one.
+        let stopped = {
+            let mut playing = playing.lock().unwrap();
+            (playing.idle, playing.paused) = (true, true);
+            playing.clone()
+        };
+        tell(stopped);
         let _ = now_idle.send(true);
         answers.lock().unwrap().clear();
     });
@@ -742,6 +750,14 @@ mod tests {
                 assert!(start.elapsed() < wait);
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
+            // If it crashes, nothing plays.
+            *playing.lock().unwrap() = Playing::default();
+            link.commands.send(json!({ "command": ["loadfile", file, "replace"] })).unwrap();
+            tokio::time::timeout(wait, link.idle.wait_for(|i| !*i)).await.unwrap().unwrap();
+            link.process.start_kill().unwrap();
+            tokio::time::timeout(wait, link.idle.wait_for(|i| *i)).await.unwrap().unwrap();
+            let last = told.lock().unwrap().last().cloned().unwrap();
+            assert!(last.idle && last.paused, "{last:?}");
         });
     }
 }
