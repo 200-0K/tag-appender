@@ -304,7 +304,7 @@ impl Library {
         }
     }
 
-    /// Lists new files, each right after the one it was made from, whose tags it has.
+    /// Lists new files, each right after the one it was made from.
     pub fn insert(&mut self, new: &[(Id, PathBuf)]) -> Shift {
         let mut new: Vec<_> = new.iter().filter(|(after, _)| (*after as usize) < self.entries.len()).collect();
         new.sort_by_key(|(after, _)| *after);
@@ -315,7 +315,7 @@ impl Library {
             let next = *after as usize + 1;
             self.entries.extend_from_slice(&old[copied..next]);
             copied = next;
-            let flags = NEW | old[*after as usize].flags & TAGGED;
+            let flags = NEW | if has_tags(path) { TAGGED } else { 0 };
             let entry = Entry { flags, ..self.entry(path) };
             self.entries.push(entry);
         }
@@ -325,7 +325,7 @@ impl Library {
         self.shifted(&shift);
         let ids: Vec<Id> = shift.places.iter().zip(1..).map(|(after, nth)| after + nth).collect();
         self.index_more(&ids);
-        // A filter for a tag takes both.
+        // They have the tags of the originals, so a filter for a tag takes both.
         if let Some(only) = &mut self.filter.only {
             let has_tag = |after: Id| shift.now(after).is_some_and(|id| only.contains(&id));
             let also: Vec<Id> = shift.places.iter().zip(&ids).filter(|(after, _)| has_tag(**after)).map(|(_, id)| *id).collect();

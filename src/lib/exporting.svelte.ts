@@ -8,6 +8,7 @@ import {
   type Format,
   type Name,
   type Place,
+  type Row,
   type Seen,
   type Wanted
 } from './api'
@@ -191,9 +192,8 @@ class Exporting {
   }
   resetName = () => (this.#typed = null)
 
-  /** The part and the size, for saving and for copying. Of a document, it is the page in view. */
-  seen: Seen | null = $derived.by(() => {
-    if (this.file && this.isDocument) return app.seenOf(this.file)
+  /** The part and the size, for saving and for copying. */
+  seen: Seen = $derived.by(() => {
     const [cut, size] = [this.#cut, this.size]
     const from = cut ?? size
     return {
@@ -204,6 +204,12 @@ class Exporting {
       longest: from && longest(from.width, from.height, this.share)
     }
   })
+
+  /** What is copied of a file, if anything. In the panel, it can be a part of the picture. */
+  seenOf(file: Row): Seen | null {
+    const seen = app.seenOf(file)
+    return seen && this.open && this.path === file.path && !this.isDocument ? this.seen : seen
+  }
 
   toggle = () => {
     if (this.open || this.file || (app.grid && app.focus.selected > 0)) this.open = !this.open
@@ -272,7 +278,7 @@ class Exporting {
       const [start, end] = [this.part.start || null, isWhole ? null : this.part.end]
       return [{ name, kind: 'clip', format: this.clip, start, end, longest }]
     }
-    return this.seen ? [{ name, kind: 'picture', format: this.format, quality, ...this.seen }] : []
+    return [{ name, kind: 'picture', format: this.format, quality, ...this.seen }]
   }
 
   /** What becomes of the selected files. */

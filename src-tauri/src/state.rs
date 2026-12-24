@@ -4,7 +4,8 @@ use crate::drawings::Drawings;
 use crate::media::Media;
 use anyhow::{anyhow, Result};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -60,8 +61,14 @@ impl News {
     fn apply(&self, library: &mut Library) {
         match self {
             News::Went(journeys) => {
-                let known = |j: &Journey| library.find(&j.from).map(|id| (id, j.to.clone()));
-                let changes: Vec<_> = journeys.iter().filter_map(known).collect();
+                // One that was renamed and moved made two journeys.
+                let mut now: HashMap<&Path, Id> = HashMap::new();
+                let mut changes = vec![];
+                for Journey { from, to, .. } in journeys {
+                    let Some(id) = now.remove(from.as_path()).or_else(|| library.find(from)) else { continue };
+                    now.insert(to, id);
+                    changes.push((id, to.clone()));
+                }
                 library.relocate(&changes);
                 changes.iter().for_each(|(_, to)| library.refresh_tagged(to));
             }
@@ -69,7 +76,6 @@ impl News {
                 let unknown = made.iter().filter(|(_, path)| library.find(path).is_none());
                 let new: Vec<_> = unknown.filter_map(|(from, path)| Some((library.find(from)?, path.clone()))).collect();
                 library.insert(&new);
-                new.iter().for_each(|(_, path)| library.refresh_tagged(path));
             }
             News::Gone(paths) => {
                 let ids: Vec<_> = paths.iter().filter_map(|p| library.find(p)).collect();
@@ -394,6 +400,57 @@ impl Job<'_> {
         if self.last.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
             self.shown.store(true, Relaxed);
             let _ = self.app.handle.emit("job", Some(JobInfo { label: self.label, done, total, percent }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn news_reaches_a_list_that_was_read_before() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        fs::create_dir(at("完了")).unwrap();
+        let write = |names: &[&str]| names.iter().for_each(|name| fs::write(at(name), "tag").unwrap());
+        write(&["1 夏.jpg", "2 صيف.jpg", "2 صيف.txt", "3 лето.jpg", "4 verano.jpg"]);
+        let mut library = Library::default();
+        library::scan(folder.path(), false, &AtomicBool::new(false), |found, _| library = found).unwrap();
+
+        // What happened since then.
+        fs::rename(at("1 夏.jpg"), at("完了/夏の海.jpg")).unwrap();
+        fs::write(at("完了/夏の海.txt"), "海").unwrap();
+        write(&["2 صيف - copy.jpg", "2 صيف - copy.txt"]);
+        // Another program gave it tags, so only the new file is known to have some.
+        write(&["4 verano.txt", "4 verano - copy.jpg", "4 verano - copy.txt"]);
+        fs::remove_file(at("3 лето.jpg")).unwrap();
+        let went = |from: &str, to: &str, moved| Journey { from: at(from), to: at(to), moved };
+        let news = [
+            News::Went(vec![went("1 夏.jpg", "夏の海.jpg", false), went("夏の海.jpg", "完了/夏の海.jpg", true)]),
+            News::Came(vec![
+                (at("2 صيف.jpg"), at("2 صيف - copy.jpg")),
+                (at("4 verano.jpg"), at("4 verano - copy.jpg")),
+                (at("not listed.jpg"), at("not listed - copy.jpg")),
+            ]),
+            News::Gone(vec![at("3 лето.jpg")]),
+        ];
+        // The second time, nothing is news any more.
+        for _ in 0..2 {
+            news.iter().for_each(|news| news.apply(&mut library));
+            let rows: Vec<_> = (0..library.len() as Id).map(|id| library.row(id).unwrap()).collect();
+            let found: Vec<_> = rows.iter().map(|r| (PathBuf::from(&r.path), r.tagged)).collect();
+            assert_eq!(
+                found,
+                [
+                    (at("完了/夏の海.jpg"), true),
+                    (at("2 صيف.jpg"), true),
+                    (at("2 صيف - copy.jpg"), true),
+                    (at("4 verano.jpg"), false),
+                    (at("4 verano - copy.jpg"), true),
+                ]
+            );
         }
     }
 }

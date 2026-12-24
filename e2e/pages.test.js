@@ -199,11 +199,17 @@ describe('many documents', () => {
   })
   after(() => app.close())
 
-  it('stops when it is cancelled, also while it counts the pages', async () => {
+  it('copies the first page of one in the grid, also while the panel is open', async () => {
     await app.key('g')
     await app.until(() => app.has('.tile'), 'the grid')
-    await app.key(Key.CONTROL, 'a')
     await app.key(Key.CONTROL, 'e')
+    await app.waitForText('1 PDF', PANEL)
+    await app.key(Key.CONTROL, 'c')
+    await app.waitForText('Copied', '.toast')
+  })
+
+  it('stops when it is cancelled, also while it counts the pages', async () => {
+    await app.key(Key.CONTROL, 'a')
     await app.waitForText('200 PDFs', PANEL)
     await app.clickText('Export 200 files')
     await app.waitForText('Counting pages', 'header')

@@ -299,6 +299,12 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     await app.saved('2 صوت - copy.m4a')
     near(lengthOf(app.bytes('2 صوت - copy.m4a')), 4, 0.12, 'the length')
     await app.undo()
+    // There is no picture to copy, so nothing happens.
+    await app.key(Key.CONTROL, 'e')
+    await app.key(Key.CONTROL, 'c')
+    await new Promise((done) => setTimeout(done, 1000))
+    assert.match(await app.text('.toast'), /Undone/)
+    await app.key(Key.ESCAPE)
   })
 
   it('exports many at once, each in the format for its kind', async () => {

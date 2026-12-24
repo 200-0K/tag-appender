@@ -54,7 +54,7 @@
       y: () => !app.grid && app.focus.file?.nature === 'layers' && app.toggleLayers()
     }
     const { target: file } = app
-    const seen = exporting.open ? exporting.seen : file && app.seenOf(file)
+    const seen = file && exporting.seenOf(file)
     const [quick] = file ? app.quick(file) : []
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),

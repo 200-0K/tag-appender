@@ -45,7 +45,7 @@
       const [layer] = first?.files ?? []
       return layer?.kind === 'picture' ? all(layer.looks) : null
     }
-    return keys && exporting.open ? exporting.seen : app.seenOf(file)
+    return exporting.seenOf(file)
   })
 </script>
 
