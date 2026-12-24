@@ -1,9 +1,11 @@
-/** Shows every pixel of a large picture. Only the squares in view are loaded, because all of it could take gigabytes. */
+/** Shows every pixel of a large picture. Only the parts in view are loaded, because all of it could take gigabytes. */
 
-import type { Row } from './api'
+import type { Row, Size } from './api'
 import { drop, part, type Picture } from './pictures'
 
-const SIDE = 512
+const SQUARE: Size = [512, 512]
+/** Every row of a layer is read as a whole, so a part that is wider is hardly more work. */
+const OF_LAYERS: Size = [2048, 512]
 const AT_ONCE = 3
 
 export interface Area {
@@ -13,17 +15,21 @@ export interface Area {
   height: number
 }
 
-/** The squares of a picture that are in view and those right around it, from the middle outwards. */
-export function squares(view: Area, picture: { width: number; height: number }): [x: number, y: number][] {
-  const range = (from: number, length: number, all: number) => {
-    const first = Math.max(0, Math.floor(from / SIDE) - 1)
-    const last = Math.min(Math.ceil(all / SIDE), Math.ceil((from + length) / SIDE) + 1)
-    return Array.from({ length: Math.max(0, last - first) }, (_, i) => (first + i) * SIDE)
+/** Where the parts of a picture are that are in view, and those right around it, from the middle outwards. */
+export function partsOf(
+  view: Area,
+  picture: { width: number; height: number },
+  [wide, high] = SQUARE
+): [x: number, y: number][] {
+  const range = (from: number, length: number, all: number, side: number) => {
+    const first = Math.max(0, Math.floor(from / side) - 1)
+    const last = Math.min(Math.ceil(all / side), Math.ceil((from + length) / side) + 1)
+    return Array.from({ length: Math.max(0, last - first) }, (_, i) => (first + i) * side)
   }
-  const across = range(view.x, view.width, picture.width)
+  const across = range(view.x, view.width, picture.width, wide)
   const [x, y] = [view.x + view.width / 2, view.y + view.height / 2]
-  const distance = ([left, top]: [number, number]) => Math.hypot(left + SIDE / 2 - x, top + SIDE / 2 - y)
-  return range(view.y, view.height, picture.height)
+  const distance = ([left, top]: [number, number]) => Math.hypot(left + wide / 2 - x, top + high / 2 - y)
+  return range(view.y, view.height, picture.height, high)
     .flatMap((top) => across.map((left): [number, number] => [left, top]))
     .sort((a, b) => distance(a) - distance(b))
 }
@@ -34,9 +40,10 @@ export function lookClosely(
   size: { width: number; height: number },
   view: HTMLElement,
   layer: HTMLElement,
-  looks?: readonly number[]
+  looks: readonly number[] | null
 ) {
-  /** Every square that was asked for, and its picture once it is there. */
+  const side = looks ? OF_LAYERS : SQUARE
+  /** Every part that was asked for, and its picture once it is there. */
   const parts = new Map<string, Picture | null>()
   let loading = 0
   let ended = false
@@ -45,7 +52,7 @@ export function lookClosely(
     if (ended) return
     const [seen, all] = [view.getBoundingClientRect(), layer.getBoundingClientRect()]
     const area = { x: seen.x - all.x, y: seen.y - all.y, width: seen.width, height: seen.height }
-    const wanted = squares(area, size)
+    const wanted = partsOf(area, size, side)
     const near = new Set(wanted.map(String))
     for (const [key, found] of parts) {
       if (!found || near.has(key)) continue
@@ -63,7 +70,7 @@ export function lookClosely(
     parts.set(key, null)
     loading++
     // Without it, the picture below stays as sharp as it is.
-    const found = await part(file, [x, y, SIDE, SIDE], looks).catch(() => null)
+    const found = await part(file, [x, y, ...side], looks ?? []).catch(() => null)
     loading--
     if (!found) return
     if (ended) return drop(found)

@@ -56,9 +56,4 @@
     gap: 6px;
     padding: 2px 6px 6px;
   }
-  kbd {
-    margin-left: auto;
-    color: var(--mute);
-    font: inherit;
-  }
 </style>

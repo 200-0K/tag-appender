@@ -90,7 +90,7 @@ export const quickPicture = (file: Row) =>
 export const part = (
   file: Row,
   area: [x: number, y: number, width: number, height: number],
-  looks: readonly number[] = []
+  looks: readonly number[]
 ) => load(file, `${url(file.path, 'part')}?area=${[...area, ...looks]}`)
 
 let drawing: Promise<unknown> = Promise.resolve()
@@ -115,7 +115,7 @@ export const layerPicture = (file: Row, screen: Size, layer: number, side: numbe
 
 /** Prepares the files around the current one and lets go of all others. */
 export function prepare(current: Row | null, near: readonly Row[]) {
-  const wanted = near.filter((f) => f.viewer === 'picture' && !/\.gif$/i.test(f.name))
+  const wanted = near.filter((f) => f.viewer === 'picture' && f.nature !== 'animation')
   forget([current, ...wanted])
   for (const file of wanted) picture(file).catch(() => {})
   if (near.some((f) => f.viewer === 'pdf')) pdfReader()

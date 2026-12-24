@@ -30,15 +30,14 @@ import {
   type Workspace,
   type Workspaces
 } from './api'
+import { drawing } from './drawing'
 import { number, plural } from './format'
-import { note, type Picks } from './layers'
+import type { Picks } from './layers'
 import { layers } from './layers.svelte'
 import type { Place as Spot } from './menu'
-import { Printer, type Paper } from './pdf'
 import { forget, prepare } from './pictures'
 import {
   all,
-  DPI,
   isDocument,
   isPicture,
   isPlayed,
@@ -46,6 +45,8 @@ import {
   quickPage,
   quickSound,
   quickView,
+  seenFrame,
+  seenPage,
   type Quick
 } from './saving'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
@@ -194,19 +195,10 @@ class App {
    * Runs tasks that change files one after another, so that quick presses are not lost, and reports
    * problems. During a long task, which shows its progress, further ones are not taken.
    */
-  /** Whether the user has had enough of what is being done. */
-  cancelled = false
-
-  cancel = () => {
-    this.cancelled = true
-    return api.cancel()
-  }
-
   #work(task: () => Promise<unknown>): Promise<void> {
     if (this.job) return Promise.resolve()
     this.#last = this.#last.then(async () => {
       this.#busy = true
-      this.cancelled = false
       try {
         await task()
       } catch (e) {
@@ -596,61 +588,38 @@ class App {
 
   /** The time in a video, if its picture is on screen. */
   frameOf(file: Row): number | null {
-    const shown = !this.grid && this.playing?.path === file.path && this.playing.width > 0
-    return shown && file.kind === 'video' && this.boot.clips ? this.playing!.time : null
+    if (this.grid || file.kind !== 'video' || !this.canExport(file)) return null
+    return this.playing?.path === file.path && this.playing.width > 0 ? this.playing.time : null
   }
 
   /** What can be saved of a file with one click. The first one is what Ctrl+S does. */
   quick = (file: Row): Quick[] => {
-    if (isDocument(file)) return quickPage(file.path, this.pageOf(file))
-    if (isPlayed(file)) {
-      const time = this.frameOf(file)
-      if (time !== null) return [quickFrame(time)]
-      return file.kind === 'audio' && this.boot.clips ? [quickSound(file.name)] : []
-    }
-    if (!isPicture(file)) return []
-    const quick = quickView(file, layers.changed(file.path))
-    // Without a finished picture, it is drawn from its layers in any case.
-    const drawn = layers.path === file.path && !layers.finished
-    return [{ ...quick, note: quick.note ?? (drawn ? note(layers.rows, layers.looks) : null) }]
+    if (!this.canExport(file)) return []
+    if (isDocument(file)) return quickPage(this.pageOf(file))
+    if (isPicture(file)) return [quickView(file, layers.view(file.path))]
+    const time = this.frameOf(file)
+    if (time !== null) return [quickFrame(time)]
+    return file.kind === 'audio' ? [quickSound(file.name)] : []
   }
 
   /** The page in view, or the first one if the document is not on screen. */
   pageOf = (file: Row) => (this.page?.path === file.path ? this.page.now : 1)
 
   /** Saves what is chosen of a file. The file on screen stays the same. */
-  save = (file: Row, { pictures, papers, clips, note }: Omit<Quick, 'text'>, place: Place = 'beside') =>
-    papers
-      ? this.saveMany({ picture: null, video: null, sound: null }, async () => papers, place)
-      : this.#save(() => api.save(file, pictures, clips ?? [], place), note)
+  save = (file: Row, { files, note }: Omit<Quick, 'text'>, place: Place = 'beside') =>
+    this.#save((ask) => api.save(file, files, place, ask), note)
 
-  /** Saves what `every` says for the selected files, and pages of documents. */
-  saveMany = (every: Every, find: (printer: Printer) => Promise<Paper[]>, place: Place) =>
-    this.#save(async () => {
-      const printer = new Printer()
-      try {
-        const papers = await find(printer)
-        if (this.cancelled) return null
-        const drawn = papers.map(({ path, name, format, quality }) => {
-          return { path, name, format: format === 'pdf' ? null : format, quality }
-        })
-        return await api.saveMany(every, drawn, place, (nth) => printer.make(papers[nth]!))
-      } finally {
-        printer.close()
-      }
-    }, null)
+  /** Saves what `every` says for the selected files. */
+  saveEvery = (every: Every, place: Place) => this.#save((ask) => api.saveEvery(every, place, ask), null)
 
-  /** The task gives nothing if it was cancelled before anything was saved. */
-  #save = (task: () => Promise<Saved | null>, note: string | null) =>
+  #save = (task: Parameters<typeof drawing<Saved>>[0], note: string | null) =>
     this.#work(async () => {
-      const nothing = 'Cancelled, nothing was saved'
-      const saved = await task()
-      if (!saved) return this.say({ text: nothing })
+      const saved = await drawing(task)
       const { label, canUndo, failed, errors, cancelled, path, listed } = saved
       const missed = failed && (failed === 1 ? errors[0] : `${plural(failed, 'file')} could not be saved`)
       const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
       this.say({
-        text: text.length ? text.join('. ') : cancelled ? nothing : '',
+        text: text.length ? text.join('. ') : cancelled ? 'Cancelled, nothing was saved' : '',
         undo: canUndo ? this.undo : undefined,
         show: path ? () => (listed ? this.show(path) : api.showInFolder(path).catch(this.fail)) : undefined,
         errors: failed ? (failed > 1 ? errors : []) : undefined
@@ -660,20 +629,16 @@ class App {
 
   /** What is seen of a file and can be copied. */
   seenOf(file: Row): Seen | null {
-    if (isPlayed(file)) {
-      const at = this.frameOf(file)
-      return at === null ? null : { ...all(null), at }
-    }
-    return all(isPicture(file) ? layers.numbers(file.path) : null)
+    if (isDocument(file)) return seenPage(this.pageOf(file))
+    if (isPicture(file)) return all(layers.numbers(file.path))
+    const time = this.frameOf(file)
+    return time === null ? null : seenFrame(time)
   }
 
-  /** Copies a picture, the picture of a video, or the page of a document that is in view. */
+  /** Copies a picture, the picture of a video, or a page of a document. */
   copy = (file: Row, seen: Seen) =>
     this.#work(async () => {
-      if (isDocument(file)) {
-        const printer = new Printer()
-        await api.copyDrawing(await printer.draw(file.path, this.pageOf(file), DPI).finally(printer.close))
-      } else await api.copy(file, seen)
+      await drawing((ask) => api.copy(file, seen, ask))
       this.say({ text: 'Copied. You can paste it in any app.' })
     })
 

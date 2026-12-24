@@ -1,6 +1,6 @@
 //! The layers in about the size of the screen, to draw them again at once.
 
-use super::{rows_of, Area, Full, Layers, Look, Pixels, Source, What};
+use super::{rows_of, Area, Full, Layers, Pixels, Source, What};
 use crate::preview::decode::{shrink, within, Size};
 use anyhow::{ensure, Context, Result};
 use image::{DynamicImage, RgbaImage};
@@ -10,8 +10,6 @@ use std::sync::OnceLock;
 
 /// Memory for the smaller copies. Layers that do not fit any more are read from the file each time.
 const KEPT: usize = 512 << 20;
-/// Rows of the file that are read at once for a copy.
-const ROWS: i32 = 64;
 
 #[derive(Debug)]
 pub struct OnScreen {
@@ -47,7 +45,7 @@ impl OnScreen {
     }
 
     /// Draws the whole picture.
-    pub fn draw(&self, looks: &[Look]) -> Result<RgbaImage> {
+    pub fn draw(&self, looks: &[u8]) -> Result<RgbaImage> {
         self.prepare(looks, &|| true)?;
         let small = Copies { on: self, full: self.all.full()? };
         let image = self.all.strips(&small, looks, self.small(self.all.whole()))?;
@@ -55,20 +53,20 @@ impl OnScreen {
     }
 
     /// Makes the copies of all layers it takes to draw this, for as long as they are `needed`.
-    pub fn prepare(&self, looks: &[Look], needed: &(impl Fn() -> bool + Sync)) -> Result<()> {
+    pub fn prepare(&self, looks: &[u8], needed: &(impl Fn() -> bool + Sync)) -> Result<()> {
         self.keep(&self.all.drawn(looks)?, needed)
     }
 
     /// A layer by itself, without what is empty around it. Groups and layers outside of the picture have none.
-    pub fn little(&self, layer: usize, size: Size) -> Result<Option<RgbaImage>> {
+    pub fn little(&self, layer: usize, size: Size, needed: &(impl Fn() -> bool + Sync)) -> Result<Option<RgbaImage>> {
         ensure!(layer < self.kept.len(), "These are not the layers of this file.");
         let Some(area) = self.place(layer).filter(|_| self.all.layers[layer].what != What::Group) else { return Ok(None) };
-        self.keep(&[layer], &|| true)?;
+        self.keep(&[layer], needed)?;
         let made;
         let small = match self.kept[layer].get() {
             Some(small) => small,
             None => {
-                made = self.copy(&self.all.full()?, layer, area, &|| true)?;
+                made = self.copy(&self.all.full()?, layer, area, needed)?;
                 &made
             }
         };
@@ -132,7 +130,8 @@ impl OnScreen {
 
     fn copy(&self, full: &Full, layer: usize, area: Area, needed: &(impl Fn() -> bool + Sync)) -> Result<Small> {
         let mut small = Small { area, colours: vec![[0; 4]; area.pixels()], alpha: vec![0; area.pixels()] };
-        let rows = (ROWS / self.scale).max(1);
+        let wide = self.all.layers[layer].area().map_or(0, |own| own.width());
+        let rows = (self.all.strip(wide) as i32 / self.scale).max(1);
         let strip = rows as usize * area.width();
         let strips = small.colours.par_chunks_mut(strip).zip(small.alpha.par_chunks_mut(strip)).enumerate();
         strips.try_for_each(|(at, (colours, alpha))| {

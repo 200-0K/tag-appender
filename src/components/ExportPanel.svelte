@@ -1,5 +1,6 @@
 <!-- Makes new files from the one on screen or from the selected ones. It takes the place of the tags meanwhile. -->
 <script lang="ts">
+  import type { Nature } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import {
     clipHint,
@@ -30,7 +31,7 @@
   const { counted, found, part } = $derived(exporting)
   const others = $derived(Math.max(app.focus.selected, 1) - found)
   const pages = $derived(exporting.pages)
-  const tip = $derived(file ? hint(file.name, format) : '')
+  const tip = $derived(file ? hint(file.nature, format) : '')
   const ending = $derived(exporting.isDocument ? paper : exporting.isTrimming ? exporting.clip : format)
   const action = $derived.by(() => {
     if (app.grid) return plural(found, 'file')
@@ -127,6 +128,19 @@
   {/if}
 {/snippet}
 
+{#snippet select<T>(
+  id: string,
+  title: string,
+  options: readonly (readonly [T, string])[],
+  now: T,
+  choose: (option: T) => void
+)}
+  <label class="label" for={id}>{title}</label>
+  <select {id} value={String(now)} onchange={(e) => choose(options[e.currentTarget.selectedIndex]![0])}>
+    {#each options as [option, name] (option)}<option value={String(option)}>{name}</option>{/each}
+  </select>
+{/snippet}
+
 {#snippet formats()}
   {@render choice(FORMATS, format, (format) => exporting.keep({ format }))}
   {#if tip}<span class="label wide">{tip}</span>{/if}
@@ -135,14 +149,13 @@
 {#snippet papers(names: typeof PAPERS, now: string)}
   {@render choice(names, now, (paper) => exporting.keep({ paper }))}
   {#if now !== 'pdf'}
-    <label class="label" for="dpi">Size</label>
-    <select
-      id="dpi"
-      value={String(dpi)}
-      onchange={(e) => exporting.keep({ dpi: Number(e.currentTarget.value) })}
-    >
-      {#each DETAILS as [dots, name] (dots)}<option value={String(dots)}>{name}, {dots} dpi</option>{/each}
-    </select>
+    {@render select(
+      'dpi',
+      'Size',
+      DETAILS.map(([dots, name]) => [dots, `${name}, ${dots} dpi`] as const),
+      dpi,
+      (dpi) => exporting.keep({ dpi })
+    )}
   {/if}
 {/snippet}
 
@@ -151,14 +164,13 @@
     exporting.keep(names[0]![0] === 'mp4' ? { video: format } : { sound: format })
   )}
   {#if now === 'gif'}
-    <label class="label" for="gif">Size</label>
-    <select
-      id="gif"
-      value={String(gif)}
-      onchange={(e) => exporting.keep({ gif: Number(e.currentTarget.value) })}
-    >
-      {#each GIFS as [most, name] (most)}<option value={String(most)}>{name}, {most} pixels</option>{/each}
-    </select>
+    {@render select(
+      'gif',
+      'Size',
+      GIFS.map(([most, name]) => [most, `${name}, ${most} pixels`] as const),
+      gif,
+      (gif) => exporting.keep({ gif })
+    )}
   {/if}
   {#if clipHint(now)}<span class="label wide">{clipHint(now)}</span>{/if}
 {/snippet}
@@ -198,33 +210,25 @@
   </select>
 {/snippet}
 
-{#snippet picture(name: string)}
+{#snippet picture(nature: Nature)}
   <section>
-    <label class="label" for="shape">Crop</label>
-    <select
-      id="shape"
-      value={exporting.shape}
-      onchange={(e) => exporting.setShape(SHAPES[e.currentTarget.selectedIndex]![0])}
-    >
-      {#each SHAPES as [id, name] (id)}<option value={id}>{name}</option>{/each}
-    </select>
-    <label class="label" for="share">Size</label>
-    <select
-      id="share"
-      value={String(exporting.share)}
-      onchange={(e) => (exporting.share = Number(e.currentTarget.value))}
-    >
-      {#each shares(name) as [share, text] (share)}
-        {const size = $derived(exporting.sizeWith(share))}
-        <option value={String(share)}>{text}{size ? `, ${size[0]} × ${size[1]}` : ''}</option>
-      {/each}
-    </select>
+    {@render select('shape', 'Crop', SHAPES, exporting.shape, (shape) => exporting.setShape(shape))}
+    {@render select(
+      'share',
+      'Size',
+      shares(nature).map(([share, name]) => {
+        const size = exporting.sizeWith(share)
+        return [share, size ? `${name}, ${size[0]} × ${size[1]}` : name] as const
+      }),
+      exporting.share,
+      (share) => (exporting.share = share)
+    )}
   </section>
   <section>{@render formats()}</section>
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<aside aria-label="Export" onchange={release}>
+<aside class="side-panel" aria-label="Export" onchange={release}>
   <header>
     <b>Export</b>
     <button class="icon-button" title="Back to the tags (Esc)" onclick={exporting.toggle}>
@@ -242,14 +246,7 @@
               : ''}
           </span>
           {@render formats()}
-          <label class="label" for="limit">Size</label>
-          <select
-            id="limit"
-            value={String(limit)}
-            onchange={(e) => exporting.keep({ limit: LIMITS[e.currentTarget.selectedIndex]![0] })}
-          >
-            {#each LIMITS as [most, name] (most)}<option value={String(most)}>{name}</option>{/each}
-          </select>
+          {@render select('limit', 'Size', LIMITS, limit, (limit) => exporting.keep({ limit }))}
         </section>
       {/if}
       {#if counted.videos > 0}
@@ -334,7 +331,7 @@
           {@render clips(exporting.taken === 'sound' ? SOUNDS : VIDEOS.slice(0, 2), exporting.clip)}
         </section>
       {:else}
-        {@render picture(file.name)}
+        {@render picture(file.nature)}
       {/if}
       <section>
         <div class="name wide">
@@ -369,10 +366,10 @@
       <p class="note inexact">
         <Icon name="warning" size={15} /> No layer is shown, so there is nothing to export.
       </p>
-    {:else if exporting.note}
+    {:else if exporting.layers.note}
       <p class="note inexact">
         <Icon name="warning" size={15} />
-        <span>Not exact: {exporting.note[0]!.toLowerCase()}{exporting.note.slice(1)}</span>
+        <span>Not exact: {exporting.layers.note[0]!.toLowerCase()}{exporting.layers.note.slice(1)}</span>
       </p>
     {:else if exporting.layers.drawn || (exporting.layers.known && file && !exporting.isDocument)}
       <p class="note">
@@ -402,14 +399,6 @@
 </aside>
 
 <style>
-  aside {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    border-left: 1px solid var(--line);
-    background: var(--panel);
-  }
   header {
     display: flex;
     align-items: center;
@@ -487,7 +476,6 @@
   }
   .slider input {
     width: 100%;
-    accent-color: var(--blue);
   }
   .name {
     display: flex;
@@ -520,12 +508,7 @@
     outline-offset: 2px;
   }
   .note {
-    display: flex;
-    gap: 8px;
-    padding: 7px 10px;
-    border-radius: 6px;
     background: var(--green-soft);
-    overflow-wrap: anywhere;
   }
   .note :global(svg) {
     margin-top: 1px;
@@ -537,11 +520,5 @@
   }
   .inexact :global(svg) {
     color: var(--yellow);
-  }
-  .sum {
-    min-height: 17px;
-    color: var(--mute);
-    font-size: 12px;
-    text-align: center;
   }
 </style>

@@ -5,7 +5,6 @@ type Colour = [f32; 4];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Blend {
     Normal,
-    Dissolve,
     Darken,
     Multiply,
     ColourBurn,
@@ -37,7 +36,6 @@ impl Blend {
     pub fn from_key(key: &[u8; 4]) -> Option<Self> {
         Some(match key {
             b"norm" => Blend::Normal,
-            b"diss" => Blend::Dissolve,
             b"dark" => Blend::Darken,
             b"mul " => Blend::Multiply,
             b"idiv" => Blend::ColourBurn,
@@ -118,7 +116,7 @@ impl Blend {
             };
         }
         match self {
-            Blend::Normal | Blend::Dissolve => whole!(|_, s| s),
+            Blend::Normal => whole!(|_, s| s),
             Blend::Darken => each!(|b: f32, s: f32| b.min(s)),
             Blend::Multiply => each!(|b: f32, s: f32| b * s),
             Blend::ColourBurn => each!(burn),

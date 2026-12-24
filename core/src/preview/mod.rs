@@ -8,7 +8,7 @@ mod psd;
 mod shell;
 mod svg;
 
-use crate::formats;
+use crate::formats::{self, Nature};
 use crate::tagfile::split_name;
 use anyhow::{ensure, Context, Result};
 use decode::{is_large, Open, Packed};
@@ -16,7 +16,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
-use layers::{Area, Layers, OnScreen};
+use layers::{Layers, OnScreen};
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
@@ -130,11 +130,7 @@ pub fn whole(path: &Path) -> Result<Whole> {
             open.or_else(|e| system_codec(path).map_err(|_| e))?
         }
         Source::Moving(_) => decode::first(path)?,
-        Source::Layers(layers) => {
-            let (width, height) = layers.size;
-            let all = Area { left: 0, top: 0, right: width as i32, bottom: height as i32 };
-            DynamicImage::from(layers.draw(&layers.looks(), all)?).into()
-        }
+        Source::Layers(layers) => DynamicImage::from(layers.draw(&layers.looks(), layers.whole())?).into(),
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(None, turn)?,
         Source::Open(open) => open,
     }))
@@ -188,10 +184,12 @@ impl Whole {
     }
 }
 
+fn extension(path: &Path) -> &[u8] {
+    split_name(path.file_name().unwrap_or_default().as_encoded_bytes()).1
+}
+
 fn source(path: &Path) -> Result<Source> {
-    let name = path.file_name().unwrap_or_default().as_encoded_bytes();
-    let extension = split_name(name).1.to_ascii_lowercase();
-    let found = match extension.as_slice() {
+    let found = match extension(path).to_ascii_lowercase().as_slice() {
         b"svg" => {
             let bytes = fs::read(path)?;
             let drawing = (bytes.len() > svg::LARGE).then(|| Drawing::open(&bytes).ok()).flatten();
@@ -224,6 +222,11 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
     if let Ok(image) = system(path, size) {
         return encode(image);
     }
+    // Finding and drawing the layers would take long for every file in a folder.
+    let is_layered = formats::of(extension(path)).nature == Nature::Layers;
+    if let Some(small) = is_layered.then(|| psd::stand_in(path)).flatten() {
+        return Ok(small);
+    }
     let open = match source(path)? {
         Source::Packed(p) => match (Packed::new(&p.bytes), image::guess_format(&p.bytes)) {
             (Ok(packed), _) => packed.open(limit, Orientation::NoTransforms)?,
@@ -234,10 +237,6 @@ pub fn thumbnail(path: &Path, size: u32) -> Result<Picture> {
         Source::Moving(_) => decode::first(path)?,
         Source::Drawing(drawing) => return encode(drawing.whole(within(drawing.size(), (size, size)))?.into()),
         Source::Layers(layers) => {
-            // Drawing them would take long for every file in a folder.
-            if let Ok(small) = psd::thumbnail(path) {
-                return Ok(small);
-            }
             let looks = layers.looks();
             DynamicImage::from(OnScreen::new(layers, (size, size)).draw(&looks)?).into()
         }

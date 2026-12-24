@@ -54,14 +54,12 @@
       <span class="ellipsis">{app.filter.tag}</span><Icon name="close" size={12} />
     </button>
   {/if}
-  {#if app.grid && app.focus.selected > 1}
-    <b class="numbers">{number(app.focus.selected)} selected</b>
-    <button class="text-button" onclick={() => app.go({ to: 'none' })}>Clear</button>
-  {/if}
   {#if app.grid}
+    {#if app.focus.selected > 1}
+      <b class="numbers">{number(app.focus.selected)} selected</b>
+      <button class="text-button" onclick={() => app.go({ to: 'none' })}>Clear</button>
+    {/if}
     <button class="text-button" onclick={() => app.go({ to: 'all' })}>Select all</button>
-  {/if}
-  {#if app.grid}
     <button
       class={['icon-button', { on: exporting.open }]}
       title="Export (Ctrl+E)"

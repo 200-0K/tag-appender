@@ -131,6 +131,5 @@
   }
   progress {
     width: 100%;
-    accent-color: var(--blue);
   }
 </style>

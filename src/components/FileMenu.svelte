@@ -4,7 +4,7 @@
   import { exporting } from '../lib/exporting.svelte'
   import { number } from '../lib/format'
   import { layers } from '../lib/layers.svelte'
-  import { all, isDocument, isPlayed, quickLayers, type Quick } from '../lib/saving'
+  import { all, isDocument, isPlayed, quickLayers } from '../lib/saving'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
@@ -39,10 +39,12 @@
           ? 'page'
           : 'picture'
   )
-  const isEmpty = (option: Quick) => !option.papers && !option.clips && option.pictures.length === 0
   /** What is copied, unless it is a sound. */
   const seen = $derived.by(() => {
-    if (picks) return first?.pictures[0] ? all(first.pictures[0].looks) : null
+    if (picks) {
+      const [layer] = first?.files ?? []
+      return layer?.kind === 'picture' ? all(layer.looks) : null
+    }
     return keys && exporting.open ? exporting.seen : app.seenOf(file)
   })
 </script>
@@ -52,7 +54,7 @@
     <button
       class={['item', { main: nth === 0 }]}
       role="menuitem"
-      disabled={isEmpty(option)}
+      disabled={option.files.length === 0}
       onclick={() => app.save(file, option)}
     >
       <Icon name={nth === 0 ? 'save' : 'files'} />
@@ -61,11 +63,11 @@
     </button>
   {/each}
   {#if first}
-    {#if seen || !first.clips}
+    {#if first.files[0]?.kind !== 'clip'}
       <button
         class="item"
         role="menuitem"
-        disabled={isEmpty(first) || !seen}
+        disabled={first.files.length === 0 || !seen}
         onclick={() => seen && app.copy(file, seen)}
       >
         <Icon name="copy" /> <span>Copy {what}</span>
@@ -104,12 +106,5 @@
 <style>
   .main {
     font-weight: 600;
-  }
-  kbd {
-    margin-left: auto;
-    color: var(--mute);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 400;
   }
 </style>

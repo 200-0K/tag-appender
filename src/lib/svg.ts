@@ -2,6 +2,7 @@
 
 import type { Cut, Pixels } from './api'
 import { sized } from './exporting'
+import { pixelsOf } from './pixels'
 
 /** More than this does not fit on a canvas. */
 const [LONGEST, MOST] = [32_767, 2 ** 28]
@@ -31,15 +32,11 @@ export async function drawSvg(address: string, cut: Cut): Promise<Pixels> {
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  const context = canvas.getContext('2d')!
-  context.drawImage(image, ...from, 0, 0, width, height)
+  canvas.getContext('2d')!.drawImage(image, ...from, 0, 0, width, height)
   try {
-    const { data } = context.getImageData(0, 0, width, height)
-    return { width, pixels: new Uint8Array(data.buffer) }
+    return pixelsOf(canvas)
   } catch {
     // Some web views do not let anyone read a drawing that has a web page in it.
     throw new Error('This drawing can only be shown, but not saved.')
-  } finally {
-    canvas.width = canvas.height = 0
   }
 }

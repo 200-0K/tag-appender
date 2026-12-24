@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use tag_core::export::{Cut, Format, Frame, Seen, View};
-use tag_core::preview::layers::{Area, Layers, Look, OnScreen, What};
+use tag_core::preview::layers::{Area, Layers, OnScreen, What};
 use tempfile::TempDir;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -135,7 +135,7 @@ fn open(layers: &[Made]) -> (File, Layers) {
 }
 
 /// The colours on the left and on the right.
-fn drawn(layers: &Layers, looks: &[Look]) -> [[u8; 4]; 2] {
+fn drawn(layers: &Layers, looks: &[u8]) -> [[u8; 4]; 2] {
     let image = layers.draw(looks, ALL).unwrap();
     [image.get_pixel(1, 1).0, image.get_pixel(6, 2).0]
 }
@@ -146,12 +146,12 @@ fn layers_can_be_hidden_shown_and_made_fainter() {
     let (_file, layers) = open(&[layer("white", ALL, WHITE), layer("red", LEFT, RED), hidden]);
     let mut looks = layers.looks();
     assert_eq!(drawn(&layers, &looks), [RED, WHITE]);
-    looks[2].visible = true;
+    looks[2] = 255;
     assert_eq!(drawn(&layers, &looks), [GREY, GREY]);
-    looks[2].visible = false;
-    looks[1].opacity = 51;
+    looks[2] = 0;
+    looks[1] = 51;
     assert_eq!(drawn(&layers, &looks), [[255, 204, 204, 255], WHITE]);
-    looks[0].visible = false;
+    looks[0] = 0;
     assert_eq!(drawn(&layers, &looks), [[255, 0, 0, 51], [0; 4]], "nothing below is transparent");
     assert!(layers.draw(&looks[1..], ALL).is_err());
 }
@@ -192,9 +192,9 @@ fn groups_masks_and_clipped_layers() {
     assert_eq!((layers.roots.clone(), layers.layers[2].children.clone()), (vec![0, 2], vec![1]));
     let mut looks = layers.looks();
     assert_eq!(drawn(&layers, &looks), [RED, WHITE]);
-    looks[2].opacity = 51;
+    looks[2] = 51;
     assert_eq!(drawn(&layers, &looks), [[255, 204, 204, 255], WHITE]);
-    looks[2].visible = false;
+    looks[2] = 0;
     assert_eq!(drawn(&layers, &looks), [WHITE, WHITE]);
 
     // In a group of its own, a layer only mixes with the others in the group.
@@ -208,7 +208,7 @@ fn groups_masks_and_clipped_layers() {
     let (_file, layers) = open(&[layer("white", ALL, WHITE), layer("base", LEFT, GREY), clipped]);
     let mut looks = layers.looks();
     assert_eq!(drawn(&layers, &looks), [RED, WHITE], "it only shows where the one below does");
-    looks[1].visible = false;
+    looks[1] = 0;
     assert_eq!(drawn(&layers, &looks), [WHITE, WHITE], "and goes away with it");
 
     // What an adjustment does cannot be drawn, but what is clipped to it can, where its mask lets it through.
@@ -217,11 +217,11 @@ fn groups_masks_and_clipped_layers() {
     let (_file, layers) = open(&[layer("white", ALL, WHITE), curves, clipped]);
     let mut looks = layers.looks();
     assert_eq!(drawn(&layers, &looks), [RED, WHITE]);
-    looks[1].opacity = 51;
+    looks[1] = 51;
     assert_eq!(drawn(&layers, &looks), [[255, 204, 204, 255], WHITE]);
     let on = OnScreen::new(layers, (4, 2));
     assert_eq!(seen(&on, &on.all.looks(), 0), [RED, RED, WHITE, WHITE]);
-    looks[1].visible = false;
+    looks[1] = 0;
     assert_eq!(drawn(&on.all, &looks), [WHITE, WHITE]);
 }
 
@@ -259,7 +259,7 @@ fn what_cannot_be_drawn_is_said() {
 }
 
 /// The colours of a row of the picture on the screen.
-fn seen(layers: &OnScreen, looks: &[Look], y: u32) -> Vec<[u8; 4]> {
+fn seen(layers: &OnScreen, looks: &[u8], y: u32) -> Vec<[u8; 4]> {
     let image = layers.draw(looks).unwrap();
     (0..image.width()).map(|x| image.get_pixel(x, y).0).collect()
 }
@@ -277,7 +277,7 @@ fn on_a_smaller_screen_pixels_are_averages() {
     let mut looks = on.all.looks();
     assert_eq!(on.draw(&looks).unwrap().dimensions(), (4, 2));
     assert_eq!(seen(&on, &looks, 1), [half, RED, half, WHITE]);
-    looks[0].visible = false;
+    looks[0] = 0;
     assert_eq!(seen(&on, &looks, 0), [[255, 0, 0, 128], RED, [255, 0, 0, 128], [0; 4]], "colours stay pure where they end");
 
     // With every pixel, it is the same as the picture itself.
@@ -289,7 +289,7 @@ fn on_a_smaller_screen_pixels_are_averages() {
     let (_file, layers) = open(&made());
     let on = OnScreen::new(layers, (2, 2));
     assert!(!on.is_enough_for((8, 4)) && on.is_enough_for((2, 1)));
-    looks[0].visible = true;
+    looks[0] = 255;
     assert!(seen(&on, &looks, 0).iter().all(|c| c[3] == 255));
 }
 
@@ -315,19 +315,19 @@ fn each_layer_has_a_little_picture() {
     let (_file, layers) =
         open(&[made, [layer("a", Area { left: 50, right: 60, ..ALL }, RED), end(), layer("b", ALL, RED), end()]].concat());
     let on = OnScreen::new(layers, (100, 100));
-    let little = |at: usize, size| on.little(at, size).unwrap();
+    let little = |at: usize, size| on.little(at, size, &|| true).unwrap();
     let red = little(1, (2, 2)).unwrap();
     assert_eq!((red.dimensions(), red.get_pixel(1, 1).0), ((2, 2), RED), "without what is empty around it");
     assert_eq!(little(0, (100, 100)).unwrap().dimensions(), (8, 4));
     assert!(little(2, (2, 2)).is_none(), "a group");
     assert!(little(3, (2, 2)).is_none(), "outside of the picture");
-    assert!(on.little(100, (2, 2)).is_err());
+    assert!(on.little(100, (2, 2), &|| true).is_err());
 }
 
 #[test]
 fn what_is_seen_can_be_saved() {
     let (_file, layers) = open(&[layer("sky", ALL, GREY), layer("sun", LEFT, RED)]);
-    let only_sun: Vec<Look> = [false, true].map(|visible| Look { visible, opacity: 255 }).into();
+    let only_sun = [0, 255];
     let seen = Seen::Layers(&layers, &only_sun);
     let view = View::new(seen, &Cut::default()).unwrap();
     let mut png = vec![];
@@ -366,7 +366,7 @@ fn damaged_files_give_an_error_instead_of_a_crash() {
                 .and_then(|l| {
                     let image = l.draw(&l.looks(), ALL)?;
                     let on = OnScreen::new(l, (4, 4));
-                    (0..on.all.layers.len()).try_for_each(|at| on.little(at, (2, 2)).map(drop))?;
+                    (0..on.all.layers.len()).try_for_each(|at| on.little(at, (2, 2), &|| true).map(drop))?;
                     on.draw(&on.all.looks())?;
                     Ok(image)
                 })

@@ -3,7 +3,7 @@
 use super::blend::Blend;
 use super::zipped::Zipped;
 use super::{stamp, Area, Channel, Layer, Layers, Mask, Rows, What, DEEPEST};
-use crate::preview::psd::{find_resource, is_finished, number, take, COLOUR_PROFILE, CUT_SHORT, MAX_PIXELS};
+use crate::preview::psd::{number, take, Head, CUT_SHORT};
 use anyhow::{bail, ensure, Context, Result};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
@@ -14,19 +14,10 @@ impl Layers {
         let file = File::open(path)?;
         let stamp = stamp(&file)?;
         let r = &mut BufReader::new(file);
-        ensure!(take(r, 4)? == b"8BPS", "This is not a Photoshop file.");
-        let big = number(r, 2)? == 2;
-        take(r, 8)?;
-        let (height, width) = (number(r, 4)?, number(r, 4)?);
-        let (depth, mode) = (number(r, 2)?, number(r, 2)? as u16);
-        ensure!(width > 0 && height > 0 && width.saturating_mul(height) <= MAX_PIXELS, "This picture is too large to show.");
+        let head = Head::read(r)?;
+        let Head { big, depth, mode, .. } = head;
         ensure!(depth == 8 || depth == 16, "The layers of 32 bit files cannot be drawn.");
         ensure!(matches!(mode, 1 | 3 | 4), "The layers of files in this colour mode cannot be drawn.");
-        let len = number(r, 4)? as i64;
-        r.seek_relative(len)?;
-        let len = number(r, 4)?;
-        let resources = take(r, len)?;
-        let profile = find_resource(&resources, COLOUR_PROFILE).filter(|_| mode == 3).map(<[u8]>::to_vec);
         let word = if big { 8 } else { 4 };
         let end = number(r, word)? as u64;
         ensure!(end > 0, "This file has no layers.");
@@ -40,8 +31,8 @@ impl Layers {
         let records = read_records(r, big)?;
         let (layers, roots) = arrange(r, records, big)?;
         ensure!(!layers.is_empty(), "This file has no layers.");
-        let size = (width as u32, height as u32);
-        let finished = is_finished(&resources);
+        let size = (head.width as u32, head.height as u32);
+        let (finished, profile) = (head.is_finished(), head.profile());
         Ok(Layers { path: path.to_owned(), stamp, size, finished, depth, mode, profile, layers, roots })
     }
 }
@@ -293,7 +284,7 @@ fn arrange(r: &mut BufReader<File>, records: Vec<Record>, big: bool) -> Result<(
             r.seek(SeekFrom::Start(next))?;
         }
         if extra.divider == 3 {
-            ensure!(open.len() <= DEEPEST, "The groups in this file are nested too deeply.");
+            ensure!(open.len() < DEEPEST, "The groups in this file are nested too deeply.");
             open.push(vec![]);
             continue;
         }
@@ -311,8 +302,7 @@ fn arrange(r: &mut BufReader<File>, records: Vec<Record>, big: bool) -> Result<(
             .or((extra.path && !(extra.filled && drawn) && !from_path).then_some("Path"))
             .or(extra.mask.as_ref().is_some_and(|m| m.soft && !m.disabled).then_some("Soft mask"))
             .or((group && &blend == b"pass" && extra.fill.is_some_and(|f| f != 255)).then_some("Fill"))
-            .or((known.is_none() && &blend != b"pass").then_some("Blend mode"))
-            .or((known == Some(Blend::Dissolve)).then_some("Blend mode"));
+            .or((known.is_none() && &blend != b"pass").then_some("Blend mode"));
         let mask = extra.mask.filter(|m| !m.disabled).zip(mask).map(|(about, channel)| Mask {
             channel,
             outside: about.outside as f32 / 255.0,

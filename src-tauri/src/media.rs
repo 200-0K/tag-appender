@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 use std::{io, thread};
 use tag_core::formats;
-use tag_core::preview::layers::{Area, Layers, Look, OnScreen};
+use tag_core::preview::layers::{Area, Layers, OnScreen};
 use tag_core::preview::{self, Picture, View, Whole};
 use tauri::http::{header, Request, Response, StatusCode};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
@@ -70,9 +70,9 @@ enum Kind {
     /// The picture for a screen of this size.
     View(Size),
     /// Every pixel of a part, from here on and of this size. It is drawn from the layers if there are looks for them.
-    Part(Size, Size, Vec<Look>),
+    Part(Size, Size, Vec<u8>),
     /// Drawn from the layers for a screen of this size.
-    Layers(Size, Vec<Look>),
+    Layers(Size, Vec<u8>),
     /// One layer on a screen of this size, in a square with this side.
     Layer(Size, usize, u32),
     Thumb,
@@ -242,10 +242,7 @@ impl Media {
                 let image = if looks.is_empty() {
                     self.whole(path)?.part(*at, *size)?
                 } else {
-                    let side = |from: u32, size: u32| from.saturating_add(size).min(i32::MAX as u32) as i32;
-                    let area =
-                        Area { left: side(at.0, 0), top: side(at.1, 0), right: side(at.0, size.0), bottom: side(at.1, size.1) };
-                    self.layers(path, None)?.all.draw(looks, area)?
+                    self.layers(path, None)?.all.draw(looks, Area::new(*at, *size))?
                 };
                 show(View::Pixels { whole: image.dimensions(), image })
             }
@@ -254,10 +251,13 @@ impl Media {
                 layers.prepare(looks, &|| self.is_on_screen(path))?;
                 show(View::Pixels { image: layers.draw(looks)?, whole: layers.all.size })
             }
-            Kind::Layer(screen, at, side) => match self.layers(path, Some(*screen))?.little(*at, (*side, *side))? {
-                Some(image) => show(View::Pixels { whole: image.dimensions(), image }),
-                None => reply(StatusCode::NO_CONTENT).body(vec![]).unwrap(),
-            },
+            Kind::Layer(screen, at, side) => {
+                let layers = self.layers(path, Some(*screen))?;
+                match layers.little(*at, (*side, *side), &|| self.is_on_screen(path))? {
+                    Some(image) => show(View::Pixels { whole: image.dimensions(), image }),
+                    None => reply(StatusCode::NO_CONTENT).body(vec![]).unwrap(),
+                }
+            }
             Kind::Thumb => {
                 let (key, known) = self.known(path)?;
                 let picture = match known {
@@ -346,7 +346,7 @@ pub fn answer<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec
     };
     let query = request.uri().query().and_then(|q| q.split_once('=')).map_or("", |(_, numbers)| numbers);
     let numbers: Vec<u32> = query.split(',').filter_map(|n| n.parse().ok()).collect();
-    let looks = |numbers: &[u32]| numbers.iter().map(|n| Look::from((*n).min(255) as u8)).collect();
+    let looks = |numbers: &[u32]| numbers.iter().map(|n| (*n).min(255) as u8).collect();
     let kind = match (kind, numbers.as_slice()) {
         ("file", _) => {
             let range = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(str::to_owned);

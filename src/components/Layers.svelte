@@ -2,7 +2,7 @@
 <script lang="ts">
   import type { FileInfo, Size } from '../lib/api'
   import { app } from '../lib/app.svelte'
-  import { count, depth, fromPercent, missing, note, percent, seen } from '../lib/layers'
+  import { count, depth, fromPercent, missing, percent, seen } from '../lib/layers'
   import { exporting } from '../lib/exporting.svelte'
   import { layers } from '../lib/layers.svelte'
   import Icon from './Icon.svelte'
@@ -17,10 +17,9 @@
   const path = $derived(file.path)
   const shown = $derived(seen(layers.rows, layers.looks))
   const total = $derived(count(layers.rows, layers.looks))
-  /** Whether they are drawn here, instead of Photoshop's own picture. */
-  const drawn = $derived(layers.isChanged || !layers.finished)
+  const { drawn, note } = $derived(layers.view(layers.path))
   /** The Export panel says it too. */
-  const problem = $derived(drawn && !exporting.open ? note(layers.rows, layers.looks) : null)
+  const problem = $derived(exporting.open ? null : note)
   const picked = $derived([...layers.picks])
   const allHidden = $derived(picked.every((at) => !layers.looks[at]!.visible))
 
@@ -270,17 +269,11 @@
   input {
     flex: 1;
     min-width: 0;
-    accent-color: var(--blue);
   }
   .note {
-    display: flex;
-    gap: 8px;
     flex: none;
     margin: 0 8px 8px;
-    padding: 7px 10px;
-    border-radius: 6px;
     background: var(--yellow-soft);
-    overflow-wrap: anywhere;
   }
   .note .warning {
     align-self: start;

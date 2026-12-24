@@ -13,26 +13,17 @@
     /** The size of the place for it, in real pixels. */
     screen: Size
     /** How to draw a picture with layers, if not like it was saved. */
-    looks?: readonly number[] | null
+    looks: readonly number[] | null
     /** Keeps all of it in view. */
-    fit?: boolean
+    fit: boolean
     /** Shows where it is transparent. */
-    checks?: boolean
+    checks: boolean
     onsize: (size: { width: number; height: number }) => void
     onproblem: (path: string, text: string) => void
     /** The layers could not be drawn. */
-    onlayers?: (error: unknown) => void
+    onlayers: (error: unknown) => void
   }
-  const {
-    file,
-    screen,
-    looks = null,
-    fit = false,
-    checks = false,
-    onsize,
-    onproblem,
-    onlayers = () => {}
-  }: Props = $props()
+  const { file, screen, looks, fit, checks, onsize, onproblem, onlayers }: Props = $props()
 
   let box: HTMLElement
   let view: HTMLElement
@@ -117,7 +108,7 @@
       shown.picture,
       view,
       parts,
-      shown.looks ?? undefined
+      shown.looks
     )
   })
 
@@ -229,7 +220,7 @@
     background: var(--bg);
   }
   .checked .parts > :global(*) {
-    background: repeating-conic-gradient(var(--check) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px;
+    background: var(--checks);
   }
   .loading {
     position: absolute;

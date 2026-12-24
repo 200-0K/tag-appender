@@ -1,11 +1,12 @@
 <!-- The sound of a video or sound file as waves, with the position in it, and with the part that will be exported. -->
 <script lang="ts">
+  import { untrack } from 'svelte'
   import type { FileInfo } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
   import { exporting } from '../../lib/exporting.svelte'
   import { keyName } from '../../lib/keys'
   import { bars, exact } from '../../lib/time'
-  import { listen, PARTS } from '../../lib/waves'
+  import { listen } from '../../lib/waves'
 
   interface Props {
     file: FileInfo
@@ -26,19 +27,25 @@
 
   let width = $state(0)
   let levels = $state.raw<readonly number[]>([])
+  /** Not from the file itself, which is another object after every step. */
   const path = $derived(file.path)
-  /** The same for as long as it is the same file. */
   const length = $derived(app.playing?.path === path ? duration : 0)
 
   $effect(() => {
     void path
     levels = []
-    if (length > 0 && app.boot.clips) return listen(file, length, (now) => (levels = now))
+    if (length > 0 && app.boot.clips) {
+      return listen(
+        untrack(() => file),
+        length,
+        (now) => (levels = now)
+      )
+    }
   })
 
   const waves = $derived.by(() => {
     const count = Math.floor(width / (BAR + GAP))
-    return bars(levels, PARTS, count)
+    return bars(levels, count)
       .map((level, at) => {
         // Where it is silent, there is still a line.
         const half = Math.max(0.5, (level * (HEIGHT - 10)) / 2)

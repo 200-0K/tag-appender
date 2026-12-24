@@ -1,7 +1,7 @@
 <!-- Video and sound by the web view, for systems without the bundled player. -->
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { url, type FileInfo, type PlayerSetting } from '../../lib/api'
+  import { api, url, type FileInfo, type PlayerSetting } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
   import Controls from './Controls.svelte'
 
@@ -81,6 +81,7 @@
       node.onerror = null
       node.removeAttribute('src')
       node.load()
+      api.stopPlayer()
     }
   }
 </script>

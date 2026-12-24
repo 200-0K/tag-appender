@@ -2,10 +2,11 @@
 
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { drawSvg } from './svg'
 
 export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
 export type Viewer = 'picture' | 'player' | 'pdf' | 'text' | 'details'
+/** What kind of picture it is. Drawings have no pixels, and those with layers are from Photoshop. */
+export type Nature = 'plain' | 'photo' | 'drawing' | 'animation' | 'layers'
 
 export interface Workspace {
   id: number
@@ -41,6 +42,7 @@ export interface Row {
   path: string
   kind: Kind
   viewer: Viewer
+  nature: Nature
   tagged: boolean
   moved: boolean
   bookmarked: boolean
@@ -219,14 +221,19 @@ export interface Seen extends Cut {
   looks: readonly number[] | null
   /** For the picture of a video at this time. */
   at?: number
+  /** For a document. */
+  page?: Page
+}
+
+/** A page of a document, and how many pixels an inch of it gets. */
+export interface Page {
+  number: number
+  dpi: number
 }
 
 export type Format = 'png' | 'jpg' | 'webp'
 
-/** A picture to be made from a file. */
-export interface Wanted extends Seen {
-  /** Is added to the name of the file, or is all of the new name. */
-  name: { added: string } | { whole: string }
+export interface Picture extends Seen {
   format: Format
   /** For a JPG, up to 100. */
   quality: number
@@ -234,9 +241,8 @@ export interface Wanted extends Seen {
 
 export type ClipFormat = 'mp4' | 'gif' | 'm4a' | 'mp3' | 'wav'
 
-/** A part of a video or sound to be made from a file. */
+/** A part of a video or sound. */
 export interface Clip {
-  name: Wanted['name']
   format: ClipFormat
   /** In seconds. Without them, it is all of the file. */
   start: number | null
@@ -245,22 +251,21 @@ export interface Clip {
   longest: number
 }
 
+/** Is added to the name of the file, or is all of the new name. */
+export type Name = { added: string } | { whole: string }
+
+/** A new file to be made from another one. `pages` of a PDF become one of their own. */
+export type Wanted = { name: Name } & (
+  ({ kind: 'picture' } & Picture) | { kind: 'pages'; pages: readonly number[] } | ({ kind: 'clip' } & Clip)
+)
+
 /** What becomes of the selected files, by what they are. */
 export interface Every {
   picture: Wanted | null
-  video: Clip | null
-  sound: Clip | null
-}
-
-/** A file that is drawn here, and only written by the app. */
-export interface Drawn {
-  /** What it is made from. */
-  path: string
-  name: Wanted['name']
-  /** For a picture. Otherwise, a whole PDF is made here. */
-  format: Format | null
-  /** For a JPG, up to 100. */
-  quality: number
+  video: Wanted | null
+  sound: Wanted | null
+  /** One picture of each page. */
+  document: { format: Format; quality: number; dpi: number } | null
 }
 
 export interface Pixels {
@@ -317,17 +322,21 @@ export type PlayerSetting = 'pause' | 'time' | 'volume' | 'muted' | 'loop' | 'sp
 /** Numbers change when files come and go, so the path goes along to be sure. */
 const known = ({ id, path }: Row) => ({ id, path })
 
-type Ask = { id: number } & ({ kind: 'offered'; nth: number } | { kind: 'svg'; address: string; cut: Cut })
+/** What the app asks for while it saves or copies. */
+export type Ask = { id: number } & (
+  | { kind: 'svg'; address: string; cut: Cut }
+  | ({ kind: 'page'; path: string } & Page)
+  | { kind: 'pages'; path: string; pages: number[] }
+  | { kind: 'count'; path: string }
+)
 
-/** Answers when the app asks for what only the web view can draw. `draw` makes what was offered. */
-function asking(draw?: (nth: number) => Promise<Uint8Array | Pixels>) {
-  const answer = async (ask: Ask) => (ask.kind === 'svg' ? drawSvg(ask.address, ask.cut) : draw!(ask.nth))
-  return new Channel<Ask>(async (ask) => {
-    const headers: Record<string, string> = { id: String(ask.id) }
-    const made = await answer(ask).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }))
-    if ('width' in made) headers.width = String(made.width)
-    await invoke('deliver', 'pixels' in made ? made.pixels : made, { headers })
-  })
+/** The answer: the picture, the file, how many pages there are, or why there is nothing. */
+export type Made = Pixels | Uint8Array | { count: number } | { error: string }
+
+export function deliver(id: number, made: Made) {
+  const headers: Record<string, string> = { id: String(id) }
+  if ('width' in made) headers.width = String(made.width)
+  return invoke<void>('deliver', 'pixels' in made ? made.pixels : made, { headers })
 }
 
 export const api = {
@@ -355,23 +364,13 @@ export const api = {
   layers: (file: Row, screen: Size) => invoke<LayerList>('layers', { file: known(file), screen }),
   openFile: (file: Row, inFolder: boolean) => invoke<void>('open_file', { file: known(file), inFolder }),
 
-  save: (file: Row, pictures: Wanted[], clips: Clip[], place: Place) =>
-    invoke<Saved>('save', { file: known(file), pictures, clips, place, ask: asking() }),
-  /** Saves what `every` says for the selected files, and what `draw` makes. */
-  saveMany(
-    every: Every,
-    drawn: Drawn[],
-    place: Place,
-    draw: (nth: number) => Promise<Uint8Array | Pixels>
-  ): Promise<Saved> {
-    return invoke<Saved>('save_many', { every, drawn, place, ask: asking(draw) })
-  },
+  save: (file: Row, wanted: Wanted[], place: Place, ask: Channel<Ask>) =>
+    invoke<Saved>('save', { file: known(file), wanted, place, ask }),
+  /** Saves what `every` says for the selected files. */
+  saveEvery: (every: Every, place: Place, ask: Channel<Ask>) =>
+    invoke<Saved>('save_every', { every, place, ask }),
   countSelected: () => invoke<Counted>('count_selected'),
-  selectedDocuments: () => invoke<string[]>('selected_documents'),
-  /** For what is drawn here, with four bytes for each pixel. */
-  copyDrawing: ({ width, pixels }: Pixels) =>
-    invoke<void>('copy_drawing', pixels, { headers: { width: String(width) } }),
-  copy: (file: Row, seen: Seen) => invoke<void>('copy', { file: known(file), seen, ask: asking() }),
+  copy: (file: Row, seen: Seen, ask: Channel<Ask>) => invoke<void>('copy', { file: known(file), seen, ask }),
   showInFolder: (path: string) => invoke<void>('show_in_folder', { path }),
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),

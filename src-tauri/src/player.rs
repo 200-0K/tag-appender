@@ -3,6 +3,7 @@
 //! mpv runs as its own process and draws into a child window that lies over the preview area, so a
 //! broken file can never take the app down with it. The controls are part of the interface.
 
+use crate::clip::Temporary;
 use crate::waves::Waves;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -262,6 +263,7 @@ impl Player {
     }
 
     pub fn stop(&self) {
+        self.waves.stop(|_| true);
         self.place(None);
         self.send(&["stop".into()]);
     }
@@ -323,16 +325,14 @@ async fn arrive(playing: &Mutex<Playing>, mut there: watch::Receiver<()>) -> Res
 /// Lets mpv write what it shows into a file and reads it, which is the only way to get it.
 async fn picture(commands: &mpsc::UnboundedSender<Value>, asked: &Asked, what: &str, format: &str) -> Result<Vec<u8>> {
     let id = stamp() >> 12;
-    let path = std::env::temp_dir().join(format!("tag-appender-{id}.{format}"));
+    let file = Temporary::new(format);
     let (tell, answer) = oneshot::channel();
     asked.lock().unwrap().insert(id, tell);
-    commands.send(json!({ "command": ["screenshot-to-file", path.to_string_lossy(), what], "request_id": id }))?;
+    commands.send(json!({ "command": ["screenshot-to-file", file.0.to_string_lossy(), what], "request_id": id }))?;
     let answer = tokio::time::timeout(Duration::from_secs(10), answer).await;
     asked.lock().unwrap().remove(&id);
-    let found = tokio::fs::read(&path).await;
-    let _ = tokio::fs::remove_file(&path).await;
     match answer {
-        Ok(Ok(true)) => found.context("The picture is gone"),
+        Ok(Ok(true)) => tokio::fs::read(&file.0).await.context("The picture is gone"),
         _ => bail!("There is no picture at this time."),
     }
 }

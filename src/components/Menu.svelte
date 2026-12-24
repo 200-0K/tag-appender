@@ -105,6 +105,13 @@
   .menu :global(.item > :first-child) {
     color: var(--mute);
   }
+  .menu :global(kbd) {
+    margin-left: auto;
+    color: var(--mute);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 400;
+  }
   .menu :global(hr) {
     margin: 6px 4px;
     border: 0;

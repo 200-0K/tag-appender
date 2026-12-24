@@ -3,7 +3,7 @@
 //! All names live in one byte buffer and an entry takes 24 bytes, so a million files need roughly
 //! 50 MB. Sizes and dates are read only for the file being looked at.
 
-use crate::formats::{self, Kind, Viewer};
+use crate::formats::{self, Format, Kind, Nature, Viewer};
 use crate::tagfile::{name_from_bytes, split_name, stem_key};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,7 @@ pub struct Library {
     entries: Vec<Entry>,
     /// Ids ordered by folder and stem, to find files that share a tag file.
     by_stem: Vec<Id>,
+    filter: Filter,
     /// Ids that pass the filter, or all of them.
     view: Option<Vec<Id>>,
 }
@@ -84,6 +85,7 @@ pub struct Row {
     pub path: String,
     pub kind: Kind,
     pub viewer: Viewer,
+    pub nature: Nature,
     pub tagged: bool,
     pub moved: bool,
     pub bookmarked: bool,
@@ -139,26 +141,19 @@ impl Library {
         &self.root
     }
 
-    /// Whether this folder was read. Of others, only what was moved or saved there is listed.
+    /// Whether the files of this folder belong in the list. Of others, only what was moved or saved there does.
+    pub fn covers(&self, folder: &Path) -> bool {
+        folder == self.root || self.subfolders && folder.starts_with(&self.root)
+    }
+
     pub fn has_read(&self, folder: &Path) -> bool {
-        self.complete && (folder == self.root || self.subfolders && folder.starts_with(&self.root))
+        self.complete && self.covers(folder)
     }
 
-    /// Those of the files that are of a certain kind, or are shown in a certain way.
-    pub fn shown_as(&self, ids: &[Id], fits: impl Fn(Kind, Viewer) -> bool + Sync) -> Vec<Id> {
-        let of = |id: &Id| self.entries.get(*id as usize).map(|e| formats::of(self.extension(e)));
-        ids.par_iter().copied().filter(|id| of(id).is_some_and(|(kind, viewer)| fits(kind, viewer))).collect()
-    }
-
-    /// Whether it is a file from Photoshop.
-    pub fn has_layers(&self, id: Id) -> bool {
-        self.entries
-            .get(id as usize)
-            .is_some_and(|e| [&b"psd"[..], b"psb"].iter().any(|x| self.extension(e).eq_ignore_ascii_case(x)))
-    }
-
-    fn extension(&self, entry: &Entry) -> &[u8] {
-        split_name(self.name(entry)).1
+    /// Those of the files whose format fits.
+    pub fn of_format(&self, ids: &[Id], fits: impl Fn(Format) -> bool + Sync) -> Vec<Id> {
+        let of = |id: &Id| self.entries.get(*id as usize).map(|e| formats::of(split_name(self.name(e)).1));
+        ids.par_iter().copied().filter(|id| of(id).is_some_and(&fits)).collect()
     }
 
     pub fn marked(&self, mark: u8) -> Vec<Id> {
@@ -174,13 +169,15 @@ impl Library {
         }
     }
 
-    /// Takes over the selection and what is new from an earlier, less complete version of this list.
+    /// Takes over the selection, what is new and the filter from an earlier, less complete version of this list.
     pub fn adopt(&mut self, earlier: &Library) {
-        for id in earlier.marked(SELECTED | NEW) {
-            if let Some(here) = earlier.path(id).and_then(|p| self.find(&p)) {
-                self.entries[here as usize].flags |= earlier.entries[id as usize].flags & (SELECTED | NEW);
-            }
+        let now = |id: &Id| earlier.path(*id).and_then(|p| self.find(&p));
+        let only = earlier.filter.only.as_ref().map(|ids| ids.iter().filter_map(now).collect());
+        let marked: Vec<_> = earlier.marked(SELECTED | NEW).into_iter().filter_map(|id| Some((id, now(&id)?))).collect();
+        for (id, here) in marked {
+            self.entries[here as usize].flags |= earlier.entries[id as usize].flags & (SELECTED | NEW);
         }
+        self.set_filter(Filter { only, ..earlier.filter.clone() });
     }
 
     pub fn view_len(&self) -> usize {
@@ -208,7 +205,7 @@ impl Library {
     pub fn row(&self, id: Id) -> Option<Row> {
         let e = self.entries.get(id as usize)?;
         let name = self.name(e);
-        let (kind, viewer) = formats::of(split_name(name).1);
+        let Format { kind, viewer, nature } = formats::of(split_name(name).1);
         let dir = &self.dirs[e.dir as usize];
         let is = |mark| e.flags & mark != 0;
         Some(Row {
@@ -218,6 +215,7 @@ impl Library {
             path: dir.join(name_from_bytes(name)).to_string_lossy().into_owned(),
             kind,
             viewer,
+            nature,
             tagged: is(TAGGED),
             moved: is(MOVED),
             bookmarked: is(BOOKMARKED),
@@ -261,25 +259,25 @@ impl Library {
 
     fn with_stem(&self, dir: u32, stem: u64) -> Vec<Id> {
         let key = (dir, stem);
-        let order = |id: &Id| {
-            let e = &self.entries[*id as usize];
-            (e.dir, e.stem)
-        };
-        let from = self.by_stem.partition_point(|id| order(id) < key);
-        let mut ids: Vec<Id> = self.by_stem[from..].iter().take_while(|id| order(id) == key).copied().collect();
+        let from = self.by_stem.partition_point(|id| self.stem_of(*id) < key);
+        let mut ids: Vec<Id> = self.by_stem[from..].iter().take_while(|id| self.stem_of(**id) == key).copied().collect();
         ids.sort_unstable();
         ids
     }
 
-    pub fn set_filter(&mut self, filter: &Filter) {
-        if *filter == Filter::default() {
-            self.view = None;
-            return;
-        }
-        self.view = Some(self.fitting((0..self.entries.len() as Id).into_par_iter(), filter));
+    /// The one that is set, without the files it was narrowed down to.
+    pub fn filter(&self) -> Filter {
+        Filter { only: None, ..self.filter.clone() }
     }
 
-    fn fitting(&self, ids: impl ParallelIterator<Item = Id>, filter: &Filter) -> Vec<Id> {
+    pub fn set_filter(&mut self, filter: Filter) {
+        let is_needed = filter != Filter::default();
+        self.filter = filter;
+        self.view = is_needed.then(|| self.fitting((0..self.entries.len() as Id).into_par_iter()));
+    }
+
+    fn fitting(&self, ids: impl ParallelIterator<Item = Id>) -> Vec<Id> {
+        let filter = &self.filter;
         let text = crate::text::folded(&filter.text);
         let fits = |id: &Id| {
             let e = &self.entries[*id as usize];
@@ -306,8 +304,8 @@ impl Library {
         }
     }
 
-    /// Lists new files, each right after the one it was made from.
-    pub fn insert(&mut self, new: &[(Id, PathBuf)], filter: &mut Filter) -> Shift {
+    /// Lists new files, each right after the one it was made from, whose tags it has.
+    pub fn insert(&mut self, new: &[(Id, PathBuf)]) -> Shift {
         let mut new: Vec<_> = new.iter().filter(|(after, _)| (*after as usize) < self.entries.len()).collect();
         new.sort_by_key(|(after, _)| *after);
         let old = std::mem::take(&mut self.entries);
@@ -317,20 +315,24 @@ impl Library {
             let next = *after as usize + 1;
             self.entries.extend_from_slice(&old[copied..next]);
             copied = next;
-            let flags = NEW | if has_tags(path) { TAGGED } else { 0 };
+            let flags = NEW | old[*after as usize].flags & TAGGED;
             let entry = Entry { flags, ..self.entry(path) };
             self.entries.push(entry);
         }
         self.entries.extend_from_slice(&old[copied..]);
 
-        // They have the tags of the originals, so a filter for a tag takes both.
-        let ids: Vec<(Id, Id)> = new.iter().zip(1..).map(|((after, _), nth)| (*after, after + nth)).collect();
-        let also = ids.iter().filter(|(after, _)| filter.only.as_ref().is_some_and(|o| o.contains(after)));
-        let also: Vec<Id> = also.map(|i| i.1).collect();
         let shift = Shift { places: new.iter().map(|(after, _)| *after).collect(), gone: false };
-        self.shifted(&shift, &also, filter);
+        self.shifted(&shift);
+        let ids: Vec<Id> = shift.places.iter().zip(1..).map(|(after, nth)| after + nth).collect();
+        self.index_more(&ids);
+        // A filter for a tag takes both.
+        if let Some(only) = &mut self.filter.only {
+            let has_tag = |after: Id| shift.now(after).is_some_and(|id| only.contains(&id));
+            let also: Vec<Id> = shift.places.iter().zip(&ids).filter(|(after, _)| has_tag(**after)).map(|(_, id)| *id).collect();
+            only.extend(also);
+        }
         if let Some(mut view) = self.view.take() {
-            view.extend(self.fitting(ids.par_iter().map(|i| i.1), filter));
+            view.extend(self.fitting(ids.into_par_iter()));
             view.par_sort_unstable();
             self.view = Some(view);
         }
@@ -338,7 +340,7 @@ impl Library {
     }
 
     /// Takes files off the list.
-    pub fn remove(&mut self, ids: &[Id], filter: &mut Filter) -> Shift {
+    pub fn remove(&mut self, ids: &[Id]) -> Shift {
         let mut places: Vec<Id> = ids.iter().copied().filter(|id| (*id as usize) < self.entries.len()).collect();
         places.sort_unstable();
         places.dedup();
@@ -349,18 +351,17 @@ impl Library {
             !gone
         });
         let shift = Shift { places, gone: true };
-        self.shifted(&shift, &[], filter);
+        self.shifted(&shift);
         shift
     }
 
     /// What was in the view stays there, even if it would no longer pass the filter, such as a file that got tags.
-    fn shifted(&mut self, shift: &Shift, also: &[Id], filter: &mut Filter) {
-        self.index_stems();
-        if let Some(only) = &mut filter.only {
-            *only = only.iter().filter_map(|id| shift.now(*id)).chain(also.iter().copied()).collect();
+    fn shifted(&mut self, shift: &Shift) {
+        for ids in std::iter::once(&mut self.by_stem).chain(&mut self.view) {
+            *ids = ids.par_iter().filter_map(|id| shift.now(*id)).collect();
         }
-        if let Some(view) = &mut self.view {
-            *view = view.iter().filter_map(|id| shift.now(*id)).collect();
+        if let Some(only) = &mut self.filter.only {
+            *only = only.iter().filter_map(|id| shift.now(*id)).collect();
         }
     }
 
@@ -369,7 +370,7 @@ impl Library {
         let name = path.file_name().unwrap_or_default().as_encoded_bytes();
         let name_at = self.names.len() as u32;
         self.names.extend_from_slice(name);
-        let kind = formats::of(split_name(name).1).0;
+        let kind = formats::of(split_name(name).1).kind;
         Entry { stem: stem_key(name), name_at, dir, name_len: name.len() as u16, kind, flags: 0 }
     }
 
@@ -389,11 +390,31 @@ impl Library {
 
     fn index_stems(&mut self) {
         let mut ids: Vec<Id> = (0..self.entries.len() as Id).collect();
-        ids.par_sort_unstable_by_key(|id| {
-            let e = &self.entries[*id as usize];
-            (e.dir, e.stem)
-        });
+        ids.par_sort_unstable_by_key(|id| self.stem_of(*id));
         self.by_stem = ids;
+    }
+
+    /// Sorting everything again would take far longer.
+    fn index_more(&mut self, ids: &[Id]) {
+        let mut ids = ids.to_vec();
+        ids.par_sort_unstable_by_key(|id| self.stem_of(*id));
+        let old = std::mem::take(&mut self.by_stem);
+        let mut by_stem = Vec::with_capacity(self.entries.len());
+        let mut copied = 0;
+        for id in ids {
+            let next = old.partition_point(|other| self.stem_of(*other) < self.stem_of(id));
+            by_stem.extend_from_slice(&old[copied..next]);
+            by_stem.push(id);
+            copied = next;
+        }
+        by_stem.extend_from_slice(&old[copied..]);
+        self.by_stem = by_stem;
+    }
+
+    /// What files share if they share a tag file.
+    fn stem_of(&self, id: Id) -> (u32, u64) {
+        let e = &self.entries[id as usize];
+        (e.dir, e.stem)
     }
 
     /// Hides tag files, marks what they belong to, and sorts.
@@ -556,7 +577,7 @@ pub fn scan(
                     }
                     for (len, flags) in chunk.files {
                         let name = &library.names[at..][..len as usize];
-                        let (kind, _) = formats::of(split_name(name).1);
+                        let kind = formats::of(split_name(name).1).kind;
                         library.entries.push(Entry { stem: stem_key(name), name_at: at as u32, dir, name_len: len, kind, flags });
                         at += len as usize;
                     }
@@ -704,12 +725,12 @@ mod tests {
     fn filters_and_keeps_places_after_a_move() {
         let dir = folder(&["a.jpg", "b.mp4", "c.jpg", "c.txt"]);
         let mut l = open(dir.path(), false);
-        l.set_filter(&Filter { kind: Some(Kind::Image), tagged: Some(false), ..Default::default() });
+        l.set_filter(Filter { kind: Some(Kind::Image), tagged: Some(false), ..Default::default() });
         assert_eq!(names(&l), ["a.jpg"]);
-        l.set_filter(&Filter { text: "C".into(), ..Default::default() });
+        l.set_filter(Filter { text: "C".into(), ..Default::default() });
         assert_eq!(names(&l), ["c.jpg"]);
         assert_eq!((l.view_id(0), l.view_position(2), l.view_position(0)), (Some(2), Some(0), None));
-        l.set_filter(&Filter::default());
+        l.set_filter(Filter::default());
         l.relocate(&[(0, dir.path().join("done/zebra.jpg"))]);
         assert_eq!(names(&l), ["zebra.jpg", "b.mp4", "c.jpg"]);
         assert_eq!(l.path(0).unwrap(), dir.path().join("done/zebra.jpg"));
@@ -721,16 +742,18 @@ mod tests {
     fn selects_what_the_view_shows_and_keeps_it_when_more_files_turn_up() {
         let dir = folder(&["b1.jpg", "b2.jpg", "b3.jpg", "c.mp4"]);
         let mut l = open(dir.path(), false);
-        l.set_filter(&Filter { text: "b".into(), ..Default::default() });
+        l.set_filter(Filter { text: "b".into(), ..Default::default() });
         l.select(1..3);
         assert_eq!(l.marked(SELECTED), [1, 2]);
-        l.set_filter(&Filter::default());
+        l.set_filter(Filter::default());
         l.select(3..4);
         assert_eq!(l.marked(SELECTED), [3]);
 
         fs::write(dir.path().join("a.jpg"), "").unwrap();
+        l.set_filter(Filter { text: "b".into(), only: Some([1, 2, 3].into()), ..Default::default() });
         let mut fuller = open(dir.path(), false);
         fuller.adopt(&l);
         assert_eq!(fuller.marked(SELECTED), [4]);
+        assert_eq!(names(&fuller), ["b2.jpg", "b3.jpg"]);
     }
 }

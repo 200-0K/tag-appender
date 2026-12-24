@@ -229,7 +229,6 @@
   .volume {
     flex: none;
     width: 90px;
-    accent-color: var(--blue);
   }
   @container (width < 380px) {
     .volume {

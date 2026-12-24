@@ -1,9 +1,9 @@
 //! New files made from others. Each has a name and a tag file of its own, with the tags of the original.
 
 use crate::library::{stems_in, Library};
-use crate::ops::{file_name, forward, is_text, key_of, numbered, shortened, Outcome, Step, Unit, LONGEST_NAME};
+use crate::ops::{file_name, forward, is_free, is_text, key_of, name_with, numbered, room, shortened, Outcome, Step, Unit};
 use crate::safefs::{Draft, Stamp};
-use crate::tagfile::{self, name_from_bytes, split_name};
+use crate::tagfile::{self, split_name};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -37,8 +37,7 @@ pub fn plan(library: &Library, new: &[New], folder: Option<&Path>) -> Result<Vec
     let mut taken = HashSet::new();
     let mut elsewhere: HashMap<PathBuf, HashMap<u64, u32>> = HashMap::new();
     let mut free = |path: &Path| {
-        // One with the same name and another ending would share its tag file.
-        let own = !path.exists() && !tagfile::path_for(path).exists() && library.sharing(path).is_empty();
+        let own = is_free(library, path);
         let folder = path.parent().unwrap_or(Path::new(""));
         if own && !library.has_read(folder) && !elsewhere.contains_key(folder) {
             elsewhere.insert(folder.to_owned(), stems_in(folder).unwrap_or_default());
@@ -85,14 +84,8 @@ fn tags_of(original: &Path) -> Result<Option<String>> {
 /// `summer.psd` -> `summer - Moon.png`
 fn named(original: &Path, more: &str, extension: &str) -> OsString {
     let more = if more.is_empty() { String::new() } else { format!(" - {}", clean(more, LONGEST_ADDITION, "copy")) };
-    let length = if cfg!(windows) { more.encode_utf16().count() } else { more.len() };
     let (stem, _) = split_name(original.file_name().unwrap_or_default().as_encoded_bytes());
-    let mut name: OsString = match std::str::from_utf8(stem) {
-        Ok(stem) => shortened(stem, room(extension) - length).into(),
-        Err(_) => name_from_bytes(stem),
-    };
-    name.push(format!("{more}.{extension}"));
-    name
+    name_with(stem, &more, extension.as_bytes())
 }
 
 fn typed_name(typed: &str, extension: &str) -> OsString {
@@ -100,13 +93,12 @@ fn typed_name(typed: &str, extension: &str) -> OsString {
     let split = typed.len().saturating_sub(ending.len());
     let has_ending = typed.is_char_boundary(split) && typed[split..].eq_ignore_ascii_case(&ending);
     // One that starts with a dot would be hidden.
-    let name = clean(if has_ending { &typed[..split] } else { typed }.trim_start_matches(['.', ' ']), room(extension), "picture");
+    let name = clean(
+        if has_ending { &typed[..split] } else { typed }.trim_start_matches(['.', ' ']),
+        room(extension.as_bytes()),
+        "picture",
+    );
     format!("{name}{ending}").into()
-}
-
-/// For a name without its ending, so that the one of the tag file fits too.
-fn room(extension: &str) -> usize {
-    LONGEST_NAME - ".".len() - extension.len().max("txt".len())
 }
 
 /// Names of layers can have any characters, and more of them than a file.

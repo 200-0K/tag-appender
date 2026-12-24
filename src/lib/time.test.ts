@@ -35,8 +35,7 @@ test('the time in a name has nothing that is not allowed there, and never lies a
 })
 
 test('bars show the loudest of what they stand for', () => {
-  expect(bars([10, 20, 5, 40], 4, 2)).toEqual([0.5, 1])
-  expect(bars([10, 20], 4, 4)).toEqual([0.5, 1, 0, 0])
-  expect(bars([50, 100], 2, 4)).toEqual([0.5, 0.5, 1, 1])
-  expect(bars([], 256, 3)).toEqual([0, 0, 0])
+  expect(bars([10, 20, 5, 40], 2)).toEqual([0.5, 1])
+  expect(bars([50, 100], 4)).toEqual([0.5, 0.5, 1, 1])
+  expect(bars([], 3)).toEqual([0, 0, 0])
 })

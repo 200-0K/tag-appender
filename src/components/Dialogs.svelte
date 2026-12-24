@@ -314,7 +314,6 @@
     flex: none;
     width: 14px;
     height: 14px;
-    accent-color: var(--blue);
   }
   small {
     display: block;

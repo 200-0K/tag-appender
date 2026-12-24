@@ -495,7 +495,7 @@ impl Store {
         })
     }
 
-    /// Replaces the first step of a unit, once more is known about it.
+    /// Replaces a step of a unit, once more is known about it.
     pub fn note_step(&self, id: i64, unit: usize, at: usize, step: &Step) -> Result<()> {
         let (kind, a, b) = step.to_row()?;
         self.db.execute(

@@ -4,12 +4,12 @@ use crate::drawings::Drawings;
 use crate::media::Media;
 use anyhow::{anyhow, Result};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
-use tag_core::library::{self, mark, Filter, Id, Library, Shift};
+use tag_core::library::{self, mark, Id, Library, Shift};
 use tag_core::ops::Journey;
 use tag_core::store::{History, Store, Workspace};
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,27 +38,45 @@ pub struct App {
 pub struct View {
     /// Shared with running jobs. A change made meanwhile copies it first.
     pub library: Arc<Library>,
-    pub filter: Filter,
     pub cursor: Option<Id>,
     /// Where a Shift+click selection starts.
     pub anchor: usize,
     /// The file the workspace was left at, until the scan finds it.
     wanted: Option<PathBuf>,
     pub scanning: bool,
-    subfolders: bool,
     /// What happened to files during the scan, which later results of the scan do not know about.
     news: Vec<News>,
     unreadable: Vec<String>,
 }
 
 enum News {
-    Went(Journey),
-    /// A new file and the one it was made from.
-    Came {
-        from: PathBuf,
-        path: PathBuf,
-    },
-    Gone(PathBuf),
+    Went(Vec<Journey>),
+    /// New files, each after the one it was made from.
+    Came(Vec<(PathBuf, PathBuf)>),
+    Gone(Vec<PathBuf>),
+}
+
+impl News {
+    fn apply(&self, library: &mut Library) {
+        match self {
+            News::Went(journeys) => {
+                let known = |j: &Journey| library.find(&j.from).map(|id| (id, j.to.clone()));
+                let changes: Vec<_> = journeys.iter().filter_map(known).collect();
+                library.relocate(&changes);
+                changes.iter().for_each(|(_, to)| library.refresh_tagged(to));
+            }
+            News::Came(made) => {
+                let unknown = made.iter().filter(|(_, path)| library.find(path).is_none());
+                let new: Vec<_> = unknown.filter_map(|(from, path)| Some((library.find(from)?, path.clone()))).collect();
+                library.insert(&new);
+                new.iter().for_each(|(_, path)| library.refresh_tagged(path));
+            }
+            News::Gone(paths) => {
+                let ids: Vec<_> = paths.iter().filter_map(|p| library.find(p)).collect();
+                library.remove(&ids);
+            }
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -129,12 +147,12 @@ impl App {
         std::mem::replace(&mut *self.cancel_scan.lock().unwrap(), cancel.clone()).store(true, Relaxed);
         {
             let mut view = self.view();
-            let filter = Filter { only: None, ..std::mem::take(&mut view.filter) };
+            let mut library = Library::default();
+            library.set_filter(view.library.filter());
             *view = View {
-                filter,
+                library: Arc::new(library),
                 wanted: workspace.current.map(PathBuf::from).filter(|p| p.is_file()),
                 scanning: workspace.folder.is_some(),
-                subfolders: workspace.subfolders,
                 ..View::default()
             };
         }
@@ -169,36 +187,10 @@ impl App {
         if cancel.load(Relaxed) {
             return;
         }
-        for news in &view.news {
-            match news {
-                News::Went(Journey { from, to, .. }) => {
-                    if let Some(id) = found.find(from) {
-                        found.relocate(&[(id, to.clone())]);
-                        found.refresh_tagged(to);
-                    }
-                }
-                News::Came { from, path } => {
-                    if let (Some(id), None) = (found.find(from), found.find(path)) {
-                        found.insert(&[(id, path.clone())], &mut Filter::default());
-                    }
-                }
-                News::Gone(path) => {
-                    if let Some(id) = found.find(path) {
-                        found.remove(&[id], &mut Filter::default());
-                    }
-                }
-            }
-        }
+        view.news.iter().for_each(|news| news.apply(&mut found));
         let _ = self.store().mark(&mut found);
         found.adopt(&view.library);
-        if let Some(only) = view.filter.only.take() {
-            // The files have other places now.
-            let now = |id: &Id| view.library.path(*id).and_then(|p| found.find(&p));
-            view.filter.only = Some(only.iter().filter_map(now).collect());
-        }
-        let cursor = view.cursor.and_then(|id| view.library.path(id)).and_then(|p| found.find(&p));
-        found.set_filter(&view.filter);
-        view.cursor = cursor;
+        view.cursor = view.cursor.and_then(|id| view.library.path(id)).and_then(|p| found.find(&p));
         view.library = Arc::new(found);
         if view.cursor.is_none() {
             let wanted = view.wanted.as_ref().and_then(|p| view.library.find(p));
@@ -231,7 +223,7 @@ impl App {
         let mut view = self.view();
         self.store().mark_moved(view.library_mut(), &journeys)?;
         if view.scanning {
-            view.news.extend(journeys.into_iter().map(News::Went));
+            view.news.push(News::Went(journeys));
         }
         Ok(())
     }
@@ -304,17 +296,15 @@ impl View {
     pub fn add(&mut self, made: &[(PathBuf, PathBuf)]) {
         // The others are in folders that are not open.
         let listed = |(from, path): &&(PathBuf, PathBuf)| {
-            let root = self.library.root();
-            let open = |folder: &Path| if self.subfolders { folder.starts_with(root) } else { folder == root };
-            path.parent().is_some_and(|folder| open(folder) || from.parent() == Some(folder))
+            path.parent().is_some_and(|folder| self.library.covers(folder) || from.parent() == Some(folder))
         };
-        let made: Vec<_> = made.iter().filter(listed).collect();
+        let made: Vec<_> = made.iter().filter(listed).cloned().collect();
         let new: Vec<_> = made.iter().filter_map(|(from, path)| Some((self.library.find(from)?, path.clone()))).collect();
         if !new.is_empty() {
-            self.shift(0, |library, filter| library.insert(&new, filter));
+            self.shift(0, |library| library.insert(&new));
         }
         if self.scanning {
-            self.news.extend(made.into_iter().cloned().map(|(from, path)| News::Came { from, path }));
+            self.news.push(News::Came(made));
         }
     }
 
@@ -322,22 +312,20 @@ impl View {
     pub fn remove(&mut self, paths: &[PathBuf]) {
         let ids: Vec<Id> = paths.iter().filter_map(|p| self.library.find(p)).collect();
         if !ids.is_empty() {
-            self.shift(ids.len(), |library, filter| library.remove(&ids, filter));
+            self.shift(ids.len(), |library| library.remove(&ids));
         }
         if self.scanning {
-            self.news.extend(paths.iter().cloned().map(News::Gone));
+            self.news.push(News::Gone(paths.to_vec()));
         }
     }
 
-    fn shift(&mut self, gone: usize, change: impl FnOnce(&mut Library, &mut Filter) -> Shift) {
+    fn shift(&mut self, gone: usize, change: impl FnOnce(&mut Library) -> Shift) {
         let place = self.cursor.and_then(|id| self.library.view_position(id));
         // The file on screen, and the ones before it in case it goes. A new file comes after its original.
         let near: Vec<Id> =
             place.into_iter().flat_map(|at| (0..=at).rev().take(gone + 1)).filter_map(|at| self.library.view_id(at)).collect();
         let first = self.library.view_id(self.anchor);
-        let mut filter = std::mem::take(&mut self.filter);
-        let shift = change(self.library_mut(), &mut filter);
-        self.filter = filter;
+        let shift = change(self.library_mut());
         let position = |id: Id| shift.now(id).and_then(|id| self.library.view_position(id));
         self.anchor = first.and_then(position).unwrap_or_default();
         self.cursor = self.cursor.and_then(|id| shift.now(id));

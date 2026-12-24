@@ -1,7 +1,7 @@
 //! Everything the interface can ask for.
 
 use crate::clip::{self, Clip};
-use crate::drawings::{self, Ask, Drawing};
+use crate::drawings::{Ask, Asking, Drawing, Page};
 use crate::player::{self, Bounds, Player};
 use crate::state::{App, Job};
 use anyhow::{bail, ensure, Context, Result};
@@ -11,17 +11,17 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::SystemTime;
 use tag_core::create::{self, Name, New};
 use tag_core::edit::Edit;
 use tag_core::export::{self, Cut, Format};
-use tag_core::formats::{Kind, Viewer};
+use tag_core::formats::{self, Kind, Nature, Viewer};
 use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
-use tag_core::preview::layers::{Look, What};
+use tag_core::preview::layers::What;
 use tag_core::preview::{OnlyWebView, Whole};
 use tag_core::store::{Group, History, Tag, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
@@ -361,8 +361,7 @@ pub async fn set_filter(app: AppHandle, request: FilterRequest) -> Reply<Focus> 
             filter.only = Some(with_tag(app, &tag)?.into_iter().collect::<HashSet<Id>>());
         }
         let mut view = app.view();
-        view.library_mut().set_filter(&filter);
-        view.filter = filter;
+        view.library_mut().set_filter(filter);
         let visible = view.cursor.is_some_and(|id| view.library.view_position(id).is_some());
         if !visible {
             match view.library.view_id(0) {
@@ -724,58 +723,73 @@ pub async fn return_file(app: AppHandle, file: Known) -> Reply<Summary> {
 
 // Saving and copying
 
-/// A picture to be made from a file.
+/// A new file to be made from another one.
 #[derive(Clone, Deserialize)]
 pub struct Wanted {
     name: Name,
-    format: Format,
-    /// For a JPG, up to 100.
-    quality: u8,
     #[serde(flatten)]
-    seen: Seen,
+    content: Content,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum Content {
+    Picture {
+        format: Format,
+        /// For a JPG, up to 100.
+        quality: u8,
+        #[serde(flatten)]
+        seen: Seen,
+    },
+    /// Pages of a PDF as one of their own.
+    Pages { pages: Vec<u32> },
+    /// A part of a video or sound.
+    Clip(Clip),
+}
+
+impl Content {
+    fn extension(&self) -> &'static str {
+        match self {
+            Content::Picture { format, .. } => format.extension(),
+            Content::Pages { .. } => "pdf",
+            Content::Clip(clip) => clip.format.extension(),
+        }
+    }
 }
 
 /// How a file is seen, and which part of it.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Seen {
     /// For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture.
     looks: Option<Vec<u8>>,
     /// For the picture of a video at this time.
     at: Option<f64>,
+    /// For a document.
+    page: Option<Page>,
     #[serde(flatten)]
     cut: Cut,
 }
 
 impl Seen {
     /// Lets something be done with these pixels.
-    fn of<T>(
-        &self,
-        app: &App,
-        path: &Path,
-        ask: &Channel<Ask>,
-        cancel: &AtomicBool,
-        task: impl FnOnce(export::View) -> Result<T>,
-    ) -> Result<T> {
-        if let Some(at) = self.at {
-            let picture = Whole::of_png(&frame(app, path, at)?)?;
-            return task(export::View::new(export::Seen::Picture(&picture), &self.cut)?);
-        }
+    fn of<T>(&self, app: &App, path: &Path, asking: Asking, task: impl FnOnce(export::View) -> Result<T>) -> Result<T> {
         if let Some(looks) = &self.looks {
-            let looks: Vec<Look> = looks.iter().copied().map(Look::from).collect();
             let layers = app.media.layers(path, None)?;
-            return task(export::View::new(export::Seen::Layers(&layers.all, &looks), &self.cut)?);
+            return task(export::View::new(export::Seen::Layers(&layers.all, looks), &self.cut)?);
+        }
+        let of = |picture: &Whole, cut: &Cut| task(export::View::new(export::Seen::Picture(picture), cut)?);
+        if let Some(at) = self.at {
+            return of(&Whole::of_png(&frame(app, path, at)?)?, &self.cut);
+        }
+        if let Some(page) = self.page {
+            return of(&asking.page(path, page)?, &self.cut);
         }
         match app.media.whole(path) {
+            // It is already cut when it comes back.
             Err(e) if e.is::<OnlyWebView>() => {
-                let OnlyWebView(svg) = e.downcast()?;
-                let what = drawings::What::svg(&svg, self.cut.clone());
-                let Drawing::Pixels(width, pixels) = app.drawings.get(what, ask, cancel)? else {
-                    bail!("This is another kind of file than expected.")
-                };
-                let picture = Whole::of_pixels(width, pixels)?;
-                task(export::View::new(export::Seen::Picture(&picture), &Cut::default())?)
+                of(&asking.svg(&e.downcast::<OnlyWebView>()?.0, self.cut.clone())?, &Cut::default())
             }
-            whole => task(export::View::new(export::Seen::Picture(&*whole?), &self.cut)?),
+            whole => of(&*whole?, &self.cut),
         }
     }
 }
@@ -800,7 +814,7 @@ pub enum Place {
     At(PathBuf),
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct Saved {
     #[serde(flatten)]
     summary: Summary,
@@ -810,28 +824,12 @@ pub struct Saved {
     listed: bool,
 }
 
-/// A part of a video or sound to be made from a file.
-#[derive(Clone, Deserialize)]
-pub struct Cutting {
-    name: Name,
-    #[serde(flatten)]
-    clip: Clip,
-}
-
-/// Writes pictures and parts of one file, with its tags.
+/// Makes new files from one, with its tags.
 #[tauri::command]
-pub async fn save(
-    app: AppHandle,
-    file: Known,
-    pictures: Vec<Wanted>,
-    clips: Vec<Cutting>,
-    place: Place,
-    ask: Channel<Ask>,
-) -> Reply<Saved> {
+pub async fn save(app: AppHandle, file: Known, wanted: Vec<Wanted>, place: Place, ask: Channel<Ask>) -> Reply<Saved> {
     run(app, move |app| {
         let original = file.path(app)?;
-        let contents = pictures.into_iter().map(Content::Picture).chain(clips.into_iter().map(Content::Clip));
-        save_all(app, contents.map(|c| (original.clone(), c)).collect(), &place, 1, &ask)
+        save_all(app, wanted.into_iter().map(|w| (original.clone(), w)).collect(), &place, &ask)
     })
     .await
 }
@@ -840,77 +838,88 @@ pub async fn save(
 #[derive(Deserialize)]
 pub struct Every {
     picture: Option<Wanted>,
-    video: Option<Cutting>,
-    sound: Option<Cutting>,
+    video: Option<Wanted>,
+    sound: Option<Wanted>,
+    document: Option<EachPage>,
 }
 
-/// A file that the web view offers to make, such as a page of a document.
+/// One picture of each page.
 #[derive(Deserialize)]
-pub struct Drawn {
-    /// What it is made from.
-    path: PathBuf,
-    name: Name,
-    /// For a picture. Otherwise, the web view makes a whole PDF.
-    format: Option<Format>,
-    /// For a JPG, up to 100.
+struct EachPage {
+    format: Format,
     quality: u8,
+    dpi: u32,
 }
 
-/// Writes these files, and what `every` says for the selected ones.
+impl EachPage {
+    fn picture(&self, number: u32) -> Wanted {
+        let seen = Seen { page: Some(Page { number, dpi: self.dpi }), ..Default::default() };
+        let content = Content::Picture { format: self.format, quality: self.quality, seen };
+        Wanted { name: Name::Added(format!("page {number}")), content }
+    }
+}
+
 #[tauri::command]
-pub async fn save_many(app: AppHandle, every: Every, drawn: Vec<Drawn>, place: Place, ask: Channel<Ask>) -> Reply<Saved> {
+pub async fn save_every(app: AppHandle, every: Every, place: Place, ask: Channel<Ask>) -> Reply<Saved> {
     run(app, move |app| {
-        let view = app.view();
-        let paths = |ids: Vec<Id>| ids.into_iter().filter_map(|id| view.library.path(id));
-        let chosen = view.chosen();
-        let mut files: Vec<_> = every.picture.map_or(vec![], |picture| {
-            let ids = view.library.shown_as(&chosen, |_, viewer| viewer == Viewer::Picture);
-            paths(ids).map(|path| (path, Content::Picture(picture.clone()))).collect()
-        });
-        for (clip, kind) in [(every.video, Kind::Video), (every.sound, Kind::Audio)] {
-            let Some(clip) = clip else { continue };
-            files.extend(paths(played(&view.library, &chosen, kind)).map(|path| (path, Content::Clip(clip.clone()))));
+        let (mut files, documents) = {
+            let chosen = Chosen::of(app);
+            let kinds: [(_, Fits); 3] = [(every.picture, is_picture), (every.video, is_video), (every.sound, is_sound)];
+            let mut files = vec![];
+            for (wanted, fits) in kinds {
+                let Some(wanted) = wanted else { continue };
+                files.extend(chosen.paths(fits).into_iter().map(|path| (path, wanted.clone())));
+            }
+            (files, if every.document.is_some() { chosen.paths(is_document) } else { vec![] })
+        };
+        if let (Some(page), false) = (every.document, documents.is_empty()) {
+            let Some(counts) = count_pages(app, &documents, &ask)? else {
+                return Ok(Saved { summary: Summary { cancelled: true, ..Default::default() }, ..Default::default() });
+            };
+            let pages = |(path, count): (PathBuf, u32)| (1..=count).map(move |number| (path.clone(), number));
+            files.extend(documents.into_iter().zip(counts).flat_map(pages).map(|(path, number)| (path, page.picture(number))));
         }
-        let drawn = drawn.into_iter().enumerate().map(|(nth, d)| {
-            ensure!(view.library.find(&d.path).is_some(), "{} is no longer in the list.", file_name(&d.path));
-            Ok((d.path.clone(), Content::Drawn(d, nth)))
-        });
-        let files = files.into_iter().map(Ok).chain(drawn).collect::<Result<_>>()?;
-        drop(view);
-        // The disk would hardly be faster with more.
-        let at_once = thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        save_all(app, files, &place, at_once, &ask)
+        save_all(app, files, &place, &ask)
     })
     .await
 }
 
-/// What a new file gets.
-enum Content {
-    Picture(Wanted),
-    Clip(Cutting),
-    Drawn(Drawn, usize),
+/// How many pages each of these has, or nothing if the user has had enough.
+fn count_pages(app: &App, documents: &[PathBuf], ask: &Channel<Ask>) -> Result<Option<Vec<u32>>> {
+    app.work("Counting pages", |job| {
+        let asking = Asking { drawings: &app.drawings, ask, cancel: &job.cancel };
+        // One that cannot be opened says why when its first page is asked for.
+        let counts: Vec<_> = documents.iter().map(|_| AtomicU32::new(1)).collect();
+        let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let count = || loop {
+            let at = next.fetch_add(1, Relaxed);
+            let Some(path) = documents.get(at).filter(|_| !job.cancel.load(Relaxed)) else { break };
+            if let Ok(pages) = asking.count(path) {
+                counts[at].store(pages, Relaxed);
+            }
+            job.progress(done.fetch_add(1, Relaxed) + 1, documents.len());
+        };
+        thread::scope(|scope| (0..at_once()).for_each(|_| drop(scope.spawn(count))));
+        Ok((!job.cancel.load(Relaxed)).then(|| counts.into_iter().map(AtomicU32::into_inner).collect()))
+    })
 }
 
-impl Content {
-    fn name(&self) -> (&Name, &'static str) {
-        match self {
-            Content::Picture(p) => (&p.name, p.format.extension()),
-            Content::Clip(c) => (&c.name, c.clip.format.extension()),
-            Content::Drawn(d, ..) => (&d.name, d.format.map_or("pdf", Format::extension)),
-        }
-    }
+/// How many files are written together. The disk would hardly be faster with more.
+fn at_once() -> usize {
+    thread::available_parallelism().map_or(1, |n| n.get().min(4))
 }
 
-fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: usize, ask: &Channel<Ask>) -> Result<Saved> {
+fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, ask: &Channel<Ask>) -> Result<Saved> {
     let library = app.view().library.clone();
     let folder = match place {
         Place::Beside => None,
         Place::Exports => Some(library.root().join("Exports")),
         Place::At(folder) => Some(folder.clone()),
     };
-    let new = |(original, content): &(PathBuf, Content)| {
-        let (name, extension) = content.name();
-        New { original: original.clone(), name: name.clone(), extension }
+    let new = |(original, wanted): &(PathBuf, Wanted)| New {
+        original: original.clone(),
+        name: wanted.name.clone(),
+        extension: wanted.content.extension(),
     };
     let mut units = create::plan(&library, &files.iter().map(new).collect::<Vec<_>>(), folder.as_deref())?;
     drop(library);
@@ -920,46 +929,35 @@ fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: u
     };
     let there = folder.map_or(String::new(), |f| format!(" in {}", file_name(&f)));
     app.work(&format!("Saving {what}"), |job| {
-        let (done, turns) = (AtomicUsize::new(0), export::Turns::default());
-        // One already keeps every core busy.
-        let clips = Mutex::new(());
+        let asking = Asking { drawings: &app.drawings, ask, cancel: &job.cancel };
+        let (done, turns, videos) = (AtomicUsize::new(0), export::Turns::default(), Mutex::new(()));
         let write = |at: usize, to: &Path| {
-            let (original, content) = &files[at];
+            let (original, wanted) = &files[at];
             let share = |share| {
                 ensure!(!job.cancel.load(Relaxed), "Cancelled.");
                 job.part(done.load(Relaxed), files.len(), share);
                 Ok(())
             };
-            let progress = |rows, all| share(rows as f64 / all as f64);
-            let mut out = BufWriter::new(File::options().write(true).open(to)?);
-            match content {
-                Content::Clip(c) => {
-                    drop(out);
-                    let _turn = clips.lock().unwrap();
+            match &wanted.content {
+                Content::Picture { format, quality, seen } => {
+                    // Layers are only read where they are being drawn.
+                    let _turn = seen.looks.is_none().then(|| turns.wait_for(original));
+                    let progress = |rows, all| share(rows as f64 / all as f64);
+                    let mut out = BufWriter::new(File::options().write(true).open(to)?);
+                    seen.of(app, original, asking, |view| view.write(*format, *quality, &mut out, &progress))?;
+                    out.flush()?;
+                }
+                Content::Pages { pages } => {
                     share(0.0)?;
-                    clip::save(&player::program(&app.handle)?, original, &c.clip, to, &share)?;
-                    done.fetch_add(1, Relaxed);
-                    return Ok(());
+                    std::fs::write(to, asking.pages(original, pages.clone())?)?;
                 }
-                Content::Picture(p) => {
-                    let _turn = turns.wait_for(original);
-                    let write = |view: export::View| view.write(p.format, p.quality, &mut out, &progress);
-                    p.seen.of(app, original, ask, &job.cancel, write)?;
-                }
-                Content::Drawn(d, nth) => {
-                    progress(0, 1)?;
-                    match (app.drawings.get(drawings::What::Offered { nth: *nth }, ask, &job.cancel)?, d.format) {
-                        (Drawing::Pixels(width, pixels), Some(format)) => {
-                            let picture = Whole::of_pixels(width, pixels)?;
-                            let view = export::View::new(export::Seen::Picture(&picture), &Cut::default())?;
-                            view.write(format, d.quality, &mut out, &progress)?;
-                        }
-                        (Drawing::File(bytes), None) => out.write_all(&bytes)?,
-                        _ => bail!("This is another kind of file than expected."),
-                    }
+                Content::Clip(clip) => {
+                    // One video already keeps every core busy.
+                    let _turn = clip.format.has_picture().then(|| videos.lock().unwrap());
+                    share(0.0)?;
+                    clip::save(&player::program(&app.handle)?, original, clip, to, &share)?;
                 }
             }
-            out.flush()?;
             done.fetch_add(1, Relaxed);
             Ok(())
         };
@@ -968,12 +966,55 @@ fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: u
             &what,
             |what| format!("Saved {what}{there}"),
             &mut units,
-            |units, id| create::run(units, at_once, &job.cancel, write, |at, n, step| app.store().note_step(id, at, n, step)),
+            |units, id| create::run(units, at_once(), &job.cancel, write, |at, n, step| app.store().note_step(id, at, n, step)),
         )?;
         let path = units.iter().filter_map(|u| u.made.as_ref()).map(|(_, path)| path).find(|path| path.exists());
         let listed = path.is_some_and(|p| app.view().library.find(p).is_some());
         Ok(Saved { summary, path: path.map(|p| p.to_string_lossy().into_owned()), listed })
     })
+}
+
+/// The selected files, which can be exported in different ways.
+struct Chosen {
+    library: Arc<Library>,
+    ids: Vec<Id>,
+}
+
+type Fits = fn(formats::Format) -> bool;
+
+fn is_picture(format: formats::Format) -> bool {
+    format.viewer == Viewer::Picture
+}
+
+fn is_layered(format: formats::Format) -> bool {
+    format.nature == Nature::Layers
+}
+
+fn is_document(format: formats::Format) -> bool {
+    format.viewer == Viewer::Pdf
+}
+
+fn is_video(format: formats::Format) -> bool {
+    format.viewer == Viewer::Player && format.kind == Kind::Video
+}
+
+fn is_sound(format: formats::Format) -> bool {
+    format.viewer == Viewer::Player && format.kind == Kind::Audio
+}
+
+impl Chosen {
+    fn of(app: &App) -> Self {
+        let view = app.view();
+        Chosen { ids: view.chosen(), library: view.library.clone() }
+    }
+
+    fn paths(&self, fits: Fits) -> Vec<PathBuf> {
+        self.library.of_format(&self.ids, fits).into_iter().filter_map(|id| self.library.path(id)).collect()
+    }
+
+    fn count(&self, fits: Fits) -> usize {
+        self.library.of_format(&self.ids, fits).len()
+    }
 }
 
 /// What of the selected files can be exported.
@@ -990,32 +1031,16 @@ pub struct Counted {
 #[tauri::command]
 pub async fn count_selected(app: AppHandle) -> Reply<Counted> {
     run(app, |app| {
-        let view = app.view();
-        let chosen = view.chosen();
-        let pictures = view.library.shown_as(&chosen, |_, viewer| viewer == Viewer::Picture);
+        let chosen = Chosen::of(app);
+        // Parts of video and sound are made by the player.
+        let played = |fits| if player::program(&app.handle).is_ok() { chosen.count(fits) } else { 0 };
         Ok(Counted {
-            pictures: pictures.len(),
-            layered: pictures.iter().filter(|id| view.library.has_layers(**id)).count(),
-            videos: played(&view.library, &chosen, Kind::Video).len(),
-            sounds: played(&view.library, &chosen, Kind::Audio).len(),
-            documents: view.library.shown_as(&chosen, |_, viewer| viewer == Viewer::Pdf).len(),
+            pictures: chosen.count(is_picture),
+            layered: chosen.count(is_layered),
+            videos: played(is_video),
+            sounds: played(is_sound),
+            documents: chosen.count(is_document),
         })
-    })
-    .await
-}
-
-fn played(library: &Library, ids: &[Id], kind: Kind) -> Vec<Id> {
-    library.shown_as(ids, |k, viewer| viewer == Viewer::Player && k == kind)
-}
-
-/// The selected files that have pages.
-#[tauri::command]
-pub async fn selected_documents(app: AppHandle) -> Reply<Vec<String>> {
-    run(app, |app| {
-        let view = app.view();
-        let documents = view.library.shown_as(&view.chosen(), |_, viewer| viewer == Viewer::Pdf);
-        let paths = documents.into_iter().filter_map(|id| view.library.path(id));
-        Ok(paths.map(|path| path.to_string_lossy().into_owned()).collect())
     })
     .await
 }
@@ -1031,7 +1056,10 @@ pub fn deliver(app: State<App>, request: ipc::Request) -> Reply<()> {
                 Some(width) => Drawing::Pixels(width, bytes.clone()),
                 None => Drawing::File(bytes.clone()),
             }),
-            InvokeBody::Json(error) => Err(error["error"].as_str().unwrap_or("It cannot be drawn.").into()),
+            InvokeBody::Json(answer) => match answer["count"].as_u64() {
+                Some(count) => Ok(Drawing::Count(count as u32)),
+                None => Err(answer["error"].as_str().unwrap_or("It cannot be drawn.").into()),
+            },
         },
     );
     Ok(())
@@ -1048,34 +1076,22 @@ pub async fn copy(app: AppHandle, file: Known, seen: Seen, ask: Channel<Ask>) ->
                 job.part(0, 1, done as f64 / all as f64);
                 Ok(())
             };
-            let image = seen.of(app, &path, &ask, &job.cancel, |view| view.pixels(&progress))?;
-            to_clipboard(app, image.width() as usize, image.into_raw())
+            let asking = Asking { drawings: &app.drawings, ask: &ask, cancel: &job.cancel };
+            let picture = seen.of(app, &path, asking, |view| view.pixels(&progress))?;
+            let (width, height) = (picture.width() as usize, picture.height() as usize);
+            let mut clipboard = app.clipboard.lock().unwrap();
+            if clipboard.is_none() {
+                *clipboard = Some(arboard::Clipboard::new()?);
+            }
+            let image = arboard::ImageData { width, height, bytes: picture.into_raw().into() };
+            clipboard.as_mut().map_or(Ok(()), |c| c.set_image(image)).context("The picture could not be copied")
         })
     })
     .await
 }
 
-/// The same for the pixels of something that the web view has drawn.
-#[tauri::command]
-pub async fn copy_drawing(app: AppHandle, request: ipc::Request<'_>) -> Reply<()> {
-    let InvokeBody::Raw(pixels) = request.body() else { return Err("There is no picture.".into()) };
-    let (width, pixels) = (header(&request, "width").unwrap_or(0), pixels.clone());
-    run(app, move |app| to_clipboard(app, width, pixels)).await
-}
-
 fn header(request: &ipc::Request, name: &str) -> Option<usize> {
     request.headers().get(name)?.to_str().ok()?.parse().ok()
-}
-
-fn to_clipboard(app: &App, width: usize, pixels: Vec<u8>) -> Result<()> {
-    let height = pixels.len() / 4 / width.max(1);
-    ensure!(width * height > 0 && width * height * 4 == pixels.len(), "There is no picture.");
-    let mut clipboard = app.clipboard.lock().unwrap();
-    if clipboard.is_none() {
-        *clipboard = Some(arboard::Clipboard::new()?);
-    }
-    let image = arboard::ImageData { width, height, bytes: pixels.into() };
-    clipboard.as_mut().map_or(Ok(()), |c| c.set_image(image)).context("The picture could not be copied")
 }
 
 #[tauri::command]

@@ -1,8 +1,7 @@
 /** What the Export panel offers, and what the new files are called. */
 
-import type { Format, Place } from './api'
+import type { Format, Nature, Place } from './api'
 import { extension, folderName } from './format'
-import type { Paper } from './pdf'
 
 export type Shape = 'whole' | 'free' | '1:1' | '16:9' | '4:5'
 
@@ -20,7 +19,10 @@ export const FORMATS: [Format, string][] = [
   ['webp', 'WebP']
 ]
 
-export const PAPERS: [Paper['format'], string][] = [
+/** What pages of a document can become. */
+export type Paper = 'pdf' | 'png' | 'jpg'
+
+export const PAPERS: [Paper, string][] = [
   ['pdf', 'PDF'],
   ['png', 'PNG'],
   ['jpg', 'JPG']
@@ -70,14 +72,12 @@ export function ratio(shape: Shape): number | null {
   return width && height ? width / height : null
 }
 
-const photo = /^(jpe?g|jfif|hei[cf]|avif|jp2|j2k|dng|n[er][fw]|cr[23]|arw|sr2|pef|rw2|orf|raf|srw)$/
-
 /** Photos are far smaller as JPG. Others can have sharp edges, or areas that are transparent. */
-export const usualFormat = (name: string): Format => (photo.test(extension(name)) ? 'jpg' : 'png')
+export const usualFormat = (nature: Nature): Format => (nature === 'photo' ? 'jpg' : 'png')
 
 /** Sizes to choose from. Drawings stay sharp when they get larger. */
-export const shares = (name: string): [number, string][] =>
-  extension(name) === 'svg'
+export const shares = (nature: Nature): [number, string][] =>
+  nature === 'drawing'
     ? [1, 2, 4, 8, 16].map((by) => [by, by === 1 ? 'As it is' : `${by} times`])
     : [
         [1, 'Full'],
@@ -103,11 +103,10 @@ export function newName(original: string, added: string, place: Place): string {
   return more ? `${stem} - ${more}` : stem
 }
 
-export function hint(name: string, format: Format): string {
-  const kind = extension(name)
-  if (kind === 'gif') return 'Only the first picture, without movement.'
+export function hint(nature: Nature, format: Format): string {
+  if (nature === 'animation') return 'Only the first picture, without movement.'
   if (format === 'webp') return 'Smaller than PNG, and nothing is lost.'
-  if (format === 'jpg' && !photo.test(kind)) return 'Empty areas turn white in a JPG.'
+  if (format === 'jpg' && nature !== 'photo') return 'Empty areas turn white in a JPG.'
   return ''
 }
 

@@ -134,7 +134,7 @@ impl World {
         self.store.finish_operation(id, &[]).unwrap();
         let made: Vec<_> = units.into_iter().filter_map(|u| u.made).collect();
         let made: Vec<_> = made.into_iter().filter_map(|(from, to)| Some((self.library.find(&from)?, to))).collect();
-        self.library.insert(&made, &mut Filter::default());
+        self.library.insert(&made);
         id
     }
 
@@ -683,31 +683,32 @@ fn what_goes_wrong_while_saving_leaves_nothing_behind() {
 #[test]
 fn files_come_and_go_in_a_filtered_list() {
     let mut w = World::new(&["a.jpg", "b.jpg", "c.gif", "d.jpg"]);
-    let mut filter = Filter { text: "jpg".into(), only: Some([0, 2, 3].into()), ..Default::default() };
-    w.library.set_filter(&filter);
+    w.library.set_filter(Filter { text: "jpg".into(), only: Some([0, 2, 3].into()), ..Default::default() });
     assert_eq!(w.listed(), ["a.jpg", "d.jpg"]);
     let at = |name: &str| w.root.join(name);
     let new = [(3, at("e.jpg")), (0, at("f.jpg")), (0, at("g.png")), (1, at("h.jpg"))];
-    let shift = w.library.insert(&new, &mut filter);
+    let shift = w.library.insert(&new);
     assert_eq!([0, 1, 2, 3].map(|id| shift.now(id)), [Some(0), Some(3), Some(5), Some(6)]);
     assert_eq!(w.listed(), ["a.jpg", "f.jpg", "d.jpg", "e.jpg"], "h.jpg was made from one without the tag");
-    assert_eq!(w.library.find(&at("d.jpg")), Some(6));
-
-    // What gets tags stays in a list of untagged files, until the list is made again.
-    let mut untagged = Filter { tagged: Some(false), ..Default::default() };
-    w.library.set_filter(&untagged);
-    w.library.set(0, mark::TAGGED, true);
-    let shift = w.library.insert(&[(0, at("犬.png"))], &mut untagged);
-    assert_eq!(w.listed()[..3], ["a.jpg", "犬.png", "f.jpg"]);
-    w.library.remove(&[shift.now(0).unwrap() + 1], &mut untagged);
-    assert_eq!(w.listed()[..2], ["a.jpg", "f.jpg"]);
-    w.library.set_filter(&filter);
-
-    let shift = w.library.remove(&[1, 2, 7], &mut filter);
+    let shift = w.library.remove(&[1, 2, 7]);
     assert_eq!([0, 1, 2, 3, 6, 7].map(|id| shift.now(id)), [Some(0), None, None, Some(1), Some(4), None]);
     assert_eq!(w.listed(), ["a.jpg", "d.jpg"]);
-    w.library.set_filter(&Filter::default());
-    assert_eq!(w.listed(), ["a.jpg", "b.jpg", "h.jpg", "c.gif", "d.jpg"]);
+    w.library.insert(&[(1, at("i.jpg")), (3, at("j.jpg"))]);
+    assert_eq!(w.listed(), ["a.jpg", "j.jpg", "d.jpg"], "j.jpg was made from c.gif, which has the tag");
+
+    // What gets tags stays in a list of untagged files, until the list is made again.
+    w.library.set_filter(Filter { tagged: Some(false), ..Default::default() });
+    w.library.set(6, mark::TAGGED, true);
+    w.library.insert(&[(0, at("犬.png"))]);
+    assert_eq!(w.listed(), ["a.jpg", "犬.png", "b.jpg", "i.jpg", "h.jpg", "c.gif", "j.jpg", "d.jpg"]);
+    let shift = w.library.remove(&[1]);
+    assert_eq!(shift.now(7), Some(6));
+    w.library.set_filter(Filter::default());
+    let listed = w.listed();
+    assert_eq!(listed, ["a.jpg", "b.jpg", "i.jpg", "h.jpg", "c.gif", "j.jpg", "d.jpg"]);
+    for (id, name) in listed.iter().enumerate() {
+        assert_eq!(w.library.sharing(&at(name)), [id as u32]);
+    }
 }
 
 #[test]

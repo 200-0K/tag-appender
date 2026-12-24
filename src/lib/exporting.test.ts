@@ -2,8 +2,10 @@ import { expect, test } from 'vitest'
 import { hint, longest, newName, placeName, ratio, shares, sized, usualFormat } from './exporting'
 
 test('photos are saved as JPG, others keep every pixel', () => {
-  expect(['a.JPG', 'a.heic', 'a.nef', 'a.CR3', 'a.nrw'].map(usualFormat)).toEqual(Array(5).fill('jpg'))
-  expect(['a.psd', 'a.png', 'a.svg', 'a.webp', 'jpg'].map(usualFormat)).toEqual(Array(5).fill('png'))
+  expect(usualFormat('photo')).toBe('jpg')
+  expect((['plain', 'drawing', 'animation', 'layers'] as const).map(usualFormat)).toEqual(
+    Array(4).fill('png')
+  )
 })
 
 test('a shape has proportions, or none', () => {
@@ -23,8 +25,8 @@ test('sizes', () => {
   expect(sized(4032, 3024, 2016)).toEqual([2016, 1512])
   expect(sized(3000, 1, 750)).toEqual([750, 1])
   expect(longest(1, 1, 1 / 4)).toBe(1)
-  expect(shares('a.svg').at(-1)).toEqual([16, '16 times'])
-  expect(shares('a.jpg').map(([share]) => share)).toEqual([1, 0.5, 0.25])
+  expect(shares('drawing').at(-1)).toEqual([16, '16 times'])
+  expect(shares('photo').map(([share]) => share)).toEqual([1, 0.5, 0.25])
 })
 
 test('names', () => {
@@ -36,7 +38,7 @@ test('names', () => {
 })
 
 test('says what gets lost', () => {
-  expect(hint('a.psd', 'jpg')).toBe('Empty areas turn white in a JPG.')
-  expect(hint('a.jpg', 'jpg')).toBe('')
-  expect(hint('a.gif', 'webp')).toBe('Only the first picture, without movement.')
+  expect(hint('layers', 'jpg')).toBe('Empty areas turn white in a JPG.')
+  expect(hint('photo', 'jpg')).toBe('')
+  expect(hint('animation', 'webp')).toBe('Only the first picture, without movement.')
 })

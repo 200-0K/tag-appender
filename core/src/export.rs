@@ -1,6 +1,6 @@
 //! Writes what is seen of a file as a picture of its own.
 
-use crate::preview::layers::{Area, Layers, Look};
+use crate::preview::layers::{Area, Layers};
 use crate::preview::{self, within, Shrinking, Size, Whole};
 use anyhow::{ensure, Context, Result};
 use image::codecs::webp::WebPEncoder;
@@ -83,7 +83,7 @@ impl Format {
 pub enum Seen<'a> {
     Picture(&'a Whole),
     /// Drawn from the layers of a Photoshop file.
-    Layers(&'a Layers, &'a [Look]),
+    Layers(&'a Layers, &'a [u8]),
 }
 
 impl Seen<'_> {
@@ -174,10 +174,7 @@ impl<'a> View<'a> {
         let count = count.min(self.at.1 + self.area.1 - top);
         match self.seen {
             Seen::Picture(whole) => whole.part((left, top), (width, count)),
-            Seen::Layers(layers, looks) => {
-                let [left, top, right, bottom] = [left, top, left + width, top + count].map(|side| side as i32);
-                layers.draw(looks, Area { left, top, right, bottom })
-            }
+            Seen::Layers(layers, looks) => layers.draw(looks, Area::new((left, top), (width, count))),
         }
     }
 

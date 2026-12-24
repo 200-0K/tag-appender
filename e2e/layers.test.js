@@ -224,7 +224,7 @@ describe('layers', () => {
         return first && [first.width, ...first.getContext('2d').getImageData(0, 0, 1, 1).data]
       })
     const found = await app.until(part, 'a part of the picture')
-    assert.equal(found[0], 512)
+    assert.equal(found[0], 2048)
     assert.ok(String(found.slice(1)) === String(sun) || found[4] === 0, String(found))
     await app.click('.stage .picture')
   })

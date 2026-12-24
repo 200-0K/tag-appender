@@ -5,7 +5,6 @@
   import { app } from '../lib/app.svelte'
   import { exporting } from '../lib/exporting.svelte'
   import { day, extension, moment, number, size } from '../lib/format'
-  import { hasLayers } from '../lib/layers'
   import { layers } from '../lib/layers.svelte'
   import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
@@ -28,7 +27,7 @@
 
   // Not from the file itself, which is another object after every step.
   const path = $derived(file?.path ?? '')
-  const layered = $derived(!!file && hasLayers(file) && failed === null)
+  const layered = $derived(file?.nature === 'layers' && failed === null)
   const looks = $derived(layered ? layers.numbers(path) : null)
   let [width, height] = $state([0, 0])
   const screen = $derived([width, height].map((side) => Math.round(side * devicePixelRatio)) as Size)
@@ -42,6 +41,12 @@
         screen
       )
   })
+
+  function onsize({ width, height }: { width: number; height: number }) {
+    if (file) app.measured = { path: file.path, width, height }
+  }
+
+  const onproblem = (path: string, text: string) => (problem = { path, text })
 
   function openMenu(e: MouseEvent) {
     const target = e.target as HTMLElement
@@ -143,8 +148,8 @@
           {screen}
           {looks}
           checks={layered}
-          onsize={(s) => (app.measured = { path: file.path, width: s.width, height: s.height })}
-          onproblem={(path, text) => (problem = { path, text })}
+          {onsize}
+          {onproblem}
           onlayers={(error) => {
             layers.forget()
             app.fail(error)
@@ -154,22 +159,14 @@
           <Crop area={exporting.area} of={exporting.size} place={[width, height]} />
         {/if}
       {:else if file.viewer === 'player' && app.boot.player}
-        <Player
-          {file}
-          onsize={(s) => (app.measured = { path: file.path, width: s.width, height: s.height })}
-          onproblem={(path, text) => (problem = { path, text })}
-        />
+        <Player {file} {onsize} {onproblem} />
       {:else if file.viewer === 'player'}
         {#key file.path}
-          <WebPlayer
-            {file}
-            onsize={(s) => (app.measured = { path: file.path, width: s.width, height: s.height })}
-            onproblem={(path, text) => (problem = { path, text })}
-          />
+          <WebPlayer {file} {onsize} {onproblem} />
         {/key}
       {:else if file.viewer === 'pdf'}
         {#key file.path}
-          <Pdf {file} onproblem={(path, text) => (problem = { path, text })} />
+          <Pdf {file} {onproblem} />
         {/key}
       {:else if file.viewer === 'text'}
         <Text {file} />

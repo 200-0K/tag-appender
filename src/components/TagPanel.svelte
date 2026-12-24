@@ -236,7 +236,7 @@
   </div>
 {/snippet}
 
-<aside>
+<aside class="side-panel">
   <div class="head">
     <button
       class="text-button title"
@@ -437,14 +437,6 @@
 {/if}
 
 <style>
-  aside {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    border-left: 1px solid var(--line);
-    background: var(--panel);
-  }
   .head {
     display: flex;
     align-items: center;
@@ -632,12 +624,6 @@
     flex: none;
     padding: 10px 12px 12px;
     border-top: 1px solid var(--line);
-  }
-  .foot :global(.sum) {
-    min-height: 17px;
-    color: var(--mute);
-    font-size: 12px;
-    text-align: center;
   }
   .edit {
     display: grid;

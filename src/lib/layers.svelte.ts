@@ -1,15 +1,21 @@
 /** The layers of the Photoshop file on screen, and how the user wants to see them. The file itself never changes. */
 
 import { api, type LayerRow, type Row, type Size } from './api'
-import { change, listed, numbers, only, pick, same, type Look, type Picks } from './layers'
+import {
+  change,
+  listed,
+  note,
+  numbers,
+  only,
+  pick,
+  same,
+  type Changed,
+  type Look,
+  type Picks,
+  type View
+} from './layers'
 
 const NONE: Picks = new Set()
-
-/** The layers of a file and how the user wants to see them. */
-export interface Changed {
-  rows: readonly LayerRow[]
-  looks: readonly Look[]
-}
 
 class Layers {
   /** The file they belong to. */
@@ -30,6 +36,14 @@ class Layers {
   /** Nothing if the user has not changed how this file is seen. */
   changed(path: string): Changed | null {
     return this.#changed.get(path) ?? null
+  }
+
+  view(path: string | null): View {
+    const changed = path === null ? null : this.changed(path)
+    const known = path !== null && path === this.path
+    const { rows, looks } = changed ?? (known ? this : { rows: [], looks: [] })
+    const drawn = changed !== null || (known && !this.finished)
+    return { known, changed: changed !== null, drawn, rows, looks, note: drawn ? note(rows, looks) : null }
   }
 
   /** What it takes to draw a file as the user wants to see it, or nothing if that is how it was saved. */

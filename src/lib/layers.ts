@@ -1,6 +1,6 @@
 /** The rules for showing and hiding the layers of a Photoshop file. A layer is known by its number in the file. */
 
-import type { LayerRow, Row } from './api'
+import type { LayerRow } from './api'
 
 export interface Look {
   readonly visible: boolean
@@ -9,7 +9,23 @@ export interface Look {
 }
 export type Picks = ReadonlySet<number>
 
-export const hasLayers = (file: Row) => /\.ps[bd]$/i.test(file.name)
+/** The layers of a file and how the user wants to see them. */
+export interface Changed {
+  rows: readonly LayerRow[]
+  looks: readonly Look[]
+}
+
+/** How a file is seen. */
+export interface View extends Changed {
+  /** Whether its layers have been read. */
+  known: boolean
+  /** Whether the user has changed which ones are seen. */
+  changed: boolean
+  /** Whether it is drawn here instead of showing Photoshop's own picture. */
+  drawn: boolean
+  /** What is missing then. */
+  note: string | null
+}
 
 export const percent = (opacity: number) => Math.round((opacity / 255) * 100)
 export const fromPercent = (percent: number) => Math.round((percent / 100) * 255)

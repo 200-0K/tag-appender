@@ -34,7 +34,7 @@ struct Listening {
 
 impl Waves {
     /// Lets go of a file.
-    pub fn stop(&self, mut fits: impl FnMut(&Path) -> bool) {
+    pub fn stop(&self, fits: impl FnOnce(&Path) -> bool) {
         let mut now = self.0.lock().unwrap();
         if now.as_ref().is_some_and(|l| fits(&l.path)) {
             *now = None;
@@ -95,7 +95,7 @@ impl Waves {
             id
         };
         let (part, start) = if all { (duration / COUNT as f64, 0.0) } else { (PART, START) };
-        let mut heard = Heard { part, start, ..Default::default() };
+        let mut heard = Heard::new(part, start);
         let mut from = File::open(&sound.0).context("The sound is gone")?;
         loop {
             thread::sleep(Duration::from_millis(50));
@@ -121,7 +121,7 @@ impl Waves {
             }
             let is_stuck = started.elapsed() > Duration::from_millis(1500) && heard.samples < (2.0 * part * RATE) as usize;
             if is_stuck && !all && !with_picture {
-                self.stop(|p| p == path);
+                self.stop(|now| now == path);
                 return Ok(false);
             }
         }
@@ -138,7 +138,6 @@ fn parts(path: &str, duration: f64) -> String {
     list
 }
 
-#[derive(Default)]
 struct Heard {
     /// How many seconds belong together.
     part: f64,
@@ -152,6 +151,10 @@ struct Heard {
 }
 
 impl Heard {
+    fn new(part: f64, start: f64) -> Self {
+        Heard { part, start, samples: 0, sums: vec![(0.0, 0); COUNT], rest: None }
+    }
+
     fn more(&mut self, bytes: &[u8]) {
         let mut bytes = self.rest.take().into_iter().chain(bytes.iter().copied());
         while let Some(low) = bytes.next() {
@@ -166,16 +169,13 @@ impl Heard {
             if at >= COUNT || time.fract() < self.start {
                 continue;
             }
-            if at >= self.sums.len() {
-                self.sums.resize(at + 1, (0.0, 0));
-            }
             let value = f64::from(i16::from_le_bytes([low, high])) / 32768.0;
             self.sums[at].0 += value * value;
             self.sums[at].1 += 1;
         }
     }
 
-    /// The root makes quiet sounds visible beside loud ones.
+    /// Silent where nothing was heard yet. The root makes quiet sounds visible beside loud ones.
     fn levels(&self) -> Vec<u8> {
         let level = |&(sum, count): &(f64, u32)| (sum / f64::from(count.max(1))).sqrt().sqrt();
         self.sums.iter().map(|sum| (level(sum) * 255.0).round() as u8).collect()
@@ -188,21 +188,21 @@ mod tests {
 
     #[test]
     fn hears_what_is_loud() {
-        let mut heard = Heard { part: 1.0 / RATE * 100.0, ..Default::default() };
+        let mut heard = Heard::new(100.0 / RATE, 0.0);
         let quiet = [0i16; 100].iter().flat_map(|v| v.to_le_bytes());
         let loud = [32767i16, -32768].repeat(50).into_iter().flat_map(|v| v.to_le_bytes());
         let bytes: Vec<u8> = quiet.chain(loud).collect();
         // It arrives in pieces that can end anywhere.
         bytes.chunks(77).for_each(|c| heard.more(c));
-        assert_eq!(heard.levels(), [0, 255]);
+        assert_eq!(heard.levels()[..3], [0, 255, 0]);
     }
 
     #[test]
     fn the_start_after_a_jump_does_not_count() {
-        let mut heard = Heard { part: 100.0 / RATE, start: 0.5, ..Default::default() };
+        let mut heard = Heard::new(100.0 / RATE, 0.5);
         let part = [[0i16; 50], [32767; 50]].concat().into_iter().flat_map(|v| v.to_le_bytes());
         heard.more(&part.clone().chain(part).collect::<Vec<u8>>());
-        assert_eq!(heard.levels(), [255, 255]);
+        assert_eq!(heard.levels()[..3], [255, 255, 0]);
     }
 
     /// Runs against a real mpv when one is given: MPV=/usr/bin/mpv.
@@ -225,7 +225,6 @@ mod tests {
         let tell = |levels| *last.lock().unwrap() = levels;
         let is_loud = || {
             let levels = last.lock().unwrap();
-            assert!(levels.len().abs_diff(COUNT) < 4, "{}", levels.len());
             (0..16).map(|at| levels[at * 16 + 8] > 100).collect::<Vec<bool>>()
         };
         for (all, with_picture) in [(true, false), (false, false), (false, true)] {

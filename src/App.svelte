@@ -11,7 +11,6 @@
   import { app } from './lib/app.svelte'
   import { exporting } from './lib/exporting.svelte'
   import { keyName } from './lib/keys'
-  import { hasLayers } from './lib/layers'
 
   /** There the system draws its own buttons over the header. */
   const mac = navigator.userAgent.includes('Mac')
@@ -52,13 +51,14 @@
       l: app.toggleList,
       o: () => app.openFile(),
       t: () => field('tags')?.focus(),
-      y: () => !app.grid && app.focus.file && hasLayers(app.focus.file) && app.toggleLayers()
+      y: () => !app.grid && app.focus.file?.nature === 'layers' && app.toggleLayers()
     }
     const { target: file } = app
-    const [seen, [quick]] = file ? [app.seenOf(file), app.quick(file)] : [null, []]
+    const seen = exporting.open ? exporting.seen : file && app.seenOf(file)
+    const [quick] = file ? app.quick(file) : []
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),
-      c: () => file && seen && app.copy(file, exporting.open ? exporting.seen : seen),
+      c: () => file && seen && app.copy(file, seen),
       Delete: clearHistory,
       // The delete key of a Mac.
       Backspace: clearHistory,

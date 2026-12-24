@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -231,12 +232,7 @@ impl Group {
                 let path = loop {
                     let path = numbered(&member.path, number);
                     number += 1;
-                    let key = key_of(&path);
-                    if library.sharing(&path).is_empty()
-                        && !tagfile::path_for(&path).exists()
-                        && !path.exists()
-                        && used.insert(key)
-                    {
+                    if is_free(library, &path) && used.insert(key_of(&path)) {
                         break path;
                     }
                 };
@@ -405,25 +401,36 @@ fn sorted(tags: &[String]) -> Vec<String> {
     tags
 }
 
-/// The longest name of a file that systems allow.
-pub(crate) const LONGEST_NAME: usize = 255;
+/// Whether a new file can have this path. One with the same name and another ending would share its tag file.
+pub(crate) fn is_free(library: &Library, path: &Path) -> bool {
+    library.sharing(path).is_empty() && !path.exists() && !tagfile::path_for(path).exists()
+}
 
-/// `cat.jpg` -> `cat (2).jpg`. The end of a very long name makes room for the number, and for the name of the tag file.
+/// `cat.jpg` -> `cat (2).jpg`
 pub(crate) fn numbered(path: &Path, n: u32) -> PathBuf {
-    let name = path.file_name().unwrap_or_default();
-    let (stem, ext) = split_name(name.as_encoded_bytes());
-    let number = format!(" ({n})");
-    let room = LONGEST_NAME.saturating_sub(number.len() + ".".len() + ext.len().max("txt".len()));
-    let mut new = match std::str::from_utf8(stem) {
-        Ok(stem) => shortened(stem, room).into(),
+    let (stem, ext) = split_name(path.file_name().unwrap_or_default().as_encoded_bytes());
+    path.with_file_name(name_with(stem, &format!(" ({n})"), ext))
+}
+
+/// A name with something added before its ending. The end of a very long one makes room for that.
+pub(crate) fn name_with(stem: &[u8], added: &str, ext: &[u8]) -> OsString {
+    let length = if cfg!(windows) { added.encode_utf16().count() } else { added.len() };
+    let mut name: OsString = match std::str::from_utf8(stem) {
+        Ok(stem) => shortened(stem, room(ext).saturating_sub(length)).into(),
         Err(_) => name_from_bytes(stem),
     };
-    new.push(number);
+    name.push(added);
     if !ext.is_empty() {
-        new.push(".");
-        new.push(name_from_bytes(ext));
+        name.push(".");
+        name.push(name_from_bytes(ext));
     }
-    path.with_file_name(new)
+    name
+}
+
+/// How long a name can be before its ending, so that the one of the tag file fits too.
+pub(crate) fn room(ext: &[u8]) -> usize {
+    const LONGEST: usize = 255;
+    LONGEST.saturating_sub(".".len() + ext.len().max("txt".len()))
 }
 
 /// The start of a text that takes no more than `room`. Windows counts in UTF-16, the others in bytes.
@@ -783,9 +790,6 @@ fn replace_text(path: &Path, from: &str, to: &str) -> Result<()> {
 }
 
 fn make_folder(path: &Path) -> Result<()> {
-    if path.is_dir() {
-        return Ok(());
-    }
     fs::create_dir(path)
         .or_else(|e| if path.is_dir() { Ok(()) } else { Err(e) })
         .with_context(|| format!("Could not make the folder {}", path.display()))

@@ -25,8 +25,9 @@ use zipped::Zipped;
 
 pub use screen::OnScreen;
 
-/// Rows that are drawn at once.
-const STRIP: i32 = 64;
+/// Rows that are drawn at once, or more if they are zipped, because it takes longer to get to them.
+const STRIP: usize = 64;
+const LONG_STRIP: usize = 256;
 /// Photoshop has 10 levels of groups at most. Damaged files must not use up the stack.
 const DEEPEST: usize = 64;
 
@@ -39,6 +40,12 @@ pub struct Area {
 }
 
 impl Area {
+    pub fn new((left, top): Size, (width, height): Size) -> Self {
+        let side = |at: u32| at.min(i32::MAX as u32) as i32;
+        let (right, bottom) = (left.saturating_add(width), top.saturating_add(height));
+        Area { left: side(left), top: side(top), right: side(right), bottom: side(bottom) }
+    }
+
     fn width(&self) -> usize {
         (self.right as i64 - self.left as i64).max(0) as usize
     }
@@ -132,20 +139,6 @@ impl Layer {
     }
 }
 
-/// How a layer is to be drawn.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Look {
-    pub visible: bool,
-    pub opacity: u8,
-}
-
-/// From 0, which is hidden, to 255.
-impl From<u8> for Look {
-    fn from(opacity: u8) -> Self {
-        Look { visible: opacity > 0, opacity }
-    }
-}
-
 #[derive(Debug)]
 pub struct Layers {
     path: PathBuf,
@@ -163,6 +156,7 @@ pub struct Layers {
 }
 
 /// Colours and how much they cover, for every pixel of an area.
+#[derive(Clone)]
 struct Pixels {
     area: Area,
     colours: Vec<[f32; 4]>,
@@ -172,10 +166,6 @@ struct Pixels {
 impl Pixels {
     fn clear(area: Area) -> Self {
         Pixels { area, colours: vec![[0.0; 4]; area.pixels()], alpha: vec![0.0; area.pixels()] }
-    }
-
-    fn copy(&self) -> Self {
-        Pixels { area: self.area, colours: self.colours.clone(), alpha: self.alpha.clone() }
     }
 
     fn part(&self, area: Area) -> Self {
@@ -241,17 +231,25 @@ impl Layers {
         Ok(Full { all: self, file })
     }
 
-    /// How the layers look in the file.
-    pub fn looks(&self) -> Vec<Look> {
-        self.layers.iter().map(|l| Look { visible: l.visible, opacity: l.opacity }).collect()
+    /// How the layers look in the file: how opaque each one is, and 0 if it is hidden.
+    pub fn looks(&self) -> Vec<u8> {
+        self.layers.iter().map(|l| if l.visible { l.opacity } else { 0 }).collect()
     }
 
-    fn whole(&self) -> Area {
-        Area { left: 0, top: 0, right: self.size.0 as i32, bottom: self.size.1 as i32 }
+    pub(super) fn whole(&self) -> Area {
+        Area::new((0, 0), self.size)
+    }
+
+    /// Rows to read or draw at once, of something this wide.
+    fn strip(&self, wide: usize) -> usize {
+        match self.depth {
+            16 => (zipped::PIECE / (wide.max(1) * 2)).clamp(STRIP, LONG_STRIP),
+            _ => STRIP,
+        }
     }
 
     /// Draws a part of the picture with every pixel.
-    pub fn draw(&self, looks: &[Look], area: Area) -> Result<RgbaImage> {
+    pub fn draw(&self, looks: &[u8], area: Area) -> Result<RgbaImage> {
         let area = area.overlap(&self.whole()).context("This is outside of the picture.")?;
         let full = self.full()?;
         self.unzip(&full, self.drawn(looks)?)?;
@@ -266,12 +264,12 @@ impl Layers {
     }
 
     /// The layers that have a part in the picture, and the groups they are in.
-    fn drawn(&self, looks: &[Look]) -> Result<Vec<usize>> {
+    fn drawn(&self, looks: &[u8]) -> Result<Vec<usize>> {
         ensure!(looks.len() == self.layers.len(), "These are not the layers of this file.");
         let mut found = vec![];
         let mut open = self.roots.clone();
         while let Some(at) = open.pop() {
-            if looks[at].visible && looks[at].opacity > 0 && self.layers[at].what != What::Adjustment {
+            if looks[at] > 0 && self.layers[at].what != What::Adjustment {
                 found.push(at);
                 open.extend(&self.layers[at].children);
             }
@@ -286,14 +284,14 @@ impl Layers {
         zipped.into_par_iter().try_for_each(|c| full.read(c, 0..0).map(drop))
     }
 
-    fn strips(&self, source: &impl Source, looks: &[Look], area: Area) -> Result<RgbaImage> {
-        let wide = area.width();
+    fn strips(&self, source: &impl Source, looks: &[u8], area: Area) -> Result<RgbaImage> {
+        let (wide, rows) = (area.width(), self.strip(area.width()));
         let mut out = room(area.pixels() * 4)?;
-        out.par_chunks_mut(wide * 4 * STRIP as usize).enumerate().try_for_each(|(at, out)| {
-            let top = area.top + at as i32 * STRIP;
-            let strip = Area { top, bottom: (top + STRIP).min(area.bottom), ..area };
+        out.par_chunks_mut(wide * 4 * rows).enumerate().try_for_each(|(at, out)| {
+            let top = area.top + (at * rows) as i32;
+            let strip = Area { top, bottom: (top + rows as i32).min(area.bottom), ..area };
             let mut canvas = Pixels::clear(strip);
-            self.compose(source, looks, &self.roots, &mut canvas, 0)?;
+            self.compose(source, looks, &self.roots, &mut canvas)?;
             for ((out, colour), alpha) in out.as_chunks_mut::<4>().0.iter_mut().zip(&canvas.colours).zip(&canvas.alpha) {
                 *out = self.finish(*colour, *alpha);
             }
@@ -316,8 +314,7 @@ impl Layers {
     }
 
     /// Draws layers onto what is there already, from the bottom to the top.
-    fn compose(&self, source: &impl Source, looks: &[Look], list: &[usize], canvas: &mut Pixels, deep: usize) -> Result<()> {
-        ensure!(deep < DEEPEST, "The groups in this file are nested too deeply.");
+    fn compose(&self, source: &impl Source, looks: &[u8], list: &[usize], canvas: &mut Pixels) -> Result<()> {
         let mut rest = list;
         while let [at, above @ ..] = rest {
             // Layers that are clipped to this one come and go with it.
@@ -325,43 +322,43 @@ impl Layers {
             let clipped;
             (clipped, rest) = above.split_at(count);
             let (layer, look) = (&self.layers[*at], looks[*at]);
-            if !look.visible || look.opacity == 0 {
+            if look == 0 {
                 continue;
             }
-            let opacity = look.opacity as f32 / 255.0;
+            let opacity = look as f32 / 255.0;
             if layer.what == What::Adjustment {
                 // What it does to the colours below is missing, but not the layers that are clipped to it.
-                if clipped.iter().any(|c| looks[*c].visible) {
+                if clipped.iter().any(|c| looks[*c] > 0) {
                     let mask = source.mask(*at, canvas.area)?;
-                    self.onto_all(source, looks, clipped, canvas, deep, |at| opacity * mask.as_ref().map_or(1.0, |m| m[at]))?;
+                    self.onto_all(source, looks, clipped, canvas, |at| opacity * mask.as_ref().map_or(1.0, |m| m[at]))?;
                 }
                 continue;
             }
             if layer.what == What::Group && layer.through {
-                self.pass_through(source, looks, *at, opacity * layer.fill, canvas, deep)?;
-                if clipped.iter().any(|c| looks[*c].visible) {
+                self.pass_through(source, looks, *at, opacity * layer.fill, canvas)?;
+                if clipped.iter().any(|c| looks[*c] > 0) {
                     // The clipped layers show where the group would if it was drawn by itself.
-                    let own = self.group(source, looks, *at, canvas.area, deep)?;
+                    let own = self.group(source, looks, *at, canvas.area)?;
                     let there = canvas.alpha.clone();
                     // What it adds to the picture, of all that is there now.
                     let much = |at: usize| (own.alpha[at] * opacity * layer.fill / there[at]).min(1.0);
-                    self.onto_all(source, looks, clipped, canvas, deep, much)?;
+                    self.onto_all(source, looks, clipped, canvas, much)?;
                 }
                 continue;
             }
             let own = if layer.what == What::Group {
-                Some(self.group(source, looks, *at, canvas.area, deep)?)
+                Some(self.group(source, looks, *at, canvas.area)?)
             } else {
                 source.pixels(*at, canvas.area)?
             };
             let Some(mut own) = own else { continue };
-            if layer.mixes_clipped && clipped.iter().any(|c| looks[*c].visible) {
+            if layer.mixes_clipped && clipped.iter().any(|c| looks[*c] > 0) {
                 // As if this layer was everywhere, and then only where it really is.
                 let before = canvas.part(own.area);
-                let mut all = before.copy();
+                let mut all = before.clone();
                 let everywhere = vec![1.0; own.alpha.len()];
                 layer.blend.draw(canvas_rows(&mut all, own.area), &own.colours, &everywhere, own.area.width(), 1.0, layer.fill);
-                self.compose_clipped(source, looks, clipped, &mut all, deep)?;
+                self.compose_clipped(source, looks, clipped, &mut all)?;
                 all.lessen(&before, |at| own.alpha[at] * opacity);
                 canvas.replace(&all);
                 continue;
@@ -369,7 +366,7 @@ impl Layers {
             if !clipped.is_empty() {
                 // They change its colours, but not where it shows.
                 let alpha = std::mem::replace(&mut own.alpha, vec![1.0; own.area.pixels()]);
-                self.compose_clipped(source, looks, clipped, &mut own, deep)?;
+                self.compose_clipped(source, looks, clipped, &mut own)?;
                 own.alpha = alpha;
             }
             layer.blend.draw(canvas_rows(canvas, own.area), &own.colours, &own.alpha, own.area.width(), opacity, layer.fill);
@@ -381,57 +378,41 @@ impl Layers {
     fn onto_all(
         &self,
         source: &impl Source,
-        looks: &[Look],
+        looks: &[u8],
         clipped: &[usize],
         canvas: &mut Pixels,
-        deep: usize,
         much: impl Fn(usize) -> f32,
     ) -> Result<()> {
-        let before = canvas.copy();
+        let before = canvas.clone();
         canvas.alpha.fill(1.0);
-        self.compose_clipped(source, looks, clipped, canvas, deep)?;
+        self.compose_clipped(source, looks, clipped, canvas)?;
         canvas.alpha.copy_from_slice(&before.alpha);
         canvas.lessen(&before, much);
         Ok(())
     }
 
     /// A group by itself, on nothing.
-    fn group(&self, source: &impl Source, looks: &[Look], group: usize, area: Area, deep: usize) -> Result<Pixels> {
+    fn group(&self, source: &impl Source, looks: &[u8], group: usize, area: Area) -> Result<Pixels> {
         let mut own = Pixels::clear(area);
-        self.compose(source, looks, &self.layers[group].children, &mut own, deep + 1)?;
+        self.compose(source, looks, &self.layers[group].children, &mut own)?;
         if let Some(mask) = source.mask(group, area)? {
             own.alpha.iter_mut().zip(mask).for_each(|(a, m)| *a *= m);
         }
         Ok(own)
     }
 
-    fn compose_clipped(
-        &self,
-        source: &impl Source,
-        looks: &[Look],
-        list: &[usize],
-        onto: &mut Pixels,
-        deep: usize,
-    ) -> Result<()> {
-        list.iter().try_for_each(|at| self.compose(source, looks, std::slice::from_ref(at), onto, deep))
+    fn compose_clipped(&self, source: &impl Source, looks: &[u8], list: &[usize], onto: &mut Pixels) -> Result<()> {
+        list.iter().try_for_each(|at| self.compose(source, looks, std::slice::from_ref(at), onto))
     }
 
-    fn pass_through(
-        &self,
-        source: &impl Source,
-        looks: &[Look],
-        group: usize,
-        opacity: f32,
-        canvas: &mut Pixels,
-        deep: usize,
-    ) -> Result<()> {
+    fn pass_through(&self, source: &impl Source, looks: &[u8], group: usize, opacity: f32, canvas: &mut Pixels) -> Result<()> {
         let children = &self.layers[group].children;
         let mask = source.mask(group, canvas.area)?;
         if mask.is_none() && opacity == 1.0 {
-            return self.compose(source, looks, children, canvas, deep + 1);
+            return self.compose(source, looks, children, canvas);
         }
-        let before = canvas.copy();
-        self.compose(source, looks, children, canvas, deep + 1)?;
+        let before = canvas.clone();
+        self.compose(source, looks, children, canvas)?;
         canvas.lessen(&before, |at| opacity * mask.as_ref().map_or(1.0, |m| m[at]));
         Ok(())
     }
@@ -524,6 +505,7 @@ impl Full<'_> {
         }
         Ok(())
     }
+
     fn mask_of(&self, layer: &Layer, area: Area) -> Result<Option<Vec<f32>>> {
         let Some(mask) = &layer.mask else { return Ok(None) };
         let mut values = vec![mask.outside; area.pixels()];

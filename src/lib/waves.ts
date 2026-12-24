@@ -2,8 +2,6 @@
 
 import { api, type FileInfo } from './api'
 
-/** How many parts of a file are told apart. */
-export const PARTS = 256
 const KEPT = 500
 /** Whoever only passes by does not need them. */
 const PATIENCE = 200

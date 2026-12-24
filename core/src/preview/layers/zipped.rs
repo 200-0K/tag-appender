@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 /// How much is unpacked between two notes.
-const PIECE: usize = 1 << 20;
+pub const PIECE: usize = 1 << 20;
 /// How far back the data can refer to what came before.
 const WINDOW: usize = 32 << 10;
 const READ_AT_ONCE: u64 = 256 << 10;

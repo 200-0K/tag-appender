@@ -1,9 +1,10 @@
 /** The reader for PDF files. It is loaded on first use, because most folders have none, and then kept. */
 
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import type { Pixels } from './api'
+import type { Page, Pixels } from './api'
 import { scaleOf } from './pages'
 import { lengthOf, pieces } from './pieces'
+import { pixelsOf } from './pixels'
 
 const load = async () => {
   const [lib, script] = await Promise.all([
@@ -69,19 +70,16 @@ export function problemOf(path: string, error: unknown): string {
   return locked ? 'This PDF needs a password.' : 'This PDF cannot be shown.'
 }
 
-/** One new file, made from pages of a document. */
-export interface Paper {
-  /** The document. */
-  path: string
-  name: { added: string } | { whole: string }
-  /** More than one only for a PDF. */
-  pages: readonly number[]
-  format: 'pdf' | 'png' | 'jpg'
-  /** For a JPG, up to 100. */
-  quality: number
-  /** For pictures: how many pixels an inch gets. */
-  dpi: number
+async function read(path: string) {
+  const [read, length] = await Promise.all([pdfReader(), lengthOf(path)])
+  return read(path, length)
 }
+
+/** Waits for a document, or says why there is none. */
+const opened = (path: string, task: PDFDocumentLoadingTask) =>
+  task.promise.catch((e) => {
+    throw new Error(problemOf(path, e), { cause: e })
+  })
 
 /** Lets the window answer in between. It also goes on while the window is minimized. */
 const channel = new MessageChannel()
@@ -113,76 +111,74 @@ async function notesOnScreen(pdf: PDFDocumentProxy, page: PDFPageProxy) {
   for (const { id } of all) pdf.annotationStorage.setValue(id, { noPrint: !seen.has(id) })
 }
 
-/** Makes new files from documents, one after the other. */
+/** Makes pictures and new documents from the pages of others, one after the other. */
 export class Printer {
   /** Stays open, because the next page is usually from the same document. */
   #open: { path: string; task: PDFDocumentLoadingTask } | null = null
   #last: Promise<unknown> = Promise.resolve()
+  #closed = false
 
-  #queue<T>(task: () => Promise<T>): Promise<T> {
-    const result = this.#last.then(task)
+  #queue<T>(path: string, task: (pdf: PDFDocumentProxy) => Promise<T>): Promise<T> {
+    const result = this.#last.then(async () => {
+      if (this.#closed) throw new Error('Cancelled.')
+      if (this.#open?.path !== path) {
+        this.#letGo()
+        this.#open = { path, task: await read(path) }
+      }
+      return task(await opened(path, this.#open!.task))
+    })
     this.#last = result.catch(() => {})
     return result
   }
 
-  async #document(path: string): Promise<PDFDocumentProxy> {
-    if (this.#open?.path !== path) {
-      this.close()
-      const [read, length] = await Promise.all([pdfReader(), lengthOf(path)])
-      this.#open = { path, task: read(path, length) }
-    }
-    try {
-      return await this.#open!.task.promise
-    } catch (e) {
-      throw new Error(problemOf(path, e), { cause: e })
-    }
-  }
-
-  close = () => {
+  #letGo = () => {
     void this.#open?.task.destroy()
     this.#open = null
   }
 
-  count = (path: string) => this.#queue(async () => (await this.#document(path)).numPages)
-
-  make = ({ path, pages, format, dpi }: Paper): Promise<Uint8Array | Pixels> => {
-    if (format !== 'pdf') return this.draw(path, pages[0]!, dpi)
-    return this.#queue(async () => {
-      const pdf = await this.#document(path)
-      return pdf.extractPages([{ document: null, includePages: pages.map((page) => page - 1) }])
-    })
+  /** Whatever still waits is not needed any more. */
+  close() {
+    this.#closed = true
+    void this.#last.then(this.#letGo)
   }
+
+  /** Not in the queue, because many documents are counted faster together. */
+  async count(path: string): Promise<{ count: number }> {
+    const task = await read(path)
+    try {
+      return { count: (await opened(path, task)).numPages }
+    } finally {
+      void task.destroy()
+    }
+  }
+
+  /** These pages as a document of their own. */
+  extract = (path: string, pages: readonly number[]): Promise<Uint8Array> =>
+    this.#queue(path, (pdf) =>
+      pdf.extractPages([{ document: null, includePages: pages.map((page) => page - 1) }])
+    )
 
   /** Every pixel of a page. */
-  draw = (path: string, number: number, dpi: number) =>
-    this.#queue(async (): Promise<Pixels> => {
-      const canvas = await this.#draw(path, number, dpi)
-      const { width, height } = canvas
-      const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height)
-      canvas.width = canvas.height = 0
-      return { width, pixels: new Uint8Array(data.buffer) }
+  draw = (path: string, { number, dpi }: Page): Promise<Pixels> =>
+    this.#queue(path, async (pdf) => {
+      const page = await pdf.getPage(number)
+      const { width, height } = page.getViewport({ scale: 1 })
+      const viewport = page.getViewport({ scale: scaleOf(width, height, dpi) })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(viewport.width)
+      canvas.height = Math.round(viewport.height)
+      const [{ AnnotationMode }] = await Promise.all([import('pdfjs-dist'), notesOnScreen(pdf, page)])
+      // Drawn as for the screen, it would stop while the window is minimized.
+      const drawing = page.render({
+        canvas,
+        viewport,
+        intent: 'print',
+        annotationMode: AnnotationMode.ENABLE_STORAGE,
+        optionalContentConfigPromise: layersOnScreen(pdf)
+      })
+      drawing.onContinue = later
+      await drawing.promise
+      page.cleanup()
+      return pixelsOf(canvas)
     })
-
-  async #draw(path: string, number: number, dpi: number): Promise<HTMLCanvasElement> {
-    const pdf = await this.#document(path)
-    const page = await pdf.getPage(number)
-    const { width, height } = page.getViewport({ scale: 1 })
-    const viewport = page.getViewport({ scale: scaleOf(width, height, dpi) })
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.round(viewport.width)
-    canvas.height = Math.round(viewport.height)
-    const [{ AnnotationMode }] = await Promise.all([import('pdfjs-dist'), notesOnScreen(pdf, page)])
-    // Drawn as for the screen, it would stop while the window is minimized.
-    const drawing = page.render({
-      canvas,
-      viewport,
-      intent: 'print',
-      annotationMode: AnnotationMode.ENABLE_STORAGE,
-      optionalContentConfigPromise: layersOnScreen(pdf)
-    })
-    drawing.onContinue = later
-    await drawing.promise
-    page.cleanup()
-    return canvas
-  }
 }

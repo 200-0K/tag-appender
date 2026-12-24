@@ -1,10 +1,11 @@
 /** Page numbers as people write them, such as `2-4, 7`. */
 
+import { plainDigits } from './format'
+
 /** Everything that can be understood is taken, in the digits of any keyboard. */
 export function readPages(text: string, count: number): number[] {
-  const plain = text.normalize('NFKC').replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15))
   const found = new Set<number>()
-  for (const [, from, dash, to] of plain.matchAll(/(\d+)\s*([-–—~]\s*(\d+)?)?/g)) {
+  for (const [, from, dash, to] of plainDigits(text).matchAll(/(\d+)\s*([-–—~]\s*(\d+)?)?/g)) {
     // `5-` goes to the end.
     const ends = [Number(from), to ? Number(to) : dash ? Math.max(count, Number(from)) : Number(from)]
     const last = Math.min(count, Math.max(...ends))
