@@ -86,7 +86,7 @@
   {/if}
   <button
     class={['icon-button', { on: app.filtered }]}
-    onclick={(e) => (menu = menu ? null : below(e, 230))}
+    onclick={(e) => (menu = menu ? null : below(e.currentTarget, 230))}
     title="Show only some files"
     aria-haspopup="menu"
     aria-expanded={menu !== null}

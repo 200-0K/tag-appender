@@ -147,7 +147,6 @@ export interface Questions {
 
 export interface Summary {
   label: string
-  canUndo: boolean
   failed: number
   errors: string[]
   untaggable: number
@@ -162,12 +161,10 @@ export type ListEdit =
   | { do: 'rename' | 'addGroup'; name: string }
   | { do: 'addTags'; names: string[]; group: number | null }
   | { do: 'deleteTags'; ids: number[] }
-  | { do: 'restoreTags'; tags: Tag[]; order: number[] }
   | { do: 'renameTag' | 'renameGroup'; id: number; name: string }
   | { do: 'lockTags'; ids: number[]; locked: boolean }
   | { do: 'moveTags'; ids: number[]; group: number | null; before: number | null }
   | { do: 'deleteGroup'; id: number }
-  | { do: 'restoreGroup'; group: Named; before: number | null; tags: number[] }
   | { do: 'moveGroup'; id: number; before: number | null }
 
 export interface Boot {
@@ -201,6 +198,7 @@ export interface Update {
 export interface Job {
   label: string
   done: number
+  /** Is 0 until it is known. */
   total: number
   /** The numbers are hundredths of one file, not files. */
   percent: boolean
@@ -291,8 +289,6 @@ export type Place = 'beside' | 'exports' | { at: string }
 export interface Saved extends Summary {
   /** The first new file. */
   path: string | null
-  /** Whether it is in the list. */
-  listed: boolean
 }
 
 export interface Bounds {
@@ -353,6 +349,7 @@ export const api = {
   pickFolder: () => invoke<string | null>('pick_folder'),
 
   go: (target: Target) => invoke<Focus>('go', { target }),
+  hasFile: (path: string) => invoke<boolean>('has_file', { path }),
   /** `null` if the file was selected already. */
   include: (position: number) => invoke<Focus | null>('include', { position }),
   selectionTags: () => invoke<TagCounts | null>('selection_tags'),
@@ -383,12 +380,15 @@ export const api = {
   apply: (change: Change) => invoke<Changed>('apply', { change }),
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
   undoable: () => invoke<{ id: number; label: string } | null>('undoable'),
-  undo: () => invoke<{ label: string; errors: string[] }>('undo'),
+  /** Also returns the tag list that something was put back into. */
+  undo: () => invoke<{ label: string; errors: string[]; list: number | null }>('undo'),
   returnFile: (file: Row) => invoke<Summary>('return_file', { file: known(file) }),
   autoTag: () => invoke<Summary>('auto_tag'),
   cancel: () => invoke<void>('cancel'),
 
-  editList: (list: number, edit: ListEdit) => invoke<TagList>('edit_list', { list, edit }),
+  /** Returns how the list looks now, and what was done if that can be undone. */
+  editList: (list: number, edit: ListEdit) =>
+    invoke<{ list: TagList; label: string | null }>('edit_list', { list, edit }),
   lists: () => invoke<Named[]>('lists'),
   addList: (name: string) => invoke<number>('add_list', { name }),
   deleteList: (id: number) => invoke<void>('delete_list', { id }),

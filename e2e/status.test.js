@@ -74,7 +74,6 @@ describe('the status', () => {
     await tag('a.png')
     await app.says('Tagged a.png')
     assert.deepEqual((await measure(app)).line, quiet.line, 'the line stays where it is')
-    assert.equal(await app.run(() => document.querySelectorAll('.toast, [role=alert]').length), 0)
     await app.until(async () => (await app.status()) === '6 files', 'the quiet line', 9000)
   })
 
@@ -131,7 +130,7 @@ describe('the status', () => {
     await app.click('[title^="Edit"]')
     await app.clickTag('sea')
     await app.clickText('Delete')
-    await app.says('Deleted sea from the list. Files keep their tags')
+    await app.says('Deleted sea from the list')
     await app.clickText('Done')
     await app.addTags('land')
     await app.clickText('a.png', '.row')
@@ -180,12 +179,105 @@ describe('the status', () => {
     await app.until(async () => !(await app.has('dialog')), 'the dialog to close')
     await newGroup()
     await app.type('dialog input', 'Light' + Key.ENTER)
-    await app.says('A group with this name already exists')
+    await app.until(
+      async () => (await app.status()) === 'A group with this name already exists.',
+      'the problem'
+    )
     await app.key(Key.ESCAPE)
+
+    // A second problem does not hide that there was a first one.
+    await choose('z.txt.zip')
+    fs.rmSync(path.join(app.root, 'z.txt.zip'))
+    await app.click('#tag')
+    await app.says('1 file could not be changed')
+    await app.clickText('Details', '.status button')
+    await app.waitForText('z.txt.zip', 'dialog li')
+    await app.clickText('Close', 'dialog button')
+    await app.says('A group with this name already exists')
+
+    // A double click is for the size of the window, and not a look at the list.
+    await app.driver
+      .actions()
+      .doubleClick(await app.driver.findElement({ css: '.status .now' }))
+      .perform()
+    await app.until(async () => !(await app.has('.menu')), 'no list')
+    await app.says('A group with this name already exists')
+
     await app.clickText('Details', '.status button')
     await app.waitForText('A group with this name already exists', '.menu')
-    await app.says('6 files')
     await app.click('.status .now')
     await app.until(async () => !(await app.has('.menu')), 'the list to close')
+    await app.says('6 files')
+  })
+})
+
+describe('undo', () => {
+  let app
+  before(async () => {
+    // It ends when the test says so.
+    const program = `import fs from 'node:fs'
+      while (!fs.existsSync(new URL('go', import.meta.url))) await new Promise((r) => setTimeout(r, 20))
+      fs.writeFileSync(process.argv[2].replace(/\\.png$/, '.txt'), 'auto')`
+    app = await openApp({ files: { 'a.png': png() }, data: { 'slow.mjs': program } })
+    await app.waitForFile('a.png')
+    await app.addTags('sea')
+  })
+  after(() => app.close())
+
+  it('tells of slow work, also on one file, and what is pressed meanwhile waits', async () => {
+    await app.clickText('Auto tag')
+    await app.type('dialog textarea', `"${process.execPath}" "${path.join(app.home, 'data', 'slow.mjs')}"`)
+    await app.clickText('Save and run')
+    await app.says('Auto tagging a.png')
+    assert.equal(await app.text('.status .action'), 'Cancel')
+    await app.clickTag('sea')
+    await app.click('#tag')
+    fs.writeFileSync(path.join(app.home, 'data', 'go'), '')
+    await app.says('Tagged a.png')
+    assert.match(app.read('a.txt'), /sea/)
+    await app.clickUndo()
+    await app.says('Undone: Tagged a.png')
+    assert.equal(app.read('a.txt'), 'auto')
+    await app.clickUndo()
+    await app.says('Undone: Auto tagged a.png')
+    assert.deepEqual(app.files(), ['a.png'])
+  })
+
+  it('brings deleted tags back, also after a restart', async () => {
+    await app.click('[title="Edit the tag list"]')
+    await app.clickTag('sea')
+    await app.clickText('Delete')
+    await app.says('Deleted sea from the list')
+    await app.close({ keep: true })
+    app = await openApp({ home: app.home, args: [] })
+    await app.waitForFile('a.png')
+    await app.clickUndo()
+    await app.says('Undone: Deleted sea from the list')
+    await app.tagRow('sea')
+  })
+
+  it('can be tried again after what was in its way is gone', async () => {
+    const newGroup = async (name) => {
+      await app.click('[title="Tag lists"]')
+      await app.clickText('New group', '.menu .item')
+      await app.type('dialog input', name + Key.ENTER)
+      await app.until(() => app.has(`[title="Rename or delete ${name}"]`), 'the group')
+    }
+    await newGroup('Light')
+    await app.click('[title="Rename or delete Light"]')
+    await app.clickText('Delete group, keep its tags')
+    await app.says('Deleted the group Light')
+    await newGroup('Light')
+    await app.clickUndo()
+    await app.says('A group with this name already exists')
+    await app.click('[title="Rename or delete Light"]')
+    await app.clickText('Rename', '.menu .item')
+    await app.until(() => app.has('dialog input'), 'the dialog')
+    await app.driver.findElement({ css: 'dialog input' }).clear()
+    await app.type('dialog input', 'Dark' + Key.ENTER)
+    await app.until(() => app.has('[title="Rename or delete Dark"]'), 'the new name')
+    await app.clickUndo()
+    await app.says('Undone: Deleted the group Light')
+    await app.until(() => app.has('[title="Rename or delete Light"]'), 'the group to come back')
   })
 })

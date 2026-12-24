@@ -6,8 +6,8 @@ use anyhow::{anyhow, Result};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use tag_core::library::{self, mark, Id, Library, Shift};
@@ -272,17 +272,22 @@ impl App {
         let _busy = self.idle()?;
         let cancel = Arc::new(AtomicBool::new(false));
         *self.cancel_work.lock().unwrap() = cancel.clone();
-        let job = Job {
-            app: self,
-            label,
-            cancel,
-            started: Instant::now(),
-            last: AtomicU64::new(0),
-            shown: AtomicBool::new(false),
-            at: AtomicUsize::new(0),
-        };
-        let result = task(&job);
-        if job.shown.load(Relaxed) {
+        let info = JobInfo { label, done: 0, total: 0, percent: false };
+        let job = Job { app: self, cancel, state: Mutex::new(Progress { info, shown: None }) };
+        let result = thread::scope(|scope| {
+            let (ended, end) = mpsc::channel::<()>();
+            let job = &job;
+            // Quick tasks are not worth a word. The others may take long before there is any progress to tell of.
+            scope.spawn(move || {
+                if end.recv_timeout(Duration::from_millis(250)) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    job.show(&mut job.state.lock().unwrap());
+                }
+            });
+            let result = task(job);
+            drop(ended);
+            result
+        });
+        if job.state.lock().unwrap().shown.is_some() {
             let _ = self.handle.emit("job", None::<JobInfo>);
         }
         result
@@ -368,16 +373,17 @@ impl View {
 
 pub struct Job<'a> {
     app: &'a App,
-    label: &'a str,
     pub cancel: Arc<AtomicBool>,
-    started: Instant,
-    last: AtomicU64,
-    shown: AtomicBool,
-    at: AtomicUsize,
+    state: Mutex<Progress<'a>>,
+}
+
+struct Progress<'a> {
+    info: JobInfo<'a>,
+    /// When the interface last heard of it, if it did.
+    shown: Option<Instant>,
 }
 
 impl Job<'_> {
-    /// Reports progress at most ten times a second, and not at all for quick tasks.
     pub fn progress(&self, done: usize, total: usize) {
         self.tell(done, total, false);
     }
@@ -390,17 +396,19 @@ impl Job<'_> {
         }
     }
 
+    /// The interface hears of it at most ten times a second.
     fn tell(&self, done: usize, total: usize, percent: bool) {
-        let done = self.at.fetch_max(done, Relaxed).max(done);
-        let now = self.started.elapsed().as_millis() as u64;
-        let last = self.last.load(Relaxed);
-        if self.started.elapsed() < Duration::from_millis(250) || now < last + 100 {
-            return;
+        // If another thread has news at the same moment, that is enough.
+        let Ok(mut state) = self.state.try_lock() else { return };
+        state.info = JobInfo { done: done.max(state.info.done), total, percent, ..state.info };
+        if state.shown.is_some_and(|at| at.elapsed() >= Duration::from_millis(100)) {
+            self.show(&mut state);
         }
-        if self.last.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
-            self.shown.store(true, Relaxed);
-            let _ = self.app.handle.emit("job", Some(JobInfo { label: self.label, done, total, percent }));
-        }
+    }
+
+    fn show(&self, state: &mut Progress) {
+        state.shown = Some(Instant::now());
+        let _ = self.app.handle.emit("job", Some(&state.info));
     }
 }
 

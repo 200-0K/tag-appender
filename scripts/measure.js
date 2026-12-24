@@ -25,12 +25,13 @@ for (const folder of process.argv.slice(2)) {
   })
   const result = { folder: path.basename(folder), window_ms: Date.now() - started }
   try {
-    const status = () => app.text('.progress')
     await app.until(() => app.title(), 'the first file', 60000)
     result.usable_ms = Date.now() - started
-    await app.until(async () => /left|All done/.test(await status()), 'the whole folder', 60000)
+    await app.until(() => app.has('.status[aria-busy=false]'), 'the whole folder', 60000)
     result.all_ms = Date.now() - started
-    result.files = number((await status()).match(/of ([\d,]+) tagged/)[1])
+    await app.click('.status .now')
+    result.files = number((await app.text('.menu p')).match(/of ([\d,]+) tagged/)[1])
+    await app.click('.status .now')
 
     await sleep(1500)
     const next = []

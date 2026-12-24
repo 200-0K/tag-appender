@@ -56,7 +56,7 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
 async fn install(app: &AppHandle) -> Result<()> {
     let state = app.state::<App>();
     drop(state.idle()?);
-    let Some(release) = newer(app).await? else { return Ok(()) };
+    let release = newer(app).await?.context("The new version is not offered any more.")?;
     let Some(file) = release.file else { return Ok(app.opener().open_url(PAGE, None::<&str>)?) };
     let to = match appimage(app) {
         // Next to the old one, so that it can take its place in one step.

@@ -23,7 +23,7 @@ use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::preview::layers::What;
 use tag_core::preview::{OnlyWebView, Whole};
-use tag_core::store::{Group, History, HistoryItem, Tag, TagList, Workspace};
+use tag_core::store::{Group, History, HistoryItem, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
 use tauri::ipc::{self, Channel, InvokeBody};
 use tauri::{AppHandle, Manager, State};
@@ -334,6 +334,12 @@ pub async fn include(app: AppHandle, position: usize) -> Reply<Option<Focus>> {
     .await
 }
 
+/// Whether this file is in the open folder, also if the filter hides it.
+#[tauri::command]
+pub async fn has_file(app: AppHandle, path: PathBuf) -> Reply<bool> {
+    run(app, move |app| Ok(app.view().library.find(&path).is_some())).await
+}
+
 /// The tags of a large selection. Gives up when another selection is made meanwhile.
 #[tauri::command]
 pub async fn selection_tags(app: AppHandle) -> Reply<Option<TagCounts>> {
@@ -558,7 +564,6 @@ pub enum Changed {
 pub struct Summary {
     /// What happened, in words. Empty when nothing had to change.
     label: String,
-    can_undo: bool,
     failed: usize,
     /// The first few reasons.
     errors: Vec<String>,
@@ -590,7 +595,7 @@ pub async fn apply(app: AppHandle, change: Change) -> Reply<Changed> {
             ids,
         };
         let what = what(app, &request.ids);
-        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(|to| named(&folder_name(to))));
+        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(name_of));
         match to {
             None => change_files(app, &format!("Tagging {what}"), &what, |what| format!("Tagged {what}"), request),
             Some(to) => {
@@ -680,7 +685,6 @@ fn perform_by(
     let errors: Vec<String> = outcome.failed.into_iter().map(|f| f.1).filter(|e| e != "cancelled").collect();
     Ok(Summary {
         label: if outcome.done > 0 { label } else { String::new() },
-        can_undo: outcome.done > 0,
         failed: errors.len(),
         errors: errors.into_iter().take(ERRORS_SHOWN).collect(),
         cancelled: outcome.cancelled,
@@ -693,6 +697,8 @@ fn perform_by(
 pub struct Undone {
     label: String,
     errors: Vec<String>,
+    /// The tag list that something was put back into.
+    list: Option<i64>,
 }
 
 /// What undo would take back.
@@ -705,6 +711,10 @@ pub async fn undoable(app: AppHandle) -> Reply<Option<HistoryItem>> {
 pub async fn undo(app: AppHandle) -> Reply<Undone> {
     run(app, |app| {
         let last = app.store().last_operation()?.context("There is nothing to undo.")?;
+        let list = app.store().undo_deletion(&last)?;
+        if list.is_some() {
+            return Ok(Undone { label: last.label, errors: vec![], list });
+        }
         app.work(&format!("Undoing: {}", last.label), |job| {
             let units = app.store().operation(last.id)?;
             app.handle.state::<Player>().release(units.iter().flatten().flat_map(Step::paths));
@@ -719,7 +729,7 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
             app.store().forget_files(&undone.removed)?;
             app.follow(undone.journeys())?;
             app.tell_library();
-            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect() })
+            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect(), list: None })
         })
     })
     .await
@@ -733,7 +743,7 @@ pub async fn return_file(app: AppHandle, file: Known) -> Reply<Summary> {
         let from =
             app.store().moved_from(&path.to_string_lossy())?.context("It is no longer known where this file came from.")?;
         let unit = ops::plan_return(&app.view().library, id, Path::new(&from))?;
-        let name = named(&file_name(&path));
+        let name = name_of(&path);
         app.work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &mut [unit], job))
     })
     .await
@@ -838,8 +848,6 @@ pub struct Saved {
     summary: Summary,
     /// The first new file.
     path: Option<String>,
-    /// Whether it is in the list.
-    listed: bool,
 }
 
 /// Makes new files from one, with its tags.
@@ -942,10 +950,10 @@ fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, ask: &Chann
     let mut units = create::plan(&library, &files.iter().map(new).collect::<Vec<_>>(), folder.as_deref())?;
     drop(library);
     let what = match units.as_slice() {
-        [Unit { made: Some((_, path)), .. }] => named(&file_name(path)),
+        [Unit { made: Some((_, path)), .. }] => name_of(path),
         many => plural(many.len(), "file"),
     };
-    let there = folder.map_or(String::new(), |f| format!(" in {}", named(&file_name(&f))));
+    let there = folder.map_or(String::new(), |f| format!(" in {}", name_of(&f)));
     app.work(&format!("Saving {what}"), |job| {
         let asking = Asking { drawings: &app.drawings, ask, cancel: &job.cancel };
         let (done, turns, videos) = (AtomicUsize::new(0), export::Turns::default(), Mutex::new(()));
@@ -987,8 +995,7 @@ fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, ask: &Chann
             |units, id| create::run(units, at_once(), &job.cancel, write, |at, n, step| app.store().note_step(id, at, n, step)),
         )?;
         let path = units.iter().filter_map(|u| u.made.as_ref()).map(|(_, path)| path).find(|path| path.exists());
-        let listed = path.is_some_and(|p| app.view().library.find(p).is_some());
-        Ok(Saved { summary, path: path.map(|p| p.to_string_lossy().into_owned()), listed })
+        Ok(Saved { summary, path: path.map(|p| p.to_string_lossy().into_owned()) })
     })
 }
 
@@ -1088,7 +1095,7 @@ pub fn deliver(app: State<App>, request: ipc::Request) -> Reply<()> {
 pub async fn copy(app: AppHandle, file: Known, seen: Seen, ask: Channel<Ask>) -> Reply<()> {
     run(app, move |app| {
         let path = file.path(app)?;
-        app.work(&format!("Copying {}", named(&file_name(&path))), |job| {
+        app.work(&format!("Copying {}", name_of(&path)), |job| {
             let progress = |done, all| {
                 ensure!(!job.cancel.load(Relaxed), "Cancelled.");
                 job.part(0, 1, done as f64 / all as f64);
@@ -1155,7 +1162,6 @@ pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
             }
             Ok(Summary {
                 label: if went_well > 0 { label } else { String::new() },
-                can_undo: !units.is_empty(),
                 failed: errors.len(),
                 errors: errors.into_iter().take(ERRORS_SHOWN).collect(),
                 cancelled: job.cancel.load(Relaxed),
@@ -1173,7 +1179,7 @@ pub async fn cancel(app: AppHandle) {
 
 fn what(app: &App, ids: &[Id]) -> String {
     match ids {
-        [id] => app.view().library.path(*id).map(|p| named(&file_name(&p))).unwrap_or_default(),
+        [id] => app.view().library.path(*id).map(|p| name_of(&p)).unwrap_or_default(),
         many => plural(many.len(), "file"),
     }
 }
@@ -1201,7 +1207,7 @@ fn number(n: usize) -> String {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 /// A name in a sentence. The marks around it (Unicode's "isolates") keep its writing direction from mixing up the
@@ -1210,8 +1216,8 @@ fn named(name: &str) -> String {
     format!("\u{2068}{}\u{2069}", name.replace(['\u{2068}', '\u{2069}'], ""))
 }
 
-fn folder_name(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+fn name_of(path: &Path) -> String {
+    named(&file_name(path))
 }
 
 // Tag lists
@@ -1223,22 +1229,28 @@ pub enum ListEdit {
     Rename { name: String },
     AddTags { names: Vec<String>, group: Option<i64> },
     DeleteTags { ids: Vec<i64> },
-    RestoreTags { tags: Vec<Tag>, order: Vec<i64> },
     RenameTag { id: i64, name: String },
     LockTags { ids: Vec<i64>, locked: bool },
     MoveTags { ids: Vec<i64>, group: Option<i64>, before: Option<i64> },
     AddGroup { name: String },
     RenameGroup { id: i64, name: String },
     DeleteGroup { id: i64 },
-    RestoreGroup { group: Group, before: Option<i64>, tags: Vec<i64> },
     MoveGroup { id: i64, before: Option<i64> },
+}
+
+#[derive(Serialize)]
+pub struct Edited {
+    list: TagList,
+    /// What was done, if it can be undone.
+    label: Option<String>,
 }
 
 /// Changes a tag list and returns how it looks now.
 #[tauri::command]
-pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<TagList> {
+pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<Edited> {
     run(app, move |app| {
         let mut store = app.store();
+        let mut label = None;
         match edit {
             ListEdit::Read => {}
             ListEdit::Rename { name } => store.rename_list(list, &name)?,
@@ -1246,18 +1258,26 @@ pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<TagLi
                 let names: Vec<String> = names.iter().flat_map(|n| tagfile::split(n)).collect();
                 store.add_tags(list, group, &names)?;
             }
-            ListEdit::DeleteTags { ids } => store.delete_tags(&ids)?,
-            ListEdit::RestoreTags { tags, order } => store.restore_tags(list, &tags, &order)?,
+            ListEdit::DeleteTags { ids } => {
+                let what = match ids[..] {
+                    [id] => store.list(list)?.tags.into_iter().find(|t| t.id == id).map(|t| named(&t.name)),
+                    _ => None,
+                };
+                let text = format!("Deleted {} from the list", what.unwrap_or_else(|| plural(ids.len(), "tag")));
+                store.delete_tags(list, &ids, label.insert(text))?;
+            }
             ListEdit::RenameTag { id, name } => store.rename_tag(id, &name)?,
             ListEdit::LockTags { ids, locked } => store.lock_tags(&ids, locked)?,
             ListEdit::MoveTags { ids, group, before } => store.move_tags(list, &ids, group, before)?,
             ListEdit::AddGroup { name } => drop(store.add_group(list, &name)?),
             ListEdit::RenameGroup { id, name } => store.rename_group(id, &name)?,
-            ListEdit::DeleteGroup { id } => store.delete_group(id)?,
-            ListEdit::RestoreGroup { group, before, tags } => store.restore_group(list, &group, before, &tags)?,
+            ListEdit::DeleteGroup { id } => {
+                let group = store.list(list)?.groups.into_iter().find(|g| g.id == id).context("This group no longer exists.")?;
+                store.delete_group(list, id, label.insert(format!("Deleted the group {}", named(&group.name))))?;
+            }
             ListEdit::MoveGroup { id, before } => store.move_group(list, id, before)?,
         }
-        store.list(list)
+        Ok(Edited { list: store.list(list)?, label })
     })
     .await
 }

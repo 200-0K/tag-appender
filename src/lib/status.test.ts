@@ -48,7 +48,12 @@ describe('what the line says', () => {
     expect(statusOf({ ...quiet, message: { ...message, stays: true } }).action).toBe('details')
     expect(statusOf({ ...quiet, message: { ...message, errors: [] } }).action).toBe(undefined)
     expect(statusOf({ ...quiet, job: { ...job, done: 43, total: 100, percent: true } }).count).toBe('43%')
-    expect(statusOf({ ...quiet, job: { ...job, done: 0, total: 0 } }).progress).toBe(0)
+    // Nothing is known yet, or there is only one step.
+    for (const total of [0, 1])
+      expect(statusOf({ ...quiet, job: { ...job, done: 0, total } })).toMatchObject({
+        count: undefined,
+        progress: 0
+      })
   })
 })
 

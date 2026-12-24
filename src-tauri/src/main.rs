@@ -77,6 +77,7 @@ fn main() {
             commands::pick_folder,
             commands::go,
             commands::include,
+            commands::has_file,
             commands::selection_tags,
             commands::rows,
             commands::rows_on_screen,

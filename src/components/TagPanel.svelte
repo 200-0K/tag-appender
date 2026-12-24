@@ -251,7 +251,7 @@
   <div class="head">
     <button
       class="text-button title"
-      onclick={(e) => (listMenu = listMenu ? null : below(e))}
+      onclick={(e) => (listMenu = listMenu ? null : below(e.currentTarget))}
       title="Tag lists"
       aria-haspopup="menu"
       aria-expanded={listMenu !== null}
@@ -265,7 +265,7 @@
     {:else}
       <button
         class="text-button"
-        disabled={!app.focus.file || app.job !== null}
+        disabled={!app.focus.file || app.occupied}
         title="Run your own tagging program (Ctrl+click to change it)"
         onclick={(e) => (e.ctrlKey ? (app.dialog = { kind: 'autoTag' }) : app.autoTag())}
       >
@@ -359,7 +359,8 @@
               title="Rename or delete {section.name}"
               aria-haspopup="menu"
               aria-expanded={groupMenu?.group.id === section.id}
-              onclick={(e) => (groupMenu ? (groupMenu = null) : openGroupMenu(below(e, 230), section))}
+              onclick={(e) =>
+                groupMenu ? (groupMenu = null) : openGroupMenu(below(e.currentTarget, 230), section)}
             >
               <Icon name="more" size={14} />
             </button>
@@ -439,7 +440,7 @@
     <button class="item" role="menuitem" onclick={() => renameGroup(group)}>
       <Icon name="edit" /> Rename
     </button>
-    <button class="item" role="menuitem" onclick={() => app.deleteGroup(group)}>
+    <button class="item" role="menuitem" onclick={() => app.editList({ do: 'deleteGroup', id: group.id })}>
       <Icon name="trash" /> Delete group, keep its tags
     </button>
   </Menu>

@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -61,6 +61,9 @@ DROP TABLE tag_group;
 ALTER TABLE new_group RENAME TO tag_group;
 ALTER TABLE new_tag RENAME TO tag;
 CREATE INDEX tag_by_group ON tag (group_id);
+CREATE TABLE deletion (
+  operation_id INTEGER PRIMARY KEY REFERENCES operation ON DELETE CASCADE,
+  list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, deleted TEXT NOT NULL);
 ",
 ];
 
@@ -103,6 +106,20 @@ pub struct Tag {
     pub name: String,
     pub group: Option<i64>,
     pub locked: bool,
+}
+
+/// What was deleted from a tag list, with all it takes to put it back.
+#[derive(Serialize, Deserialize)]
+enum Deleted {
+    /// Each with the one it followed.
+    Tags {
+        tags: Vec<(Tag, Option<i64>)>,
+    },
+    Group {
+        group: Group,
+        before: Option<i64>,
+        tags: Vec<i64>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -237,20 +254,23 @@ impl Store {
     pub fn add_list(&self, name: &str) -> Result<i64> {
         self.db
             .execute("INSERT INTO tag_list (name) VALUES (?)", [required(name)?])
-            .context("A tag list with this name already exists.")?;
+            .map_err(taken("A tag list with this name already exists."))?;
         Ok(self.db.last_insert_rowid())
     }
 
     pub fn rename_list(&self, id: i64, name: &str) -> Result<()> {
         self.db
             .execute("UPDATE tag_list SET name = ? WHERE id = ?", params![required(name)?, id])
-            .context("A tag list with this name already exists.")?;
+            .map_err(taken("A tag list with this name already exists."))?;
         Ok(())
     }
 
-    pub fn delete_list(&self, id: i64) -> Result<()> {
-        self.db.execute("DELETE FROM tag_list WHERE id = ?", [id])?;
-        Ok(())
+    pub fn delete_list(&mut self, id: i64) -> Result<()> {
+        self.in_transaction(|tx| {
+            tx.execute("DELETE FROM operation WHERE id IN (SELECT operation_id FROM deletion WHERE list_id = ?)", [id])?;
+            tx.execute("DELETE FROM tag_list WHERE id = ?", [id])?;
+            Ok(())
+        })
     }
 
     /// Adds many tags at once, skipping those already in the list. Returns how many were new.
@@ -268,35 +288,18 @@ impl Store {
         })
     }
 
-    pub fn delete_tags(&mut self, ids: &[i64]) -> Result<()> {
-        self.for_each_tag(ids, "DELETE FROM tag WHERE id = ?1")
-    }
-
-    /// Puts deleted tags back behind those they followed in the given order, whatever has happened to the list since.
-    pub fn restore_tags(&mut self, list: i64, tags: &[Tag], order: &[i64]) -> Result<()> {
+    /// Undoing puts them back behind those they followed, whatever has happened to the list since.
+    pub fn delete_tags(&mut self, list: i64, ids: &[i64], label: &str) -> Result<()> {
+        let all = self.list(list)?.tags;
+        let gone: HashSet<i64> = ids.iter().copied().collect();
+        let behind = std::iter::once(None).chain(all.iter().map(|t| Some(t.id)));
+        let tags = all.iter().cloned().zip(behind).filter(|(t, _)| gone.contains(&t.id)).collect();
         self.in_transaction(|tx| {
-            let present = in_order(tx, "tag", list)?;
-            for t in tags {
-                tx.execute(
-                    "INSERT OR IGNORE INTO tag (id, list_id, group_id, name, position, locked) VALUES (?, ?, (SELECT id FROM tag_group WHERE id = ?), ?, 0, ?)",
-                    params![t.id, list, t.group, t.name, t.locked],
-                )?;
+            let mut delete = tx.prepare("DELETE FROM tag WHERE id = ? AND list_id = ?")?;
+            for id in ids {
+                delete.execute([*id, list])?;
             }
-            let known: HashSet<i64> = present.iter().copied().collect();
-            let (mut last, mut behind) = (None, HashMap::<_, Vec<i64>>::new());
-            for &id in order {
-                if known.contains(&id) {
-                    last = Some(id);
-                } else {
-                    behind.entry(last).or_default().push(id);
-                }
-            }
-            let mut order = behind.remove(&None).unwrap_or_default();
-            for id in present {
-                order.push(id);
-                order.extend(behind.remove(&Some(id)).unwrap_or_default());
-            }
-            write_order(tx, "tag", &order)
+            note_deletion(tx, list, label, &Deleted::Tags { tags })
         })
     }
 
@@ -310,7 +313,9 @@ impl Store {
     pub fn rename_tag(&self, id: i64, name: &str) -> Result<()> {
         let name = required(name)?;
         anyhow::ensure!(!name.contains([',', '\n', '\r']), "A tag cannot contain a comma, because commas separate tags.");
-        self.db.execute("UPDATE tag SET name = ? WHERE id = ?", params![name, id]).context("This tag is already in the list.")?;
+        self.db
+            .execute("UPDATE tag SET name = ? WHERE id = ?", params![name, id])
+            .map_err(taken("This tag is already in the list."))?;
         Ok(())
     }
 
@@ -330,39 +335,49 @@ impl Store {
                 "INSERT INTO tag_group (list_id, name, position) VALUES (?1, ?2, (SELECT coalesce(max(position), 0) + 1 FROM tag_group WHERE list_id = ?1))",
                 params![list, required(name)?],
             )
-            .context("A group with this name already exists.")?;
+            .map_err(taken("A group with this name already exists."))?;
         Ok(self.db.last_insert_rowid())
     }
 
     pub fn rename_group(&self, id: i64, name: &str) -> Result<()> {
         self.db
             .execute("UPDATE tag_group SET name = ? WHERE id = ?", params![required(name)?, id])
-            .context("A group with this name already exists.")?;
+            .map_err(taken("A group with this name already exists."))?;
         Ok(())
     }
 
-    /// Its tags stay in the list, without a group.
-    pub fn delete_group(&self, id: i64) -> Result<()> {
-        self.db.execute("DELETE FROM tag_group WHERE id = ?", [id])?;
-        Ok(())
-    }
-
-    /// Puts a deleted group back in front of `before`, with those of its tags that are in no other group by now.
-    pub fn restore_group(&mut self, list: i64, group: &Group, before: Option<i64>, tags: &[i64]) -> Result<()> {
+    /// Its tags stay in the list, without a group. Undoing puts those back into it that are in no other by then.
+    pub fn delete_group(&mut self, list: i64, id: i64, label: &str) -> Result<()> {
+        let TagList { groups, tags, .. } = self.list(list)?;
+        let at = groups.iter().position(|g| g.id == id).context("This group no longer exists.")?;
+        let deleted = Deleted::Group {
+            group: groups[at].clone(),
+            before: groups.get(at + 1).map(|g| g.id),
+            tags: tags.iter().filter(|t| t.group == Some(id)).map(|t| t.id).collect(),
+        };
         self.in_transaction(|tx| {
-            tx.execute(
-                "INSERT INTO tag_group (id, list_id, name, position) VALUES (?, ?, ?, 0)",
-                params![group.id, list, group.name],
-            )
-            .context("A group with this name already exists.")?;
-            for tag in tags {
-                tx.execute(
-                    "UPDATE tag SET group_id = ? WHERE id = ? AND list_id = ? AND group_id IS NULL",
-                    params![group.id, tag, list],
-                )?;
-            }
-            reorder(tx, "tag_group", list, &[group.id], before)
+            tx.execute("DELETE FROM tag_group WHERE id = ?", [id])?;
+            note_deletion(tx, list, label, &deleted)
         })
+    }
+
+    /// Takes a deletion back if that is what this change was, and returns the list.
+    pub fn undo_deletion(&mut self, item: &HistoryItem) -> Result<Option<i64>> {
+        let found = self
+            .db
+            .query_row("SELECT list_id, deleted FROM deletion WHERE operation_id = ?", [item.id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        let Some((list, deleted)) = found else { return Ok(None) };
+        let deleted = serde_json::from_str(&deleted)?;
+        let done = self.in_transaction(|tx| restore(tx, list, &deleted));
+        if done.is_ok() || item.tried {
+            self.forget_operation(item.id)?;
+        } else {
+            self.db.execute("UPDATE operation SET state = 'tried' WHERE id = ?", [item.id])?;
+        }
+        done.map(|()| Some(list))
     }
 
     pub fn move_group(&mut self, list: i64, id: i64, before: Option<i64>) -> Result<()> {
@@ -550,8 +565,7 @@ impl Store {
                 "DELETE FROM operation WHERE id = ? AND NOT EXISTS (SELECT 1 FROM step WHERE operation_id = operation.id)",
                 [id],
             )?;
-            tx.execute("DELETE FROM operation WHERE id <= (SELECT max(id) FROM operation) - ?", [HISTORY_KEPT])?;
-            Ok(())
+            forget_oldest(tx)
         })
     }
 
@@ -650,6 +664,55 @@ fn since(minutes: Option<u32>) -> i64 {
     minutes.map_or(0, |m| now() - 60 * m as i64)
 }
 
+fn forget_oldest(tx: &Transaction) -> Result<()> {
+    tx.execute("DELETE FROM operation WHERE id <= (SELECT max(id) FROM operation) - ?", [HISTORY_KEPT])?;
+    Ok(())
+}
+
+fn note_deletion(tx: &Transaction, list: i64, label: &str, deleted: &Deleted) -> Result<()> {
+    tx.execute("INSERT INTO operation (label, state, process, time) VALUES (?, 'done', 0, ?)", params![label, now()])?;
+    let id = tx.last_insert_rowid();
+    tx.execute("INSERT INTO deletion VALUES (?, ?, ?)", params![id, list, serde_json::to_string(deleted)?])?;
+    forget_oldest(tx)
+}
+
+fn restore(tx: &Transaction, list: i64, deleted: &Deleted) -> Result<()> {
+    match deleted {
+        Deleted::Tags { tags } => {
+            let mut order = in_order(tx, "tag", list)?;
+            let mut insert = tx.prepare(
+                "INSERT OR IGNORE INTO tag (id, list_id, group_id, name, position, locked) VALUES (?, ?, (SELECT id FROM tag_group WHERE id = ?), ?, 0, ?)",
+            )?;
+            for (tag, behind) in tags {
+                insert.execute(params![tag.id, list, tag.group, tag.name, tag.locked])?;
+                let at = behind.map_or(0, |b| order.iter().position(|id| *id == b).map_or(order.len(), |at| at + 1));
+                order.insert(at, tag.id);
+            }
+            write_order(tx, "tag", &order)
+        }
+        Deleted::Group { group, before, tags } => {
+            tx.execute(
+                "INSERT INTO tag_group (id, list_id, name, position) VALUES (?, ?, ?, 0)",
+                params![group.id, list, group.name],
+            )
+            .map_err(taken("A group with this name already exists."))?;
+            let mut join = tx.prepare("UPDATE tag SET group_id = ? WHERE id = ? AND list_id = ? AND group_id IS NULL")?;
+            for tag in tags {
+                join.execute([group.id, *tag, list])?;
+            }
+            reorder(tx, "tag_group", list, &[group.id], *before)
+        }
+    }
+}
+
+/// What to say when a name is there already. Other errors stay as they are.
+fn taken(text: &'static str) -> impl Fn(rusqlite::Error) -> anyhow::Error {
+    move |e| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::ConstraintViolation) => anyhow::anyhow!(text),
+        _ => e.into(),
+    }
+}
+
 fn required(name: &str) -> Result<&str> {
     let name = name.trim();
     anyhow::ensure!(!name.is_empty(), "The name cannot be empty.");
@@ -699,12 +762,11 @@ mod tests {
         let full = s.list(list).unwrap();
         assert_eq!(names(&full), ["c", "a", "b", "dawn"]);
 
-        let (gone, order): (Vec<Tag>, Vec<i64>) =
-            (vec![full.tags[0].clone(), full.tags[3].clone()], full.tags.iter().map(|t| t.id).collect());
-        s.delete_tags(&gone.iter().map(|t| t.id).collect::<Vec<_>>()).unwrap();
+        s.delete_tags(list, &[full.tags[3].id, full.tags[0].id], "Deleted 2 tags").unwrap();
         assert_eq!(names(&s.list(list).unwrap()), ["a", "b"]);
-        s.restore_tags(list, &gone, &order).unwrap();
+        assert_eq!(undo(&mut s).unwrap(), "Deleted 2 tags");
         assert_eq!(s.list(list).unwrap(), full);
+        assert!(s.last_operation().unwrap().is_none());
     }
 
     #[test]
@@ -719,27 +781,25 @@ mod tests {
         assert_eq!(names(&l), ["d", "c", "a", "b"]);
         assert_eq!(l.tags[0].group, Some(two));
         let full = s.list(list).unwrap();
-        s.delete_group(two).unwrap();
-        s.restore_group(list, &full.groups[1], None, &[id[2], id[3]]).unwrap();
+        s.delete_group(list, two, "").unwrap();
+        undo(&mut s).unwrap();
         assert_eq!(s.list(list).unwrap(), full);
         s.move_group(list, two, Some(one)).unwrap();
-        let full = s.list(list).unwrap();
-        s.delete_group(two).unwrap();
+        s.delete_group(list, two, "").unwrap();
         s.move_tags(list, &[id[2]], Some(one), Some(id[0])).unwrap();
-        s.restore_group(list, &full.groups[0], Some(one), &[id[2], id[3]]).unwrap();
+        undo(&mut s).unwrap();
         let l = s.list(list).unwrap();
-        assert_eq!((&l.groups, l.tags[0].group, l.tags[1].group), (&full.groups, Some(two), Some(one)));
-        s.delete_group(two).unwrap();
-        let other = s.add_group(list, "Two").unwrap();
-        assert!(s.restore_group(list, &full.groups[0], None, &[]).is_err());
-        assert_eq!(s.list(list).unwrap().groups.last().unwrap().id, other);
-        s.delete_group(other).unwrap();
-        s.restore_group(list, &full.groups[0], Some(one), &[id[3]]).unwrap();
-        s.delete_group(one).unwrap();
-        assert_eq!(s.list(list).unwrap().groups, [Group { id: two, name: "Two".into() }]);
-        s.delete_group(two).unwrap();
-        assert!(s.list(list).unwrap().tags.iter().all(|t| t.group.is_none()));
+        assert_eq!(l.groups.iter().map(|g| g.id).collect::<Vec<_>>(), [two, one]);
+        assert_eq!((l.tags[0].group, l.tags[1].group), (Some(two), Some(one)));
+        assert!(s.delete_group(list, 99, "").is_err());
         assert!(s.rename_tag(id[0], "b").is_err() && s.rename_tag(id[0], "x,y").is_err());
+    }
+
+    /// Takes back the last change, which has to be a deletion.
+    fn undo(s: &mut Store) -> Result<String> {
+        let last = s.last_operation()?.context("nothing to undo")?;
+        s.undo_deletion(&last)?.context("this was no deletion")?;
+        Ok(last.label)
     }
 
     #[test]
@@ -748,22 +808,53 @@ mod tests {
         let list = s.add_list("Main").unwrap();
         let add = |s: &mut Store, tags| s.add_tags(list, None, &crate::tagfile::split(tags)).unwrap();
         add(&mut s, "a,b,c,d");
-        let full = s.list(list).unwrap().tags;
-        let id: Vec<i64> = full.iter().map(|t| t.id).collect();
+        let id: Vec<i64> = s.list(list).unwrap().tags.iter().map(|t| t.id).collect();
 
         // The newest one is gone when others are added, which must not take its place.
-        s.delete_tags(&[id[1], id[3]]).unwrap();
+        s.delete_tags(list, &[id[1], id[3]], "").unwrap();
         add(&mut s, "e,f");
         s.move_tags(list, &[id[2]], None, Some(id[0])).unwrap();
-        s.restore_tags(list, &[full[1].clone(), full[3].clone()], &id).unwrap();
+        undo(&mut s).unwrap();
         assert_eq!(names(&s.list(list).unwrap()), ["c", "d", "a", "b", "e", "f"]);
 
-        let all = s.list(list).unwrap().tags;
-        let id: Vec<i64> = all.iter().map(|t| t.id).collect();
-        s.delete_tags(&id).unwrap();
+        let id: Vec<i64> = s.list(list).unwrap().tags.iter().map(|t| t.id).collect();
+        s.delete_tags(list, &id[..2], "first").unwrap();
+        s.delete_tags(list, &id[2..], "second").unwrap();
         add(&mut s, "x,a");
-        s.restore_tags(list, &all, &id).unwrap();
+        assert_eq!(undo(&mut s).unwrap(), "second");
+        assert_eq!(undo(&mut s).unwrap(), "first");
         assert_eq!(names(&s.list(list).unwrap()), ["c", "d", "b", "e", "f", "x", "a"], "a was added again already");
+    }
+
+    #[test]
+    fn deletions_are_part_of_the_history() {
+        let mut s = Store::in_memory().unwrap();
+        let list = s.add_list("Main").unwrap();
+        let group = s.add_group(list, "Light").unwrap();
+        s.delete_group(list, group, "Deleted Light").unwrap();
+        let write = Step::Write { path: "/a.txt".into(), before: None, after: "sea".into() };
+        let id = s.begin_operation("Tagged a", &[Unit { steps: vec![write], ..Default::default() }]).unwrap();
+        s.finish_operation(id, &[]).unwrap();
+        let last = s.last_operation().unwrap().unwrap();
+        assert_eq!((last.label.as_str(), s.undo_deletion(&last).unwrap()), ("Tagged a", None));
+        s.finish_undo(&last, 1, &[]).unwrap();
+
+        // What is in the way can be changed, and then it works.
+        let other = s.add_group(list, "Light").unwrap();
+        let error = undo(&mut s).unwrap_err();
+        assert_eq!(format!("{error:#}"), "A group with this name already exists.");
+        s.rename_group(other, "Dark").unwrap();
+        assert_eq!(undo(&mut s).unwrap(), "Deleted Light");
+        // Otherwise it does not block what was before it for long.
+        s.delete_group(list, group, "Deleted Light").unwrap();
+        s.add_group(list, "Light").unwrap();
+        assert!(undo(&mut s).is_err() && undo(&mut s).is_err());
+        assert!(s.last_operation().unwrap().is_none());
+
+        s.delete_group(list, other, "Deleted Dark").unwrap();
+        assert_eq!(s.history(None).unwrap().changes, 1);
+        s.delete_list(list).unwrap();
+        assert_eq!(s.history(None).unwrap().changes, 0, "nothing is left to put it back into");
     }
 
     #[test]
@@ -779,22 +870,23 @@ mod tests {
         let mut s = Store::prepare(db).unwrap();
         assert!(!s.created);
         assert_eq!(s.last_operation().unwrap().unwrap().label, "Tagged a.png");
-        let list = s.list(1).unwrap();
-        assert_eq!(list.groups, [Group { id: 4, name: "Light".into() }]);
-        let tag = |id, name: &str, group, locked| Tag { id, name: name.into(), group, locked };
-        assert_eq!(list.tags, [tag(7, "dawn", Some(4), false), tag(6, "sea", None, true)]);
-        s.delete_tags(&[7]).unwrap();
-        s.add_tags(1, Some(4), &["dusk".into()]).unwrap();
-        assert_eq!(s.list(1).unwrap().tags[1], tag(8, "dusk", Some(4), false));
-        s.delete_group(4).unwrap();
-        assert_eq!(s.list(1).unwrap().tags[1].group, None);
-        assert_eq!(s.add_group(1, "Light").unwrap(), 5);
         s.add_viewed("/a.png").unwrap();
         // It is not known when these were made.
         assert_eq!(s.history(Some(60)).unwrap(), History { viewed: 1, ..Default::default() });
         assert_eq!(s.history(None).unwrap(), History { viewed: 1, moved: 0, changes: 1, bookmarks: 1 });
         s.clear_history(&EVERYTHING, None).unwrap();
         assert_eq!(s.history(None).unwrap(), History::default());
+
+        let list = s.list(1).unwrap();
+        assert_eq!(list.groups, [Group { id: 4, name: "Light".into() }]);
+        let tag = |id, name: &str, group, locked| Tag { id, name: name.into(), group, locked };
+        assert_eq!(list.tags, [tag(7, "dawn", Some(4), false), tag(6, "sea", None, true)]);
+        s.delete_tags(1, &[7], "").unwrap();
+        s.add_tags(1, Some(4), &["dusk".into()]).unwrap();
+        assert_eq!(s.list(1).unwrap().tags[1], tag(8, "dusk", Some(4), false));
+        s.delete_group(1, 4, "").unwrap();
+        assert_eq!(s.list(1).unwrap().tags[1].group, None);
+        assert_eq!(s.add_group(1, "Light").unwrap(), 5);
     }
 
     #[test]

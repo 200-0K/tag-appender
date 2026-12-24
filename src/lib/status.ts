@@ -35,21 +35,23 @@ export interface Now {
 
 const ICONS = { done: 'check', undone: 'back', note: null, problem: 'warning' } as const
 
+/** What there is behind a message. */
+export const more = ({ errors, show }: Message) => (errors?.length ? 'details' : show ? 'show' : undefined)
+
 export function statusOf({ job, message, library, reading, update }: Now): Status {
   if (job) {
     const { label: text, done, total, percent } = job
     return {
       text,
       icon: 'busy',
-      count: percent ? `${done}%` : `${number(done)} of ${number(total)}`,
+      count: percent ? `${done}%` : total > 1 ? `${number(done)} of ${number(total)}` : undefined,
       progress: (done / Math.max(1, total)) * 100,
       action: 'cancel'
     }
   }
   if (message) {
-    const { text, kind, stays, show, errors } = message
-    const action = errors?.length ? 'details' : show ? 'show' : stays ? 'details' : undefined
-    return { text, icon: ICONS[kind], action }
+    const { text, kind, stays } = message
+    return { text, icon: ICONS[kind], action: more(message) ?? (stays ? 'details' : undefined) }
   }
   if (reading) return { text: 'Reading the folder', icon: 'busy', count: plural(library.total, 'file') }
   if (update && update.progress !== null) {
@@ -70,9 +72,9 @@ export type Piece = { text: string } | { start: string; end: string }
 
 const [OPEN, CLOSE] = ['\u2068', '\u2069']
 
-export const named = (name: string) => OPEN + name.replaceAll(OPEN, '').replaceAll(CLOSE, '') + CLOSE
-
 const plain = (text: string) => text.replaceAll(OPEN, '').replaceAll(CLOSE, '')
+
+export const named = (name: string) => OPEN + plain(name) + CLOSE
 
 export function pieces(text: string): Piece[] {
   return text

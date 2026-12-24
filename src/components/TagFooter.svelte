@@ -56,7 +56,7 @@
     class="button primary"
     id="tag"
     title="Save the tags and go to the next file (Enter)"
-    disabled={count === 0 || app.job !== null || (textFile && !moves)}
+    disabled={count === 0 || app.occupied || (textFile && !moves)}
     onclick={app.tag}
   >
     {count > 1 ? `Tag ${number(count)} files` : 'Tag'}

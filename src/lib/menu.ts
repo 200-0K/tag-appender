@@ -6,9 +6,8 @@ export interface Place {
   button?: HTMLElement
 }
 
-/** Under the clicked button, in line with its left side, or with its right side for a menu of the given width. */
-export function below(e: MouseEvent, width?: number): Place {
-  const button = e.currentTarget as HTMLElement
+/** Under a button, in line with its left side, or with its right side for a menu of the given width. */
+export function below(button: HTMLElement, width?: number): Place {
   const { left, right, bottom } = button.getBoundingClientRect()
   return { x: width === undefined ? left : right - width, y: bottom + 4, button }
 }

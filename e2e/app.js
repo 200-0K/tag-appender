@@ -402,6 +402,7 @@ class Driven {
   }
 
   async type(selector, text) {
+    await this.until(() => this.has(selector), selector)
     await this.click(selector)
     await this.driver.findElement(By.css(selector)).sendKeys(text)
   }

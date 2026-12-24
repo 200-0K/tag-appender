@@ -52,15 +52,6 @@ import {
 import { named, type Message } from './status'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
 
-/** A change of a tag list that can be taken back while the app is open. */
-interface ListChange {
-  list: number
-  text: string
-  /** The last change to files before it. Later ones have to be taken back first. */
-  after: number
-  undo: () => Promise<boolean>
-}
-
 const SHOWN_FOR = 5000
 const REMEMBERED = 8
 
@@ -125,21 +116,17 @@ class App {
   choice = $state.raw<Choice>(NOTHING)
 
   job = $state.raw<Job | null>(null)
-  #changed = $state.raw<{ id: number; label: string } | null>(null)
-  #listChanges = $state.raw<ListChange[]>([])
-  #listChange = $derived.by(() => {
-    const last = this.#listChanges.at(-1)
-    return last && last.after >= (this.#changed?.id ?? 0) ? last : null
-  })
+  /** Whether a long task with many steps is running. What is pressed while a single file is slow waits its turn. */
+  occupied = $derived((this.job?.total ?? 0) > 1)
   /** What undo would take back. */
-  undoable = $derived(this.#listChange?.text ?? this.#changed?.label ?? null)
+  undoable = $state<string | null>(null)
 
   /** What happened last, newest first. */
   messages = $state.raw<Message[]>([])
   #passing = $state.raw<Message | null>(null)
-  /** Stays until someone has looked at it. */
-  #waiting = $state.raw<Message | null>(null)
-  message = $derived(this.#passing ?? this.#waiting)
+  /** Those that stay until someone has looked at them, newest first. */
+  #unseen = $state.raw<Message[]>([])
+  message = $derived(this.#passing ?? this.#unseen[0] ?? null)
   dialog = $state.raw<Dialog | null>(null)
   menu = $state.raw<FileMenu | null>(null)
   playing = $state.raw<Playing | null>(null)
@@ -155,6 +142,8 @@ class App {
     return () => void this.overlays--
   }
   update = $state.raw<(Update & { progress: number | null }) | null>(null)
+  /** What came of looking for a new version, or of getting it. */
+  updateAnswer = $state('')
 
   known: Known = $derived(
     this.counts ? { total: this.counts.total, counts: new Map(this.counts.tags) } : UNKNOWN
@@ -202,9 +191,14 @@ class App {
   say(text: string, about: Partial<Omit<Message, 'text' | 'at'>> = {}) {
     const { kind = 'done', stays = kind === 'problem', show, errors } = about
     const message = { text, kind, stays, show, errors, at: Date.now() }
-    this.messages = [message, ...this.messages].slice(0, REMEMBERED)
     this.#passing = stays ? null : message
-    if (stays) this.#waiting = message
+    if (stays) {
+      // The same problem again is still one problem.
+      const same = this.#unseen.find((m) => m.text === text)
+      if (same) message.errors = [...new Set([...(errors ?? []), ...(same.errors ?? [])])].slice(0, 20)
+      this.#unseen = [message, ...this.#unseen.filter((m) => m !== same)]
+    }
+    this.messages = [message, ...this.messages].filter((m, i) => i < REMEMBERED || this.#unseen.includes(m))
     this.release()
   }
 
@@ -216,24 +210,24 @@ class App {
     this.#timer = setTimeout(() => (this.#passing = null), SHOWN_FOR)
   }
 
-  /** Someone has looked at what was there. */
-  seen = () => {
+  /** Someone has looked at this message, or at all of them. */
+  seen(message?: Message) {
     this.#passing = null
-    this.#waiting = null
+    this.#unseen = message ? this.#unseen.filter((m) => m !== message) : []
   }
 
   fail = (error: unknown) => this.say(String(error), { kind: 'problem' })
 
   async #readUndoable() {
-    this.#changed = await api.undoable().catch(() => null)
+    this.undoable = (await api.undoable().catch(() => null))?.label ?? null
   }
 
   /**
    * Runs tasks that change files one after another, so that quick presses are not lost, and reports
-   * problems. During a long task, which shows its progress, further ones are not taken.
+   * problems. During a long task with many steps, further ones are not taken.
    */
   #work(task: () => Promise<unknown>): Promise<void> {
-    if (this.job) return Promise.resolve()
+    if (this.occupied) return Promise.resolve()
     this.#last = this.#last.then(async () => {
       this.#busy = true
       try {
@@ -405,7 +399,6 @@ class App {
 
   async clearHistory(what: History<boolean>, minutes: number | null) {
     await api.clearHistory(what, minutes)
-    if (what.changes) this.#listChanges = []
     await this.#readUndoable()
     this.say('History cleared')
   }
@@ -491,7 +484,8 @@ class App {
 
   async #loadList() {
     const id = this.workspace.listId ?? this.lists[0]?.id
-    this.list = id === undefined ? null : await api.editList(id, { do: 'read' }).catch(() => null)
+    const read = id === undefined ? null : await api.editList(id, { do: 'read' }).catch(() => null)
+    this.list = read?.list ?? null
   }
 
   /** Shows another tag list. The selection goes back to what the files have. */
@@ -502,11 +496,16 @@ class App {
     this.choice = reset(this.known, this.list?.tags ?? [])
   }
 
-  async editList(edit: ListEdit, id = this.list?.id): Promise<boolean> {
-    if (id === undefined) return false
+  async editList(edit: ListEdit): Promise<boolean> {
+    if (!this.list) return false
+    const { id } = this.list
     try {
-      const list = await api.editList(id, edit)
+      const { list, label } = await api.editList(id, edit)
       if (this.list?.id === id) this.list = list
+      if (label) {
+        this.say(label)
+        await this.#readUndoable()
+      }
       if (edit.do === 'rename') this.lists = await api.lists()
       return true
     } catch (e) {
@@ -527,42 +526,20 @@ class App {
     }
   }
 
-  /** Says what was deleted from this list, and notes how to take it back. */
-  #deleted(what: string, note: string, list: number, restore: ListEdit) {
-    const text = `Deleted ${what}`
-    const change = { list, text, after: this.#changed?.id ?? 0, undo: () => this.editList(restore, list) }
-    this.#listChanges = [...this.#listChanges, change]
-    this.say(`${text}. ${note}`)
-  }
-
   async deleteList(id: number) {
     await api.deleteList(id)
-    this.#listChanges = this.#listChanges.filter((change) => change.list !== id)
     await this.openList(null)
+    // What was deleted from it cannot come back any more.
+    await this.#readUndoable()
   }
 
   async deleteTags(tags: Tag[]) {
-    if (!this.list) return
-    const { id } = this.list
-    const order = this.list.tags.map((t) => t.id)
     if (!(await this.editList({ do: 'deleteTags', ids: tags.map((t) => t.id) }))) return
     this.choice = drop(
       this.choice,
       tags.map((t) => t.name),
       this.known
     )
-    const what = tags.length === 1 ? named(tags[0]!.name) : plural(tags.length, 'tag')
-    this.#deleted(`${what} from the list`, 'Files keep their tags', id, { do: 'restoreTags', tags, order })
-  }
-
-  async deleteGroup(group: Named) {
-    if (!this.list) return
-    const { id, groups, tags } = this.list
-    const before = groups[groups.findIndex((g) => g.id === group.id) + 1]?.id ?? null
-    const own = tags.filter((t) => t.group === group.id).map((t) => t.id)
-    if (!(await this.editList({ do: 'deleteGroup', id: group.id }))) return
-    const restore = { do: 'restoreGroup', group, before, tags: own } as const
-    this.#deleted(`the group ${named(group.name)}`, 'Its tags are still in the list', id, restore)
   }
 
   async lock(tags: Tag[], locked: boolean) {
@@ -619,21 +596,12 @@ class App {
   undo = () =>
     this.#work(async () => {
       if (!this.undoable) return this.say('Nothing to undo', { kind: 'note' })
-      const change = this.#listChange
-      if (change) {
-        this.#listChanges = this.#listChanges.slice(0, -1)
-        if (await change.undo()) this.say(`Undone: ${change.text}`, { kind: 'undone' })
-        return
-      }
-      const { label, errors } = await api.undo()
+      const { label, errors, list } = await api.undo()
+      if (list !== null && list === this.list?.id) await this.editList({ do: 'read' })
       if (errors.length) {
         const help = 'If a file is open in another program, close it and undo again.'
         this.say(`Not everything could be undone: ${label}`, { kind: 'problem', errors: [...errors, help] })
-      } else {
-        // What it made is gone again.
-        this.messages = this.messages.map((m) => (m.text.startsWith(label) ? { ...m, show: undefined } : m))
-        this.say(`Undone: ${label}`, { kind: 'undone' })
-      }
+      } else this.say(`Undone: ${label}`, { kind: 'undone' })
       await this.go({ to: 'stay' })
     })
 
@@ -682,13 +650,13 @@ class App {
   #save = (task: Parameters<typeof drawing<Saved>>[0], note: string | null) =>
     this.#work(async () => {
       const saved = await drawing(task)
-      const { label, failed, errors, cancelled, path, listed } = saved
+      const { label, failed, errors, cancelled, path } = saved
       const missed = failed && (failed === 1 ? errors[0] : `${plural(failed, 'file')} could not be saved`)
       const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
       if (text.length) {
         this.say(text.join('. '), {
           kind: failed ? 'problem' : 'done',
-          show: path ? () => (listed ? this.show(path) : this.showInFolder(path)) : undefined,
+          show: path ? () => this.show(path) : undefined,
           errors: failed > 1 ? errors : undefined
         })
       } else if (cancelled) this.say('Cancelled, nothing was saved', { kind: 'note' })
@@ -712,14 +680,12 @@ class App {
 
   /** Goes to a file, also if the filter hides it, or if it is in a folder that is not open any more. */
   show = async (path: string) => {
+    if (!(await api.hasFile(path))) return api.showInFolder(path).catch(this.fail)
     await this.go({ to: 'file', path })
     if (this.focus.file?.path === path) return
     await this.clearFilter()
     await this.go({ to: 'file', path })
-    if (this.focus.file?.path !== path) this.showInFolder(path)
   }
-
-  showInFolder = (path: string) => api.showInFolder(path).catch(this.fail)
 
   autoTag = async () => {
     if (!this.workspace.autoTag.trim()) {
@@ -755,27 +721,28 @@ class App {
 
   // Updates
 
-  /** Returns what to say about it, which is nothing if there is a new version. */
-  checkUpdate = async (): Promise<string> => {
+  checkUpdate = async () => {
+    this.updateAnswer = ''
     try {
       const found = await api.checkUpdate()
       this.update = found && { ...found, progress: null }
-      return found ? '' : 'This is the newest version.'
+      if (!found) this.updateAnswer = 'This is the newest version.'
     } catch (e) {
-      return String(e)
+      this.updateAnswer = String(e)
     }
   }
 
-  /** Returns what went wrong. */
-  installUpdate = async (): Promise<string> => {
-    if (!this.update) return ''
+  installUpdate = async () => {
+    if (!this.update) return
+    this.updateAnswer = ''
     if (this.update.installs) this.update = { ...this.update, progress: 0 }
     try {
       await api.installUpdate()
-      return ''
     } catch (e) {
+      this.updateAnswer = String(e)
+      if (this.dialog?.kind !== 'settings') this.fail(e)
+    } finally {
       this.update = this.update && { ...this.update, progress: null }
-      return String(e)
     }
   }
 }

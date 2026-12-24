@@ -4,14 +4,14 @@
   import { api } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { number } from '../lib/format'
-  import type { Place } from '../lib/menu'
-  import { ago, pieces, statusOf, type Message, type Status } from '../lib/status'
+  import { below, type Place } from '../lib/menu'
+  import { ago, more, pieces, statusOf, type Message } from '../lib/status'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
   let line = $state<HTMLElement>()
-  let now = $state<HTMLElement>()
-  let menu = $state<(Place & { width: number; now: number }) | null>(null)
+  let button: HTMLElement
+  let menu = $state<Place | null>(null)
 
   /** Most folders are read in an instant, which is not worth a word. */
   let reading = $state(false)
@@ -27,32 +27,40 @@
 
   const { job, message, library, update } = $derived(app)
   const status = $derived(statusOf({ job, message, library, reading, update }))
+  const NAMES = { cancel: 'Cancel', details: 'Details', show: 'Show', update: 'Update' }
 
   /** The messages of before, where also the longest one can be read in full. */
   function toggle() {
-    const { left, bottom, width } = line!.getBoundingClientRect()
-    menu = menu ? null : { x: left, y: bottom + 4, width, button: now, now: Date.now() }
-    app.seen()
+    if (menu) close()
+    else menu = below(button)
   }
 
-  function details({ text, errors }: Message) {
-    if (!errors?.length) return toggle()
+  function close() {
     menu = null
     app.seen()
-    app.dialog = { kind: 'errors', title: text, errors }
   }
 
-  function show(message: Message) {
+  function click({ detail }: MouseEvent) {
+    if (detail && dragged) return
+    // The second click of a double click takes back the first one.
+    if (detail > 1) menu = null
+    else toggle()
+  }
+
+  /** Opens what there is behind a message. */
+  function look(message: Message) {
+    const { text, errors, show } = message
+    if (!more(message)) return toggle()
     menu = null
-    app.seen()
-    message.show?.()
+    app.seen(message)
+    if (errors?.length) app.dialog = { kind: 'errors', title: text, errors }
+    else show?.()
   }
 
-  const actions: Record<NonNullable<Status['action']>, [string, () => unknown]> = {
-    cancel: ['Cancel', api.cancel],
-    details: ['Details', () => message && details(message)],
-    show: ['Show', () => message && show(message)],
-    update: ['Update', () => (app.dialog = { kind: 'settings' })]
+  function act() {
+    if (status.action === 'cancel') api.cancel()
+    else if (status.action === 'update') app.dialog = { kind: 'settings' }
+    else if (message) look(message)
   }
 
   // This is where one takes hold of a window, so it can be moved here like anywhere else in the title bar.
@@ -86,6 +94,7 @@
   class="status"
   bind:this={line}
   inert={app.dialog !== null}
+  aria-busy={library.scanning}
   onpointerenter={app.hold}
   onpointerleave={app.release}
 >
@@ -94,8 +103,8 @@
     title={status.text}
     aria-haspopup="menu"
     aria-expanded={menu !== null}
-    bind:this={now}
-    onclick={(e) => (e.detail && dragged) || toggle()}
+    bind:this={button}
+    onclick={click}
     ondblclick={() => getCurrentWindow().toggleMaximize()}
     onpointerdown={press}
     onpointermove={move}
@@ -104,14 +113,11 @@
     <span class="text" role="status" aria-live={job ? 'off' : 'polite'}>{@render sentence(status.text)}</span>
     {#if status.count}<span class="mute">{status.count}</span>{/if}
   </button>
-  {#if status.action}
-    {const [name, act] = $derived(actions[status.action])}
-    <button class="action" onclick={act}>{name}</button>
-  {/if}
+  {#if status.action}<button class="action" onclick={act}>{NAMES[status.action]}</button>{/if}
   <button
-    class="undo"
+    class="icon-button undo"
     onclick={app.undo}
-    disabled={!app.undoable || job !== null}
+    disabled={!app.undoable || app.occupied}
     title={app.undoable ? `Undo: ${app.undoable} (Ctrl+Z)` : 'Nothing to undo'}
   >
     <Icon name="back" size={17} />
@@ -119,27 +125,22 @@
   {#if status.progress !== undefined}<i style:width="{status.progress}%"></i>{/if}
 </div>
 
-{#if menu}
-  <Menu at={menu} close={() => (menu = null)} width={menu.width}>
-    <p class="numbers mute">
-      <span>{number(library.tagged)} of {number(library.total)} tagged</span>
-      <span>{number(library.total - library.tagged)} left</span>
-    </p>
-    {#each app.messages as message (message)}
-      <div class="past">
-        <span>{message.text}</span>
-        {#if message.errors?.length}
-          <button class="action" onclick={() => details(message)}>Details</button>
-        {:else if message.show}
-          <button class="action" onclick={() => show(message)}>Show</button>
-        {/if}
-        <time>{ago(message.at, menu.now)}</time>
-      </div>
-    {:else}
-      <div class="past mute">Nothing has happened yet</div>
-    {/each}
-  </Menu>
-{/if}
+<Menu at={menu} {close} width={line?.offsetWidth}>
+  <p class="numbers mute">
+    <span>{number(library.tagged)} of {number(library.total)} tagged</span>
+    <span>{number(library.total - library.tagged)} left</span>
+  </p>
+  {#each app.messages as message (message)}
+    {const action = more(message)}
+    <div class="past">
+      <span>{message.text}</span>
+      {#if action}<button class="action" onclick={() => look(message)}>{NAMES[action]}</button>{/if}
+      <time class="mute">{ago(message.at, Date.now())}</time>
+    </div>
+  {:else}
+    <div class="past mute">Nothing has happened yet</div>
+  {/each}
+</Menu>
 
 <style>
   .status {
@@ -221,15 +222,7 @@
     color: var(--blue);
     font-weight: 600;
   }
-  .undo {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 34px;
-    color: var(--mute);
-  }
-  .now:hover,
-  .undo:hover:not(:disabled) {
+  .now:hover {
     color: var(--text);
   }
   i {
@@ -259,6 +252,5 @@
   time {
     flex: none;
     padding-left: 6px;
-    color: var(--mute);
   }
 </style>

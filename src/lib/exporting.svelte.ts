@@ -232,7 +232,7 @@ class Exporting {
   }
 
   get ready() {
-    if (app.job) return false
+    if (app.occupied) return false
     if (app.grid) return this.found > 0
     if (this.isDocument) return this.pages.length > 0
     if (this.isTrimming) return this.#playing !== null

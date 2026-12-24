@@ -101,18 +101,25 @@ describe('the title bar with a real mouse', { skip: process.platform !== 'win32'
     assert.ok(x >= 0 && y >= 0 && x + width <= free.width && y + height <= free.height, `${x} ${y} ${width}`)
   })
 
-  for (const [name, spot] of [
-    ['the title bar', () => beside(app)],
-    ['the status in its middle', () => app.middle('.status .now')]
-  ]) {
-    it(`moves the window by ${name}`, async () => {
-      const before = await place()
-      mouse(await spot(), [-40, 30])
-      await app.until(async () => (await place()).y === before.y + 30, 'the window to move')
-      assert.equal((await place()).x, before.x - 40)
-      assert.equal(await app.has('.menu'), false, 'that was no click')
-    })
+  /** Where the window goes when it is dragged from a spot by 80 pixels to the left and 60 down. */
+  async function dragged(spot) {
+    const before = await place()
+    mouse(spot, [-80, 60])
+    await app.until(async () => (await place()).y !== before.y, 'the window to move')
+    const { x, y } = await place()
+    assert.equal(await app.has('.menu'), false, 'that was no click')
+    return [x - before.x, y - before.y]
   }
+
+  it('moves the window', async () => {
+    assert.deepEqual(await dragged(await beside(app)), [-80, 60])
+  })
+
+  it('moves the window by the status in its middle', async () => {
+    // It starts to move after the first steps, when it is clear that this is no click.
+    const [x, y] = await dragged(await app.middle('.status .now'))
+    assert.ok(x <= -40 && x >= -80 && y >= 30 && y <= 60, `moved by ${x}, ${y}`)
+  })
 
   it('shows what happened on a click on the status, also after the window was moved by it', async () => {
     mouse(await app.middle('.status .now'), 'click')

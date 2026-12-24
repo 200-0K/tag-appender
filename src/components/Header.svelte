@@ -13,7 +13,7 @@
   <div class="where" inert={app.dialog !== null}>
     <button
       class="text-button name"
-      onclick={(e) => (menu = menu ? null : below(e))}
+      onclick={(e) => (menu = menu ? null : below(e.currentTarget))}
       title="Workspace and folder"
       aria-haspopup="menu"
       aria-expanded={menu !== null}
