@@ -138,18 +138,41 @@ export function mouse([x, y], action) {
   const drag = Array.isArray(action)
     ? [down, ...[0.2, 0.4, 0.6, 0.8, 1].map((part) => move(action[0] * part, action[1] * part)), up]
     : [wait(1500)]
+  inWindow([x, y], [move(-3, 0), move(0, 0), ...(steps[action] ?? drag)].join('\n    '))
+}
+
+/** Which part of the web view Windows finds at a spot. What moves the window is another one than what can be clicked. */
+export const under = (spot) =>
+  inWindow(
+    spot,
+    '$name = New-Object Text.StringBuilder 80; [void][Mouse]::GetClassName([Mouse]::WindowFromPoint($p), $name, 80); "$name"'
+  )
+
+/** Brings the window back if it is minimized, and tells whether it was. */
+export const restore = () =>
+  inWindow(
+    [0, 0],
+    '[Mouse]::IsIconic($window); if ([Mouse]::IsIconic($window)) { [void][Mouse]::ShowWindow($window, 9) }'
+  ) === 'True'
+
+/** Runs PowerShell that knows the window of the app as `$window` and a spot in it as `$p`. */
+function inWindow([x, y], commands) {
   const script = `
     Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition 'using System; using System.Runtime.InteropServices;
       public static class Mouse {
         [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] public static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
         [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref System.Drawing.Point point);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+        [DllImport("user32.dll")] public static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
       }'
     $window = (Get-Process tag-appender | Where-Object MainWindowHandle -ne 0).MainWindowHandle
     $p = New-Object System.Drawing.Point ${Math.round(x)}, ${Math.round(y)}
     [void][Mouse]::ClientToScreen($window, [ref]$p)
-    ${[move(-3, 0), move(0, 0), ...(steps[action] ?? drag)].join('\n    ')}`
-  execFileSync('powershell', ['-NoProfile', '-Command', script])
+    ${commands}`
+  return execFileSync('powershell', ['-NoProfile', '-Command', script]).toString().trim()
 }
 
 class Driven {

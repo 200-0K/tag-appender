@@ -84,7 +84,6 @@
   oncontextmenu={(e) => (e.target as HTMLElement).matches('input, textarea, pre') || e.preventDefault()}
 />
 
-{#if !mac}<WindowButtons />{/if}
 {#if broken}
   <div class="bar" data-tauri-drag-region></div>
   <p class="broken">{broken}</p>
@@ -103,6 +102,8 @@
   </div>
   <Dialogs />
 {/if}
+<!-- After the header. Where both are, the last one decides whether Windows sees a button or a title bar to drag. -->
+{#if !mac}<WindowButtons />{/if}
 
 <style>
   .app {

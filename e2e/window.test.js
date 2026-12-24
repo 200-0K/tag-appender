@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { mouse, openApp, photograph } from './app.js'
+import { mouse, openApp, photograph, restore, under } from './app.js'
 import { png } from './samples.js'
 
 const files = { 'a.png': png(), 'b.png': png() }
@@ -115,8 +115,29 @@ describe('the title bar with a real mouse', { skip: process.platform !== 'win32'
     await app.until(() => app.has('[title="Maximize"]'), 'the small window')
   })
 
+  it('has buttons that are no part of what moves the window', async () => {
+    const [button, bar] = [
+      under(await app.middle('[title="Settings"]')),
+      under(await app.middle('.progress'))
+    ]
+    assert.notEqual(button, bar)
+    for (const title of ['Minimize', 'Close']) {
+      assert.equal(under(await app.middle(`[title="${title}"]`)), button, title)
+    }
+  })
+
+  it('minimizes', async () => {
+    mouse(await app.middle('[title="Minimize"]'), 'click')
+    await app.until(restore, 'the window to go')
+  })
+
   it('maximizes with a double click', async () => {
     mouse(await app.middle('.progress'), 'double')
     await app.until(() => app.has('[title="Restore"]'), 'the large window')
+  })
+
+  it('closes', async () => {
+    mouse(await app.middle('[title="Close"]'), 'click')
+    await app.untilEnded()
   })
 })

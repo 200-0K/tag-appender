@@ -1,6 +1,6 @@
 // Temporary: what happens on screen while a real mouse rests on a button of the window.
 import { execFileSync } from 'node:child_process'
-import { openApp, mouse, photograph } from './app.js'
+import { openApp, mouse, photograph, restore } from './app.js'
 import { png } from './samples.js'
 
 /** Moves the real mouse to a spot, rests, trembles, and tells every change of colour and of the window below. */
@@ -45,9 +45,15 @@ try {
       window.stamp = performance.now()
       if (window.recording) return
       window.recording = true
-      const add = (text) => window.seen.length < 60 && window.seen.push(`${Math.round(performance.now() - window.stamp)} ${text}`)
+      const add = (text) =>
+        window.seen.length < 60 && window.seen.push(`${Math.round(performance.now() - window.stamp)} ${text}`)
       const name = (e) => e?.closest?.('button')?.title ?? e?.localName ?? 'none'
-      for (const type of ['pointerover', 'pointerout', 'pointerleave', 'pointercancel']) document.addEventListener(type, (e) => add(`${type} ${name(e.target)} -> ${name(e.relatedTarget)}`), true)
+      for (const type of ['pointerover', 'pointerout', 'pointerleave', 'pointercancel'])
+        document.addEventListener(
+          type,
+          (e) => add(`${type} ${name(e.target)} -> ${name(e.relatedTarget)}`),
+          true
+        )
       addEventListener('blur', () => add('blur'))
       let last = ''
       const look = () => {
@@ -66,19 +72,24 @@ try {
       }, title)
       await record()
       const seen = watch(spot, corner)
-      console.log(`\n== ${what}: ${title}\n   screen: ${seen}\n   page:   ${(await app.run(() => window.seen)).join(' | ')}`)
+      console.log(
+        `\n== ${what}: ${title}\n   screen: ${seen}\n   page:   ${(await app.run(() => window.seen)).join(' | ')}`
+      )
     }
   }
   const three = ['Close', 'Minimize', 'Settings']
-  await all('as it is', three)
-  photograph('hover')
-  mouse(await app.middle('[title="Maximize"]'), 'click')
-  await app.until(() => app.has('[title="Restore"]'), 'the large window')
-  await all('large window', three)
-  await app.run(() => window.__TAURI_INTERNALS__.invoke('maximize_button', { bounds: { x: 0, y: 0, width: 1, height: 1 } })).catch((e) => console.log(String(e).slice(0, 200)))
-  await all('without the helper', ['Close', 'Minimize'])
-  await app.run(() => document.querySelectorAll('.buttons button').forEach((b) => { b.dataset.title = b.title; b.removeAttribute('title') }))
-  await all('without helper and tooltips', ['Close', 'Minimize'])
+  await all('new order', three)
+  photograph('hover-new')
+  mouse(await app.middle('[title="Minimize"]'), 'click')
+  await new Promise((done) => setTimeout(done, 1000))
+  console.log('\n== a real click on Minimize minimizes, new order:', restore())
+  await new Promise((done) => setTimeout(done, 1000))
+  await app.run(() => document.querySelector('.app').before(document.querySelector('.buttons')))
+  await new Promise((done) => setTimeout(done, 500))
+  await all('old order', three)
+  mouse(await app.middle('[title="Minimize"]'), 'click')
+  await new Promise((done) => setTimeout(done, 1000))
+  console.log('\n== a real click on Minimize minimizes, old order:', restore())
 } finally {
   await app.close()
 }
