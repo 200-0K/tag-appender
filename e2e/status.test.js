@@ -239,6 +239,23 @@ describe('undo', () => {
     assert.deepEqual(app.files(), ['a.png'])
   })
 
+  it('right after Cancel, it takes back nothing older', async () => {
+    await app.click('#tag')
+    await app.says('Tagged a.png')
+    fs.rmSync(path.join(app.home, 'data', 'go'))
+    await app.clickText('Auto tag')
+    await app.says('Auto tagging a.png')
+    await app.run(() => {
+      document.querySelector('.status .action').click()
+      document.querySelector('.status .undo').click()
+    })
+    await app.says('Cancelled, nothing was changed')
+    assert.equal(app.read('a.txt'), 'sea')
+    await app.clickUndo()
+    await app.says('Undone: Tagged a.png')
+    assert.deepEqual(app.files(), ['a.png'])
+  })
+
   it('brings deleted tags back, also after a restart', async () => {
     await app.click('[title="Edit the tag list"]')
     await app.clickTag('sea')

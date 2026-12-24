@@ -562,8 +562,10 @@ fn backward(steps: &[Step]) -> Result<()> {
 pub struct Undone {
     /// Reasons for units that could not be undone. Their files are as they were.
     pub failed: Vec<String>,
-    /// The steps of those units, for another try.
+    /// The steps of those units, and of the ones it did not come to, for another try.
     pub left: Vec<Vec<Step>>,
+    /// It ended before it came to all of them.
+    pub cancelled: bool,
     /// Where each file was last and where it is again.
     pub returned: Vec<(PathBuf, PathBuf)>,
     /// New files that are gone again.
@@ -571,10 +573,15 @@ pub struct Undone {
     touched: Vec<PathBuf>,
 }
 
-/// Puts everything back.
-pub fn undo(units: &[Vec<Step>], progress: impl Fn(usize)) -> Undone {
+/// Puts everything back, until `cancel` becomes true.
+pub fn undo(units: &[Vec<Step>], cancel: &AtomicBool, progress: impl Fn(usize)) -> Undone {
     let mut result = Undone::default();
     for (at, steps) in units.iter().enumerate() {
+        if cancel.load(Relaxed) {
+            result.cancelled = true;
+            result.left.extend_from_slice(&units[at..]);
+            break;
+        }
         match backward(steps) {
             Err(e) => {
                 result.failed.push(format!("{e:#}"));

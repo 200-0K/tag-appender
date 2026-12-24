@@ -54,7 +54,10 @@
     if (!['Enter', 'ArrowDown', 'Escape'].includes(name)) return
     e.preventDefault()
     e.currentTarget.blur()
-    if (name === 'Escape') app.setFilter({ text: '' })
+    if (name === 'Escape') text = ''
+    // At once, because the next key is about the files that match.
+    clearTimeout(timer)
+    app.setFilter({ text })
   }
 </script>
 

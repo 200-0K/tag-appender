@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use tag_core::create::{self, Name, New};
 use tag_core::edit::Edit;
 use tag_core::library::{
@@ -84,7 +84,7 @@ impl World {
 
     fn undo(&mut self, operation: i64) {
         let steps = self.store.operation(operation).unwrap();
-        let undone = ops::undo(&steps, |_| {});
+        let undone = ops::undo(&steps, &AtomicBool::new(false), |_| {});
         assert_eq!(undone.failed, Vec::<String>::new());
         undone.update_library(&mut self.library);
         let journeys = undone.journeys();
@@ -372,7 +372,7 @@ fn undo_leaves_files_alone_that_changed_since() {
     let op = w.run(&w.request(&["cat.jpg", "dog.jpg"], Some("a"), false));
     fs::write(w.root.join("cat.txt"), "edited elsewhere").unwrap();
     let steps = w.store.operation(op).unwrap();
-    let failed = ops::undo(&steps, |_| {}).failed;
+    let failed = ops::undo(&steps, &AtomicBool::new(false), |_| {}).failed;
     assert!(failed.len() == 1 && failed[0].contains("changed by another program"), "{failed:?}");
     w.expect(&["cat.jpg", "cat.txt=edited elsewhere", "dog.jpg"]);
 }
@@ -384,7 +384,7 @@ fn what_could_not_be_undone_can_be_tried_again() {
     let undo = |w: &mut World| {
         let last = w.store.last_operation().unwrap().expect("something to undo");
         let units = w.store.operation(last.id).unwrap();
-        w.store.finish_undo(&last, units.len(), &ops::undo(&units, |_| {}).left).unwrap();
+        w.store.finish_undo(&last, units.len(), &ops::undo(&units, &AtomicBool::new(false), |_| {})).unwrap();
     };
     w.run(&w.request(&["cat.jpg", "dog.jpg"], Some("a"), false));
     fs::write(&tag, "edited elsewhere").unwrap();
@@ -403,6 +403,24 @@ fn what_could_not_be_undone_can_be_tried_again() {
     undo(&mut w);
     undo(&mut w);
     w.expect(&["cat.jpg", "cat.txt=edited elsewhere", "dog.jpg"]);
+}
+
+#[test]
+fn undo_can_be_cancelled_and_goes_on_with_the_rest() {
+    let mut w = World::new(&["a.jpg", "b.jpg", "c.jpg"]);
+    let op = w.run(&w.request(&["a.jpg", "b.jpg", "c.jpg"], Some("x"), false));
+    // It counts as often as one likes, also at once, and never as a try that failed.
+    for (stop_after, left) in [(1, 2), (0, 2), (0, 2)] {
+        let last = w.store.last_operation().unwrap().unwrap();
+        let units = w.store.operation(last.id).unwrap();
+        let cancel = AtomicBool::new(stop_after == 0);
+        let undone = ops::undo(&units, &cancel, |done| cancel.store(done == stop_after, Relaxed));
+        assert!(undone.cancelled && undone.failed.is_empty() && undone.left.len() == left);
+        w.store.finish_undo(&last, units.len(), &undone).unwrap();
+        w.expect(&["a.jpg", "b.jpg", "b.txt=x", "c.jpg", "c.txt=x"]);
+    }
+    w.undo(op);
+    w.expect(&["a.jpg", "b.jpg", "c.jpg"]);
 }
 
 #[test]
@@ -615,7 +633,7 @@ fn undo_leaves_a_new_file_alone_that_was_changed_since() {
     let saved = w.save("cat.jpg", &[("copy", "png")]);
     let new = w.root.join("cat - copy.png");
     fs::write(&new, "painted over").unwrap();
-    let undone = ops::undo(&w.store.operation(saved).unwrap(), |_| {});
+    let undone = ops::undo(&w.store.operation(saved).unwrap(), &AtomicBool::new(false), |_| {});
     assert_eq!(undone.failed, ["cat - copy.png was changed by another program in the meantime"]);
     w.expect(&[start.as_slice(), &["cat - copy.png=painted over", "cat - copy.txt=a"]].concat());
 

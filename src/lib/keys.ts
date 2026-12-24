@@ -4,8 +4,11 @@
  * no key at all.
  */
 export function keyName(e: KeyboardEvent): string {
-  if (e.isComposing) return ''
-  if (e.key.length > 1 && e.key !== 'Process') return e.key
+  const named = e.key.length > 1 && e.key !== 'Process'
+  // On macOS, the word has already ended when its Enter arrives. Only this number tells that it was taken.
+  const taken = e.isComposing || (named && e.keyCode === 229)
+  if (taken) return ''
+  if (named) return e.key
   const letter = /^Key([A-Z])$/.exec(e.code)?.[1]
   return (e.key.length === 1 && e.key <= '~' ? e.key : (letter ?? e.key)).toLowerCase()
 }

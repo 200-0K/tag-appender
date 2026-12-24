@@ -2,7 +2,7 @@
 //! Tags themselves live in the `.txt` files, so losing this file never loses a tag.
 
 use crate::library::{mark, Library};
-use crate::ops::{Journey, Step, Unit};
+use crate::ops::{Journey, Step, Undone, Unit};
 use crate::text::unified;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -711,12 +711,15 @@ impl Store {
 
     /// Forgets an operation after undoing it. What could not be undone, perhaps because a file was in use,
     /// can be tried again. If that changes nothing, it is dropped too, so that it does not block older ones.
-    pub fn finish_undo(&mut self, item: &HistoryItem, all: usize, left: &[Vec<Step>]) -> Result<()> {
-        if left.is_empty() || (item.tried && left.len() == all) {
+    /// Undoing that was cancelled does not count as a try.
+    pub fn finish_undo(&mut self, item: &HistoryItem, all: usize, undone: &Undone) -> Result<()> {
+        let Undone { left, cancelled, .. } = undone;
+        if left.is_empty() || (item.tried && left.len() == all && !cancelled) {
             return self.forget_operation(item.id);
         }
         self.replace_steps(item.id, left)?;
-        self.db.execute("UPDATE operation SET state = 'tried' WHERE id = ?", [item.id])?;
+        let state = if *cancelled { "done" } else { "tried" };
+        self.db.execute("UPDATE operation SET state = ? WHERE id = ?", params![state, item.id])?;
         Ok(())
     }
 
@@ -1081,7 +1084,7 @@ mod tests {
         s.finish_operation(id, []).unwrap();
         let last = s.last_operation().unwrap().unwrap();
         assert_eq!((last.label.as_str(), s.undo_list_change(&last).unwrap()), ("Tagged a", None));
-        s.finish_undo(&last, 1, &[]).unwrap();
+        s.finish_undo(&last, 1, &Undone::default()).unwrap();
 
         // What is in the way can be changed, and then it works.
         let other = s.add_group(list, "Light").unwrap();

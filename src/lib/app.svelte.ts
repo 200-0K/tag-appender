@@ -134,7 +134,7 @@ class App {
    */
   occupied = $derived((this.job?.total ?? 0) > 1 && !this.stopping)
   /** What undo would take back. */
-  undoable = $state<string | null>(null)
+  undoable = $state.raw<{ id: number; label: string } | null>(null)
 
   /** What happened last, newest first. */
   messages = $state.raw<Message[]>([])
@@ -171,6 +171,10 @@ class App {
   #untouched = false
   #settling = false
   #busy = false
+  /** Tasks that were asked for and have not ended. */
+  #waiting = 0
+  /** Whether the last one did something that can be undone, or undid something. */
+  #changed = false
   #last: Promise<void> = Promise.resolve()
   #steps = 0
   #queue: Promise<unknown> = Promise.resolve()
@@ -234,7 +238,7 @@ class App {
   fail = (error: unknown) => this.say(String(error), { kind: 'problem' })
 
   async #readUndoable() {
-    this.undoable = (await api.undoable().catch(() => null))?.label ?? null
+    this.undoable = await api.undoable().catch(() => null)
   }
 
   /**
@@ -243,7 +247,9 @@ class App {
    */
   #work(task: () => Promise<unknown>): Promise<void> {
     if (this.occupied) return Promise.resolve()
+    this.#waiting++
     this.#last = this.#last.then(async () => {
+      const before = this.undoable?.id
       this.#busy = true
       try {
         await task()
@@ -253,6 +259,8 @@ class App {
         this.#busy = false
         this.#jobChanged(null)
         await this.#readUndoable()
+        this.#changed = this.undoable?.id !== before
+        this.#waiting--
       }
     })
     return this.#last
@@ -645,17 +653,22 @@ class App {
     await this.go(result.failed || result.cancelled ? { to: 'stay' } : { to: 'next' })
   }
 
-  undo = () =>
-    this.#work(async () => {
+  undo = () => {
+    // While something is being done, it is about that. If that comes to nothing, what was before it stays.
+    const about = this.#waiting > 0
+    return this.#work(async () => {
+      if (about && !this.#changed) return
       if (!this.undoable) return this.say('Nothing to undo', { kind: 'note' })
-      const { label, errors, list } = await api.undo()
+      const { label, errors, part, list } = await api.undo()
       if (list !== null && list === this.list?.id) await this.editList({ do: 'read' })
       if (errors.length) {
         const help = 'If a file is open in another program, close it and undo again.'
         this.say(`Not everything could be undone: ${label}`, { kind: 'problem', errors: [...errors, help] })
-      } else this.say(`Undone: ${label}`, { kind: 'undone' })
+      } else if (part) this.say(`Undone in ${part}`, { kind: 'undone' })
+      else this.say(`Undone: ${label}`, { kind: 'undone' })
       await this.go({ to: 'stay' })
     })
+  }
 
   returnFile = (file: Row) =>
     this.#work(async () => {

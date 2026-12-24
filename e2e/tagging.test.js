@@ -185,6 +185,20 @@ describe('tagging one file at a time', () => {
     await some('Any')
     await app.until(async () => (await rows()).length === 8, 'all files')
   })
+
+  it('goes to what the filter finds, however fast the next key is', async () => {
+    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.clickTag('cat')
+    await app.run(() => {
+      const field = document.querySelector('#filter')
+      field.value = 'h.p'
+      field.dispatchEvent(new InputEvent('input', { bubbles: true }))
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      document.querySelector('#tag').click()
+    })
+    await app.says('Tagged h.png')
+    assert.match(app.read('h.txt'), /cat/)
+  })
 })
 
 describe('only some kinds of files', () => {

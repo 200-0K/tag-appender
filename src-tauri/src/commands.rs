@@ -636,6 +636,9 @@ fn change_files(app: &App, doing: &str, what: &str, done: impl Fn(&str) -> Strin
     let library = app.view().library.clone();
     app.work(doing, |job| {
         let plan = ops::plan(&library, &request)?;
+        if job.cancel.load(Relaxed) {
+            return Ok(Changed::Done(Summary { cancelled: true, ..Default::default() }));
+        }
         if plan.needs_answer() {
             return Ok(Changed::Ask { questions: plan.questions });
         }
@@ -697,6 +700,8 @@ fn perform_by(
 pub struct Undone {
     label: String,
     errors: Vec<String>,
+    /// How far it came before it was cancelled.
+    part: Option<String>,
     /// The tag list that something was put back into.
     list: Option<i64>,
 }
@@ -713,14 +718,14 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
         let last = app.store().last_operation()?.context("There is nothing to undo.")?;
         let list = app.store().undo_list_change(&last)?;
         if list.is_some() {
-            return Ok(Undone { label: last.label, errors: vec![], list });
+            return Ok(Undone { label: last.label, errors: vec![], part: None, list });
         }
         app.work(&format!("Undoing: {}", last.label), |job| {
             let units = app.store().operation(last.id)?;
             app.handle.state::<Player>().release(units.iter().flatten().flat_map(Step::paths));
             app.store().reopen_operation(last.id)?;
-            let undone = ops::undo(&units, |done| job.progress(done, units.len()));
-            app.store().finish_undo(&last, units.len(), &undone.left)?;
+            let undone = ops::undo(&units, &job.cancel, |done| job.progress(done, units.len()));
+            app.store().finish_undo(&last, units.len(), &undone)?;
 
             let mut view = app.view();
             undone.update_library(view.library_mut());
@@ -729,7 +734,8 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
             app.store().forget_files(&undone.removed)?;
             app.follow(undone.journeys())?;
             app.tell_library();
-            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect(), list: None })
+            let part = undone.cancelled.then(|| part(units.len() - undone.left.len(), units.len()));
+            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect(), part, list: None })
         })
     })
     .await

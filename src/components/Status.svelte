@@ -117,7 +117,7 @@
     class="icon-button undo"
     onclick={app.undo}
     disabled={!app.undoable || app.occupied}
-    title={app.undoable ? `Undo: ${app.undoable} (Ctrl+Z)` : 'Nothing to undo'}
+    title={app.undoable ? `Undo: ${app.undoable.label} (Ctrl+Z)` : 'Nothing to undo'}
   >
     <Icon name="back" size={17} />
   </button>

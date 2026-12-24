@@ -21,6 +21,7 @@
 - **The grid opens where you are.** Before, it often stayed far above the file you had just looked at.
 - A folder opens at its first file every time. Before, it was sometimes the second one.
 - **Cancel** answers at once, also with hundreds of thousands of files, and Undo can follow right away.
+- Undo can be cancelled too. The next Undo takes back the rest.
 - Enter or the down key in the filter goes to the files and keeps the filter.
 - Finding a tag starts at the first match, also in a long list that was scrolled down.
 - Every question and dialog can be typed into at once.

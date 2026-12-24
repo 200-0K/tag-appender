@@ -389,7 +389,7 @@ export const api = {
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
   undoable: () => invoke<{ id: number; label: string } | null>('undoable'),
   /** Also returns the tag list that something was put back into. */
-  undo: () => invoke<{ label: string; errors: string[]; list: number | null }>('undo'),
+  undo: () => invoke<{ label: string; errors: string[]; part: string | null; list: number | null }>('undo'),
   returnFile: (file: Row) => invoke<Summary>('return_file', { file: known(file) }),
   autoTag: () => invoke<Summary>('auto_tag'),
   cancel: () => invoke<void>('cancel'),
