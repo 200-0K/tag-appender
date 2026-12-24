@@ -78,6 +78,7 @@ fn main() {
             commands::go,
             commands::selection_tags,
             commands::rows,
+            commands::rows_on_screen,
             commands::set_filter,
             commands::count_with_tag,
             commands::set_bookmark,

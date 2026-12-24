@@ -8,7 +8,10 @@
 - **Pages of a PDF** can be saved with a right click, as a picture or as a PDF of their own. In Export, click the pages you want or type `2-4, 7`.
 - **Parts of videos and sounds**: drag the handles on the timeline, and export what is between them as MP4, GIF, M4A, MP3 or WAV. A right click saves or copies the frame you see.
 - **A new timeline** shows where a video or sound is loud.
-- **A menu or dialog no longer blanks the video** behind it on Windows, and a right click on a video works there too.
+- **A video stays in sight on Windows** behind every menu, list and dialog, and plays on. A right click on it works there too.
+- **Show only images and videos** with one click in the filter, or tick any kinds of files you want to see together.
+- **The checkbox of a tag** adds or removes that tag and leaves the others. A click on its name still selects only that one.
+- **Scrolling fast** through a big folder no longer shows an empty list until you stop.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
 - On Linux, every video starts by itself. Before, a large one sometimes did not.
 - A filter by tags stays correct when it is set while a folder is still being read.

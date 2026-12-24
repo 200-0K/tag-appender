@@ -336,12 +336,17 @@ pub async fn selection_tags(app: AppHandle) -> Reply<Option<TagCounts>> {
 }
 
 #[tauri::command]
-pub async fn rows(app: AppHandle, start: usize, count: usize, visible: usize) -> Reply<Vec<Row>> {
+pub async fn rows(app: AppHandle, start: usize, count: usize) -> Reply<Vec<Row>> {
+    run(app, move |app| Ok(app.view().library.rows(start, count.min(5000)))).await
+}
+
+#[tauri::command]
+pub async fn rows_on_screen(app: AppHandle, start: usize, count: usize, visible: usize) -> Reply<()> {
     run(app, move |app| {
-        let rows = app.view().library.rows(start, count.min(2000));
-        let (above, from_here) = rows.split_at(visible.saturating_sub(start).min(rows.len()));
-        app.media.list(from_here.iter().chain(above.iter().rev()).map(|r| PathBuf::from(&r.path)));
-        Ok(rows)
+        let view = app.view();
+        let places = (visible..start.saturating_add(count)).chain((start..visible).rev());
+        app.media.list(places.filter_map(|at| view.library.path(view.library.view_id(at)?)));
+        Ok(())
     })
     .await
 }

@@ -83,7 +83,7 @@ export interface FileMenu {
   picks?: Picks
 }
 
-const NO_FILTER: Filter = { text: '', kind: null, tagged: null, bookmarked: false, tag: null }
+const NO_FILTER: Filter = { text: '', kinds: [], tagged: null, bookmarked: false, tag: null }
 
 class App {
   boot = $state.raw<Boot>()!
@@ -317,8 +317,8 @@ class App {
   }
 
   get filtered() {
-    const { kind, tagged, bookmarked, tag } = this.filter
-    return kind !== null || tagged !== null || bookmarked || tag !== null
+    const { kinds, tagged, bookmarked, tag } = this.filter
+    return kinds.length > 0 || tagged !== null || bookmarked || tag !== null
   }
 
   clearFilter = () => this.setFilter(NO_FILTER)

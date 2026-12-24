@@ -28,7 +28,7 @@
     <Empty />
   {:else}
     <Files tile={172} height={(width) => width + 24} label="Files" bind:columns>
-      {#snippet item(file, position)}
+      {#snippet item(file, position, hurried)}
         <button
           class={['tile', { selected: file.selected, current: position === app.focus.position }]}
           role="option"
@@ -38,7 +38,7 @@
           ondblclick={() => app.showGrid(false)}
           oncontextmenu={(e) => menu(e, file, position)}
         >
-          <span class="picture"><Thumbnail {file} icon={28} /></span>
+          <span class="picture"><Thumbnail {file} icon={28} wait={hurried} /></span>
           <span class="caption">
             <span class="ellipsis" dir="auto">{file.name}</span>
             <Badges {file} />

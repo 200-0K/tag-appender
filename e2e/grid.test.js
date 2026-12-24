@@ -140,3 +140,65 @@ describe('the grid', () => {
     await app.until(() => app.has('.tile'), 'the files again')
   })
 })
+
+describe('a long list', () => {
+  const COUNT = 4000
+  let app
+  before(async () => {
+    const name = (i) => `${String(i).padStart(4, '0')} ${['ファイル', 'файл', 'ملف', 'été'][i % 4]}.bin`
+    app = await openApp({
+      files: Object.fromEntries(Array.from({ length: COUNT }, (_, i) => [name(i), 'x']))
+    })
+    await app.waitForText(`of ${COUNT.toLocaleString('en')}`, '.position')
+  })
+  after(() => app.close())
+
+  /** Scrolls in every frame, and tells how much of the list was empty at worst, and what is at the top in the end. */
+  const scroll = (by, item) =>
+    app.driver.executeAsyncScript(
+      (by, item, done) => {
+        const box = document.querySelector('.files')
+        const top = box.getBoundingClientRect().top
+        const items = () => [...box.querySelectorAll(item)].map((e) => [e, e.getBoundingClientRect()])
+        let worst = 0
+        let frames = 0
+        const tick = () => {
+          const places = items().map(([, place]) => place)
+          const empty =
+            Math.max(0, Math.min(...places.map((p) => p.top)) - top) +
+            Math.max(0, top + box.clientHeight - Math.max(...places.map((p) => p.bottom)))
+          worst = Math.max(worst, empty)
+          if (++frames < 40) {
+            box.scrollTop += by
+            requestAnimationFrame(tick)
+          } else {
+            const first = () =>
+              items()
+                .find(([, place]) => place.bottom > top + 8)[0]
+                .innerText.trim()
+            setTimeout(() => done({ worst, first: Number(first().slice(0, 4)), at: box.scrollTop }), 300)
+          }
+        }
+        requestAnimationFrame(tick)
+      },
+      by,
+      item
+    )
+
+  it('is never empty while it is scrolled fast, down and up', async () => {
+    for (const by of [300, 1500, 9000, -9000, 9000, -700]) {
+      const { worst, first, at } = await scroll(by, '.row')
+      assert.ok(worst <= 8, `${worst} pixels were empty with ${by} in each frame`)
+      assert.ok(Math.abs(first - at / 44) <= 1, `${first} is not the file at ${at}`)
+    }
+  })
+
+  it('neither is the grid', async () => {
+    await app.key('g')
+    await app.until(() => app.has('.tile'), 'the grid')
+    for (const by of [1500, 9000, -9000]) {
+      const { worst } = await scroll(by, '.tile')
+      assert.ok(worst <= 8, `${worst} pixels were empty with ${by} in each frame`)
+    }
+  })
+})

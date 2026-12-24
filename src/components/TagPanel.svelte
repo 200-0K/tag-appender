@@ -104,17 +104,19 @@
 
   // Clicking
 
-  function click(e: MouseEvent, name: string, tag: Tag | null) {
-    if (!editing || !tag) return app.toggleTag(name, !(e.ctrlKey || e.metaKey))
+  /** A click on the name is about this tag alone. With Ctrl or on the checkbox, the others stay as they are. */
+  function click(e: MouseEvent, name: string, tag: Tag | null, box = false) {
+    const also = box || e.ctrlKey || e.metaKey
+    if (!editing || !tag) return app.toggleTag(name, !also)
     const at = inOrder.indexOf(tag)
     if (e.shiftKey) {
       const range = inOrder.slice(Math.min(anchor, at), Math.max(anchor, at) + 1).map((t) => t.id)
-      chosen = new Set(e.ctrlKey ? [...chosen, ...range] : range)
+      chosen = new Set(also ? [...chosen, ...range] : range)
       return
     }
     anchor = at
-    const next = new Set(e.ctrlKey || e.metaKey ? chosen : [])
-    if (chosen.has(tag.id) && (e.ctrlKey || chosen.size === 1)) next.delete(tag.id)
+    const next = new Set(also ? chosen : [])
+    if (chosen.has(tag.id) && (also || chosen.size === 1)) next.delete(tag.id)
     else next.add(tag.id)
     chosen = next
   }
@@ -184,6 +186,7 @@
 {#snippet row(name: string, tag: Tag | null, following?: Tag)}
   {const state = $derived(mark(name, app.choice, app.known))}
   {const selected = $derived(tag !== null && chosen.has(tag.id))}
+  {const on = $derived(editing && tag ? selected : app.choice.on.has(name))}
   <div
     class={[
       'tag',
@@ -205,10 +208,12 @@
     }}
   >
     <button
-      class="pick"
-      aria-pressed={editing && tag ? selected : app.choice.on.has(name)}
-      onclick={(e) => click(e, name, tag)}
-      ondblclick={() => editing && tag && renameTag(tag)}
+      class="box"
+      role="checkbox"
+      aria-checked={on}
+      aria-label={name}
+      title="Keeps the other tags as they are"
+      onclick={(e) => click(e, name, tag, true)}
     >
       <span class="mark">
         {#if editing && tag}
@@ -217,6 +222,13 @@
           <Icon name={icons[state]!} size={12} weight={2.8} />
         {/if}
       </span>
+    </button>
+    <button
+      class="pick"
+      aria-pressed={on}
+      onclick={(e) => click(e, name, tag)}
+      ondblclick={() => editing && tag && renameTag(tag)}
+    >
       <span class="ellipsis name" dir="auto">{name}</span>
       <small class="numbers">{amount(name)}</small>
     </button>
@@ -529,6 +541,15 @@
   .tag:hover {
     background: var(--raise);
   }
+  .box {
+    display: grid;
+    align-items: center;
+    flex: none;
+    height: 100%;
+    /* As far as the name, so that it is easy to hit. */
+    padding: 0 10px 0 8px;
+    border-radius: 5px;
+  }
   .pick {
     display: flex;
     align-items: center;
@@ -536,7 +557,6 @@
     gap: 10px;
     min-width: 0;
     height: 100%;
-    padding-left: 8px;
     border-radius: 5px;
     text-align: left;
   }
@@ -574,6 +594,9 @@
     border: 1.5px solid var(--edge);
     border-radius: 4px;
     color: var(--mark);
+  }
+  .box:hover .mark {
+    border-color: var(--text);
   }
   .all {
     background: var(--green-soft);

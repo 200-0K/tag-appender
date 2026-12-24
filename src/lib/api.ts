@@ -110,7 +110,8 @@ export interface Library {
 
 export interface Filter {
   text: string
-  kind: Kind | null
+  /** All of them if there are none here. */
+  kinds: readonly Kind[]
   tagged: boolean | null
   bookmarked: boolean
   tag: string | null
@@ -353,8 +354,10 @@ export const api = {
 
   go: (target: Target) => invoke<Focus>('go', { target }),
   selectionTags: () => invoke<TagCounts | null>('selection_tags'),
-  /** Pictures are made from the row at `visible` on. */
-  rows: (start: number, count: number, visible: number) => invoke<Row[]>('rows', { start, count, visible }),
+  rows: (start: number, count: number) => invoke<Row[]>('rows', { start, count }),
+  /** Says which rows are there. Their thumbnails are made first, beginning with the row at `visible`. */
+  rowsOnScreen: (start: number, count: number, visible: number) =>
+    invoke<void>('rows_on_screen', { start, count, visible }),
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
   setBookmark: (file: Row, on: boolean) => invoke<void>('set_bookmark', { file: known(file), on }),

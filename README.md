@@ -29,7 +29,7 @@ Coming from version 2: on Windows, press its update button. Otherwise install ve
 
 ## Tagging
 
-Click a tag to select only that one. **Ctrl+click** adds or removes one tag and leaves the others. **Tag** (or Enter) saves the tags and goes to the next file. The tags you selected stay selected for it.
+Click the name of a tag to select only that one. Its **checkbox** adds or removes it and leaves the others, and so does Ctrl+click. **Tag** (or Enter) saves the tags and goes to the next file. The tags you selected stay selected for it.
 
 | Mark | Meaning |
 | --- | --- |
@@ -41,7 +41,9 @@ Click a tag to select only that one. **Ctrl+click** adds or removes one tag and 
 
 **Lock** a tag to keep it selected for every file.
 
-**Many files**: open the grid (G) and select files with Ctrl, Shift or Ctrl+A. A plain click on a tag replaces the tags of all selected files, and Ctrl+click changes only that tag.
+**Many files**: open the grid (G) and select files with Ctrl, Shift or Ctrl+A. A click on the name of a tag replaces the tags of all selected files, and its checkbox changes only that tag.
+
+**Only some files**: the funnel above the files shows images and videos with one click, or any kinds you tick. Going to the next file then skips the others.
 
 <p align="center"><img src="docs/grid.webp" width="850" alt="Several photos selected in the grid"></p>
 

@@ -8,8 +8,7 @@
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
-  const kinds: [Kind | null, string][] = [
-    [null, 'All files'],
+  const kinds: [Kind, string][] = [
     ['image', 'Images'],
     ['video', 'Videos'],
     ['audio', 'Sound'],
@@ -22,6 +21,21 @@
     [false, 'Untagged'],
     [true, 'Tagged']
   ]
+
+  /** What one chooses with one click. */
+  const usual: [readonly Kind[], string][] = [
+    [[], 'All files'],
+    [['image', 'video'], 'Images and videos']
+  ]
+  const isChosen = (some: readonly Kind[]) =>
+    some.length === app.filter.kinds.length && some.every((kind) => app.filter.kinds.includes(kind))
+
+  /** Adds a kind to the chosen ones, or takes it away. Every kind is the same as all files. */
+  function toggle(kind: Kind) {
+    const now = app.filter.kinds
+    const next = now.includes(kind) ? now.filter((k) => k !== kind) : [...now, kind]
+    app.setFilter({ kinds: next.length === kinds.length ? [] : next })
+  }
 
   let menu = $state<Place | null>(null)
   let text = $state(app.filter.text)
@@ -83,14 +97,22 @@
 
 <Menu at={menu} close={() => (menu = null)} stay>
   <div class="caption">Show</div>
-  {#each kinds as [kind, name] (name)}
+  {#each usual as [some, name] (name)}
     <button
       class="item"
       role="menuitemradio"
-      aria-checked={app.filter.kind === kind}
-      onclick={() => app.setFilter({ kind })}
+      aria-checked={isChosen(some)}
+      onclick={() => app.setFilter({ kinds: some })}
     >
-      <Icon name={app.filter.kind === kind ? 'check' : (kind ?? 'folder')} />
+      <Icon name={isChosen(some) ? 'check' : some.length ? 'shown' : 'folder'} />
+      {name}
+    </button>
+  {/each}
+  <hr />
+  {#each kinds as [kind, name] (kind)}
+    {const chosen = $derived(app.filter.kinds.includes(kind))}
+    <button class="item" role="menuitemcheckbox" aria-checked={chosen} onclick={() => toggle(kind)}>
+      <Icon name={chosen ? 'check' : kind} />
       {name}
     </button>
   {/each}

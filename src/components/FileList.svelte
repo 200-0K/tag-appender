@@ -19,7 +19,7 @@
 <aside>
   <FilterBar />
   <Files height={() => 44} label="Files">
-    {#snippet item(file, position)}
+    {#snippet item(file, position, hurried)}
       {const current = $derived(position === app.focus.position)}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
@@ -27,7 +27,7 @@
         oncontextmenu={(e) => app.openMenu(e, file)}
       >
         <button role="option" aria-selected={current} title={file.path} onclick={(e) => click(e, position)}>
-          <span class="picture"><Thumbnail {file} crop /></span>
+          <span class="picture"><Thumbnail {file} crop wait={hurried} /></span>
           <span class="text">
             <span class="ellipsis" dir="auto">{file.name}</span>
             {#if file.folder}<small class="ellipsis mute">{file.folder}</small>{/if}

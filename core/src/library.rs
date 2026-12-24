@@ -67,7 +67,8 @@ pub struct Library {
 #[serde(rename_all = "camelCase", default)]
 pub struct Filter {
     pub text: String,
-    pub kind: Option<Kind>,
+    /// Files of any of these kinds, or of every kind if there are none.
+    pub kinds: Vec<Kind>,
     pub tagged: Option<bool>,
     pub bookmarked: bool,
     /// Only files with one of these ids, for filters that need more than the index knows.
@@ -281,7 +282,7 @@ impl Library {
         let text = crate::text::folded(&filter.text);
         let fits = |id: &Id| {
             let e = &self.entries[*id as usize];
-            filter.kind.is_none_or(|k| k == e.kind)
+            (filter.kinds.is_empty() || filter.kinds.contains(&e.kind))
                 && filter.tagged.is_none_or(|t| t == (e.flags & TAGGED != 0))
                 && (!filter.bookmarked || e.flags & BOOKMARKED != 0)
                 && filter.only.as_ref().is_none_or(|ids| ids.contains(id))
@@ -725,7 +726,7 @@ mod tests {
     fn filters_and_keeps_places_after_a_move() {
         let dir = folder(&["a.jpg", "b.mp4", "c.jpg", "c.txt"]);
         let mut l = open(dir.path(), false);
-        l.set_filter(Filter { kind: Some(Kind::Image), tagged: Some(false), ..Default::default() });
+        l.set_filter(Filter { kinds: vec![Kind::Image], tagged: Some(false), ..Default::default() });
         assert_eq!(names(&l), ["a.jpg"]);
         l.set_filter(Filter { text: "C".into(), ..Default::default() });
         assert_eq!(names(&l), ["c.jpg"]);
