@@ -1,7 +1,8 @@
 //! Plays video and sound with the bundled mpv, which knows far more formats than the web view.
 //!
-//! mpv runs as its own process and draws into a child window that lies over the preview area, so a
-//! broken file can never take the app down with it. The controls are part of the interface.
+//! mpv runs as its own process, so a broken file can never take the app down with it. It draws into a child window that
+//! lies below the web view. The interface leaves its background out where the video is, so everything else of it, such as
+//! menus, lies above the video as it does above anything else.
 
 use crate::clip::Temporary;
 use crate::waves::Waves;
@@ -42,12 +43,17 @@ pub struct Playing {
     seeks: u64,
     /// Nothing is open, because the file is being moved or was let go of.
     idle: bool,
-    /// The size of the video or of the cover, or 0 if there is nothing to see.
+    /// Whether there is something to see, which is a video or a cover. `None` until that is known.
+    picture: Option<bool>,
+    /// The size of that, or 0.
     width: u32,
     height: u32,
     error: Option<String>,
     #[serde(skip)]
-    picture: Picture,
+    drawn: Drawn,
+    /// Until then, mpv still tells about the last file.
+    #[serde(skip)]
+    loaded: bool,
     #[serde(skip)]
     going: Going,
     #[serde(skip)]
@@ -68,9 +74,7 @@ enum Going {
 
 /// What mpv tells about the picture.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Picture {
-    /// Without one, mpv tells the size of its empty window.
-    exists: bool,
+struct Drawn {
     width: u32,
     height: u32,
     /// Phones film upright by noting how to turn the picture. mpv does so only while drawing.
@@ -223,32 +227,18 @@ impl Player {
         }
     }
 
-    /// The video as it is seen, as a JPG, to put into its place while it is hidden. Without the area around it, the
-    /// picture is `alone`.
-    pub async fn view(&self, alone: bool) -> Result<Vec<u8>> {
-        self.picture(if alone { "subtitles" } else { "window" }, "jpg").await
-    }
-
     /// The picture that is on screen now, as a PNG with every pixel. `None` if this is not the file that is open.
     pub async fn frame(&self, path: &Path) -> Result<Option<Vec<u8>>> {
-        let is_open = Path::new(&self.playing.lock().unwrap().path) == path;
-        if !is_open || self.link.lock().unwrap().is_none() {
+        if Path::new(&self.playing.lock().unwrap().path) != path {
             return Ok(None);
         }
-        self.picture("subtitles", "png").await.map(Some)
-    }
-
-    async fn picture(&self, what: &str, format: &str) -> Result<Vec<u8>> {
-        let (commands, asked, there) = {
-            let link = self.link.lock().unwrap();
-            let link = link.as_ref().context("There is no video.")?;
-            (link.commands.clone(), link.asked.clone(), link.there.clone())
-        };
+        let link = self.link.lock().unwrap().as_ref().map(|l| (l.commands.clone(), l.asked.clone(), l.there.clone()));
+        let Some((commands, asked, there)) = link else { return Ok(None) };
         arrive(&self.playing, there).await?;
-        picture(&commands, &asked, what, format).await
+        picture(&commands, &asked).await.map(Some)
     }
 
-    /// Moves the picture, or hides it so that dialogs and menus are not covered.
+    /// Moves the picture, or hides it.
     pub fn place(&self, bounds: Option<Bounds>) {
         *self.bounds.lock().unwrap() = bounds;
         self.follow();
@@ -323,12 +313,12 @@ async fn arrive(playing: &Mutex<Playing>, mut there: watch::Receiver<()>) -> Res
 }
 
 /// Lets mpv write what it shows into a file and reads it, which is the only way to get it.
-async fn picture(commands: &mpsc::UnboundedSender<Value>, asked: &Asked, what: &str, format: &str) -> Result<Vec<u8>> {
+async fn picture(commands: &mpsc::UnboundedSender<Value>, asked: &Asked) -> Result<Vec<u8>> {
     let id = stamp() >> 12;
-    let file = Temporary::new(format);
+    let file = Temporary::new("png");
     let (tell, answer) = oneshot::channel();
     asked.lock().unwrap().insert(id, tell);
-    commands.send(json!({ "command": ["screenshot-to-file", file.0.to_string_lossy(), what], "request_id": id }))?;
+    commands.send(json!({ "command": ["screenshot-to-file", file.0.to_string_lossy(), "subtitles"], "request_id": id }))?;
     let answer = tokio::time::timeout(Duration::from_secs(10), answer).await;
     asked.lock().unwrap().remove(&id);
     match answer {
@@ -360,7 +350,7 @@ async fn connect(
         .args(["--no-input-default-bindings", "--input-vo-keyboard=no", "--input-cursor=no", "--ytdl=no", "--load-scripts=no"])
         .args(["--hwdec=auto-safe", "--audio-fallback-to-null=yes", "--cover-art-auto=no"])
         // Pictures of the video are only passed on, so they do not have to be small.
-        .args(["--screenshot-png-compression=1", "--screenshot-high-bit-depth=no", "--screenshot-jpeg-quality=92"])
+        .args(["--screenshot-png-compression=1", "--screenshot-high-bit-depth=no"])
         .arg(format!("--input-ipc-server={address}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -505,24 +495,26 @@ impl Playing {
                 "pause" => self.paused = data == true,
                 "eof-reached" => self.ended = data == true,
                 "idle-active" => self.idle = data == true,
-                "vid" => self.picture.exists = data.is_number(),
-                "dwidth" => self.picture.width = number(),
-                "dheight" => self.picture.height = number(),
-                "video-out-params/rotate" => self.picture.turned = number(),
+                "vid" => self.picture = self.loaded.then_some(data.is_number()),
+                "dwidth" => self.drawn.width = number(),
+                "dheight" => self.drawn.height = number(),
+                "video-out-params/rotate" => self.drawn.turned = number(),
                 _ => {}
             },
-            (Some("start-file"), _) => (self.time, self.error) = (0.0, None),
+            (Some("start-file"), _) => (self.time, self.error, self.loaded) = (0.0, None, false),
+            (Some("file-loaded"), _) => self.loaded = true,
             (Some("end-file"), _) if news["reason"] == "error" => {
                 self.error =
                     Some(format!("This file cannot be played ({}).", news["file_error"].as_str().unwrap_or("unknown reason")));
             }
             _ => {}
         }
-        let Picture { exists, width, height, turned } = self.picture;
-        (self.width, self.height) = match (exists, turned % 180) {
-            (false, _) => (0, 0),
-            (true, 0) => (width, height),
-            (true, _) => (height, width),
+        let Drawn { width, height, turned } = self.drawn;
+        (self.width, self.height) = match (self.picture, turned % 180) {
+            // mpv tells the size of its empty window.
+            (None | Some(false), _) => (0, 0),
+            (_, 0) => (width, height),
+            _ => (height, width),
         };
     }
 }
@@ -560,7 +552,7 @@ fn stamp() -> u64 {
 mod surface {
     use super::Bounds;
     use anyhow::{Context, Result};
-    use tauri::{AppHandle, Emitter, Manager};
+    use tauri::{AppHandle, Manager};
     use windows::core::w;
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::CreateSolidBrush;
@@ -571,8 +563,7 @@ mod surface {
     /// The same as `--background-color` above, with blue first.
     const BACKGROUND: COLORREF = COLORREF(0x171514);
 
-    /// A plain child window that mpv draws into. It never takes the keyboard from the interface, and tells it about
-    /// clicks of both buttons. mpv's own window in it does not take part in any of this.
+    /// A plain child window that mpv draws into. The web view above it gets the mouse and the keyboard.
     #[derive(Clone, Copy)]
     pub struct Surface(isize);
 
@@ -586,15 +577,10 @@ mod surface {
             // SAFETY: the window belongs to this process and lives as long as the main window.
             unsafe {
                 let _ = match bounds {
-                    Some(b) => SetWindowPos(
-                        window,
-                        Some(HWND_TOP),
-                        b.x,
-                        b.y,
-                        b.width.max(1),
-                        b.height.max(1),
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    ),
+                    Some(b) => {
+                        let how = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                        SetWindowPos(window, Some(HWND_BOTTOM), b.x, b.y, b.width.max(1), b.height.max(1), how)
+                    }
                     None => {
                         let _ = ShowWindow(window, SW_HIDE);
                         Ok(())
@@ -608,25 +594,21 @@ mod surface {
     pub async fn create(app: &AppHandle) -> Result<Surface> {
         let parent = app.get_webview_window("main").context("no window")?.hwnd()?.0 as isize;
         let (send, made) = tokio::sync::oneshot::channel();
-        let handle = app.clone();
         app.run_on_main_thread(move || {
-            // SAFETY: the parent is our own main window, and `answer` frees the handle together with the window.
+            // SAFETY: the parent is our own main window.
             let window = unsafe {
                 let class = WNDCLASSW {
                     lpfnWndProc: Some(answer),
                     lpszClassName: w!("TagAppenderVideo"),
-                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                     hbrBackground: CreateSolidBrush(BACKGROUND),
                     ..Default::default()
                 };
                 // Does nothing if a player was there before.
                 RegisterClassW(&class);
-                let style = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+                // Without WS_CLIPSIBLINGS, because nothing would be left of it below the web view.
+                let style = WS_CHILD | WS_CLIPCHILDREN;
                 let parent = Some(HWND(parent as *mut _));
                 CreateWindowExW(WS_EX_NOPARENTNOTIFY, class.lpszClassName, w!(""), style, 0, 0, 1, 1, parent, None, None, None)
-                    .inspect(|window| {
-                        SetWindowLongPtrW(*window, GWLP_USERDATA, Box::into_raw(Box::new(handle)) as isize);
-                    })
             };
             let _ = send.send(window.map(|w| Surface(w.0 as isize)));
         })?;
@@ -634,28 +616,6 @@ mod surface {
     }
 
     unsafe extern "system" fn answer(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        let app = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut AppHandle;
-        match message {
-            WM_LBUTTONDOWN => {
-                if let Some(app) = app.as_ref() {
-                    let _ = app.emit("tap", ());
-                }
-                return LRESULT(0);
-            }
-            WM_RBUTTONUP => {
-                // Two numbers of 16 bits in one.
-                let at = (lparam.0 as i16, (lparam.0 >> 16) as i16);
-                if let Some(app) = app.as_ref() {
-                    let _ = app.emit("menu", at);
-                }
-                return LRESULT(0);
-            }
-            WM_NCDESTROY if !app.is_null() => {
-                SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-                drop(Box::from_raw(app));
-            }
-            _ => {}
-        }
         DefWindowProcW(window, message, wparam, lparam)
     }
 }
@@ -736,10 +696,8 @@ mod tests {
             }
             let shape = |p: &Playing| (p.duration > 0.0, p.width > 0, p.height > 0);
             assert_eq!(shape(&playing.lock().unwrap()), (true, true, true));
-            let png = picture(&link.commands, &link.asked, "subtitles", "png").await.unwrap();
+            let png = picture(&link.commands, &link.asked).await.unwrap();
             assert_eq!((&png[1..4], &png[18..20], &png[22..24]), (&b"PNG"[..], &[1, 64][..], &[0, 180][..]));
-            assert!(picture(&link.commands, &link.asked, "nonsense", "png").await.is_err());
-            assert!(link.asked.lock().unwrap().is_empty());
             // A new time counts at once, and the old one does not come back.
             told.lock().unwrap().clear();
             for time in [0.6, 1.2, 2.4, 1.0, 2.0] {
@@ -772,6 +730,8 @@ mod tests {
             }
             link.commands.send(json!({ "command": ["stop"] })).unwrap();
             tokio::time::timeout(wait, link.idle.wait_for(|i| *i)).await.unwrap().unwrap();
+            assert!(picture(&link.commands, &link.asked).await.is_err(), "there is no picture without a video");
+            assert!(link.asked.lock().unwrap().is_empty());
             link.commands.send(json!({ "command": ["loadfile", "/nonexistent.mp4", "replace"] })).unwrap();
             let start = Instant::now();
             while playing.lock().unwrap().error.is_none() {

@@ -80,6 +80,7 @@
     min-width: 0;
     min-height: 0;
     border-right: 1px solid var(--line);
+    background: var(--bg);
   }
   .row {
     position: relative;

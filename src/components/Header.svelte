@@ -104,6 +104,7 @@
     gap: 16px;
     padding: 0 var(--right) 0 var(--left);
     border-bottom: 1px solid var(--line);
+    background: var(--bg);
   }
   .where {
     display: grid;

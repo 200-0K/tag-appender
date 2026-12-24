@@ -311,6 +311,8 @@ export interface Playing {
   seeks: number
   /** Nothing is open, because the file is being moved or was let go of. */
   idle: boolean
+  /** Whether there is something to see, which is a video or a cover. `null` until that is known. */
+  picture: boolean | null
   width: number
   height: number
   error: string | null
@@ -390,8 +392,6 @@ export const api = {
   play: (file: Row) => invoke<void>('play', { file: known(file) }),
   playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
   playerSet: (name: PlayerSetting, value: number | boolean) => invoke<void>('player_set', { name, value }),
-  /** The video as it is seen, or `alone` without the area around it. */
-  playerView: (alone: boolean) => invoke<ArrayBuffer>('player_view', { alone }),
   stopPlayer: () => invoke<void>('stop_player'),
   /** Tells how loud each part is, from 0 to 255, and tells it again as more is known. */
   waves: (file: Row, duration: number, tell: (levels: number[]) => void) =>
@@ -406,10 +406,6 @@ interface Events {
   library: Library
   job: Job | null
   player: Playing
-  /** A click on the video, which is a window of its own above the interface. */
-  tap: null
-  /** A right click on it, in real pixels from its corner. */
-  menu: Size
   update: number
   /** What the mouse does on the maximize button, where only Windows can see it. */
   maximize: 'over' | 'out' | 'click'

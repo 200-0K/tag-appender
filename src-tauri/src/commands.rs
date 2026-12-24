@@ -1291,12 +1291,6 @@ pub fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()> {
     app.state::<Player>().set(&name, value).map_err(|e| e.to_string())
 }
 
-/// The video as it is seen, to put into its place while something else is above it.
-#[tauri::command]
-pub async fn player_view(app: AppHandle, alone: bool) -> Reply<ipc::Response> {
-    app.state::<Player>().view(alone).await.map(ipc::Response::new).map_err(|e| e.to_string())
-}
-
 /// Tells how loud each part of a file is, as far as that is known.
 #[tauri::command]
 pub async fn waves(app: AppHandle, file: Known, duration: f64, tell: Channel<Vec<u8>>) -> Reply<()> {

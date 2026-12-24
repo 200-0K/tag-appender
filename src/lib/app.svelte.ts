@@ -131,7 +131,7 @@ class App {
   page = $state.raw<{ path: string; count: number; now: number } | null>(null)
   /** The size of the picture or video on screen. */
   measured = $state.raw<{ path: string; width: number; height: number } | null>(null)
-  /** Open menus and dialogs. The video is hidden meanwhile, because it lies above everything else. */
+  /** Open menus and dialogs. The keys are for them meanwhile. */
   overlays = $state(0)
   /** For the time that a menu or dialog is open. Whoever calls this must not depend on the number it changes. */
   cover = () => {

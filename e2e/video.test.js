@@ -3,19 +3,25 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { Key, mouse, openApp, photograph } from './app.js'
+import { By, Key, mouse, openApp, photograph } from './app.js'
 import { media, png, readPng } from './samples.js'
 
 const seconds = (app) => app.run(() => Number(document.querySelector('[aria-label="Position"]')?.value ?? 0))
 
-/** How many strong colours the screen has where the video is, or where something else is. */
-const colours = async (app, name, selector = '.screen') => {
-  const area = await app.run((selector) => {
+/** Takes a picture of the screen, and tells what is seen of the video and of something else. */
+async function look(app, name, above) {
+  const area = (selector) => {
     const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect()
     return [screenX + x, screenY + y, width, height].map((n) => Math.round(n * devicePixelRatio))
-  }, selector)
-  return photograph(name, area)
+  }
+  const areas = [await app.run(area, '.screen')]
+  if (above) areas.push(await app.run(area, above))
+  const [video, other] = photograph(name, ...areas)
+  return { video, other }
 }
+
+/** The test picture has more strong colours than anything in the interface. */
+const isSeen = ({ colours }) => colours >= 4
 
 /** The players that are running, each with the app it belongs to. */
 function players() {
@@ -41,7 +47,7 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.waitForText('320 × 180', '.title')
     await app.waitForText('0:03', '.controls')
     await app.until(async () => (await seconds(app)) >= 1, 'the video to play')
-    assert.ok((await colours(app, 'video')) >= 4, 'the colours of the test picture are on the screen')
+    assert.ok(isSeen((await look(app, 'video')).video), 'the colours of the test picture are on the screen')
   })
 
   it('pauses with the space bar', async () => {
@@ -59,35 +65,101 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(() => app.has('.controls [title^="Pause"]'), 'the space bar to work')
   })
 
-  it('stays behind menus and dialogs', async (t) => {
+  async function fromMenu(button, item) {
+    await app.click(`[title="${button}"]`)
+    await app.choose(item)
+  }
+
+  /** All that can open above a video, with what opens it. */
+  const above = [
+    ['the menu of the file', '.menu', () => app.click('.area', { right: true })],
+    ['the tag lists', '.menu', () => app.click('[title="Tag lists"]')],
+    ['the workspaces', '.menu', () => app.click('[title="Workspace and folder"]')],
+    ['the filter', '.menu', () => app.click('[title="Show only some files"]')],
+    ['the menu of a tag', '.menu', async () => app.clickOn(await app.tagRow('海'), { right: true })],
+    ['the menu of a group', '.menu', () => app.click('[title="Rename or delete 日本語"]')],
+    ['the settings', 'dialog', () => app.click('[title="Settings"]')],
+    ['auto tagging', 'dialog', () => app.click('[title^="Run your own"]', { ctrl: true })],
+    ['a new tag list', 'dialog', () => fromMenu('Tag lists', 'New tag list')],
+    ['deleting a tag list', 'dialog', () => fromMenu('Tag lists', 'Delete ')],
+    [
+      'clearing the history',
+      'dialog[aria-label="Clear history"]',
+      async () => {
+        await app.click('[title="Settings"]')
+        await app.clickText('Clear', 'dialog .button')
+      }
+    ]
+  ]
+
+  /** Opens each of these, and looks at the screen. */
+  async function openAll(state) {
+    const problems = []
+    for (const [name, what, open] of above) {
+      await open()
+      await app.until(() => app.has(what), name)
+      const { video, other } = await look(app, `${state} - ${name}`, what)
+      if (!isSeen(video)) problems.push(`The video is gone behind ${name}.`)
+      if (isSeen(other)) problems.push(`The video covers ${name}.`)
+      await app.key(Key.ESCAPE)
+      await app.until(async () => !(await app.has(what)), `${name} to close`)
+    }
+    assert.deepEqual(problems, [])
+    assert.ok(isSeen((await look(app, `${state} - after all`)).video))
+  }
+
+  it('is seen behind every menu and dialog while it plays, and goes on', async () => {
+    await app.addTags('海, море')
+    await fromMenu('Tag lists', 'New group')
+    await app.until(() => app.has('dialog input'), 'the name dialog')
+    await app.driver.findElement(By.css('dialog input')).sendKeys('日本語', Key.ENTER)
+    await app.waitForText('日本語', '.tags')
     // It is a short one.
     await app.key('r')
     await app.until(() => app.has('.loop.on'), 'the loop')
-    mouse(await app.middle('.screen'), 'right')
-    await app.waitForText('Save this frame as PNG', '.menu')
-    await app.until(() => app.has('.area img'), 'a picture of the video')
-    assert.ok((await colours(app, 'behind the menu')) >= 4, 'one still sees the video')
-    assert.ok((await colours(app, 'menu', '.menu')) < 4, 'it does not cover the menu')
-    await app.key(Key.ESCAPE)
-    await app.until(async () => !(await app.has('.menu')), 'the menu to close')
+    await openAll('playing')
     await app.until(() => app.has('.controls [title^="Pause"]'), 'the video to go on')
-
-    const took = await app.driver.executeAsyncScript((done) => {
-      const start = performance.now()
-      const look = () =>
-        document.querySelector('.area img')
-          ? done(Math.round(performance.now() - start))
-          : requestAnimationFrame(look)
-      document.querySelector('[title="Settings"]').click()
-      look()
-    })
-    t.diagnostic(`The picture of the video took ${took} ms.`)
-    await app.waitForText('Auto tagging program', 'dialog')
-    await app.until(async () => (await colours(app, 'dialog', 'dialog')) < 4, 'the video to make room')
+    await app.click('[title="Settings"]')
+    const [one, two] = [await look(app, 'moving 1', 'dialog'), await look(app, 'moving 2', 'dialog')]
+    assert.notEqual(one.video.look, two.video.look, 'it also moves behind a dialog')
     await app.key(Key.ESCAPE)
-    await app.until(async () => !(await app.has('dialog')), 'the dialog to close')
-    await app.until(async () => (await colours(app, 'back')) >= 4, 'the video to come back')
+  })
+
+  it('is seen behind every menu and dialog while it is paused', async () => {
+    await app.key(' ')
+    await app.until(() => app.has('.controls [title^="Play"]'), 'the pause')
+    await openAll('paused')
+    assert.ok(await app.has('.controls [title^="Play"]'), 'it is still paused')
+  })
+
+  it('is seen behind them at its end, and in the light theme', async () => {
     await app.key('r')
+    await app.key(' ')
+    await app.until(async () => (await seconds(app)) >= 3, 'the end')
+    await app.until(() => app.has('.controls [title^="Play"]'), 'the player to stop')
+    await app.click('[title="Settings"]')
+    await app.select('theme', 'Light')
+    const { video, other } = await look(app, 'light', 'dialog')
+    assert.deepEqual([isSeen(video), isSeen(other)], [true, false])
+    await app.select('theme', 'Dark')
+    await app.key(Key.ESCAPE)
+    await app.click('[title="Tag lists"]')
+    assert.ok(isSeen((await look(app, 'end', '.menu')).video))
+    await app.key(Key.ESCAPE)
+  })
+
+  it('follows its place when the list or the window changes', async () => {
+    await app.key('l')
+    await app.until(async () => !(await app.has('.row')), 'the list to go')
+    assert.ok(isSeen((await look(app, 'without the list')).video))
+    await app.driver.manage().window().setRect({ width: 900, height: 600 })
+    await app.until(() => app.run(() => innerWidth < 960), 'the small window')
+    assert.ok(isSeen((await look(app, 'small window')).video))
+    await app.driver.manage().window().setRect({ width: 1200, height: 800 })
+    await app.until(() => app.run(() => innerWidth > 1100), 'the large window')
+    await app.key('l')
+    await app.until(() => app.has('.row'), 'the list')
+    assert.ok(isSeen((await look(app, 'large window')).video))
   })
 
   it('saves the picture that was clicked', async () => {
@@ -106,15 +178,14 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.clickText('Picture')
     await app.select('shape', 'Square')
     await app.until(() => app.has('.controls [title^="Play"]'), 'the pause')
-    await app.until(() => app.has('.area img'), 'a picture of the video')
-    assert.ok((await colours(app, 'crop')) >= 4)
+    assert.ok(isSeen((await look(app, 'crop')).video))
     // What is left out is darker, so the real mouse has to reach the frame.
     const left = () => app.run(() => document.querySelector('[aria-label="Part to export"]').offsetLeft)
     const before = await left()
     mouse(await app.middle('[aria-label="Part to export"]'), [-60, 0])
     await app.until(async () => (await left()) < before - 30, 'the frame to move')
     await app.key(Key.ESCAPE)
-    await app.until(async () => !(await app.has('.area img')), 'the video itself')
+    await app.until(async () => !(await app.has('[aria-label="Part to export"]')), 'the frame to go')
   })
 
   it('plays HEVC and ProRes', async () => {

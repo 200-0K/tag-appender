@@ -100,10 +100,11 @@ export async function openApp({ files = {}, folder, data = {}, args, home, progr
 }
 
 /**
- * A picture of the real screen on Windows, for what is outside the web page. Tells how many strong colours there are in
- * an area of it, which is given as in `CopyFromScreen`: left, top, width, height.
+ * A picture of the real screen on Windows, for what is outside the web page. Tells about areas of it, which are given as
+ * in `CopyFromScreen`: left, top, width, height. For each, these are the number of strong colours, and a text that is
+ * another one when anything else is seen there.
  */
-export function photograph(name, [left, top, width, height] = [0, 0, 1, 1]) {
+export function photograph(name, ...areas) {
   const folder = path.join(import.meta.dirname, 'screens')
   fs.mkdirSync(folder, { recursive: true })
   const file = path.join(folder, `${name}.png`)
@@ -113,13 +114,17 @@ export function photograph(name, [left, top, width, height] = [0, 0, 1, 1]) {
     $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
     [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
     $picture.Save('${file}')
-    $colours = @{}
-    for ($x = ${left}; $x -lt ${left + width}; $x += 8) { for ($y = ${top}; $y -lt ${top + height}; $y += 8) {
-      $c = $picture.GetPixel($x, $y)
-      if ([Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B)) -gt 150) { $colours["$($c.R -shr 6)$($c.G -shr 6)$($c.B -shr 6)"] = 1 }
-    } }
-    $colours.Count`
-  return Number(execFileSync('powershell', ['-NoProfile', '-Command', script]).toString())
+    foreach ($area in ${areas.map((area) => `(,@(${area}))`).join(' + ') || '@()'}) {
+      $colours = @{}; $all = New-Object Text.StringBuilder
+      for ($x = $area[0]; $x -lt $area[0] + $area[2]; $x += 8) { for ($y = $area[1]; $y -lt $area[1] + $area[3]; $y += 8) {
+        $c = $picture.GetPixel($x, $y)
+        [void]$all.Append([char]($c.G + 1))
+        if ([Math]::Max($c.R, [Math]::Max($c.G, $c.B)) - [Math]::Min($c.R, [Math]::Min($c.G, $c.B)) -gt 100) { $colours["$($c.R -shr 6)$($c.G -shr 6)$($c.B -shr 6)"] = 1 }
+      } }
+      "$($colours.Count) $($all.ToString().GetHashCode())"
+    }`
+  const told = execFileSync('powershell', ['-NoProfile', '-Command', script]).toString().trim().split(/\r?\n/)
+  return areas.map((_, i) => ({ colours: Number(told[i].split(' ')[0]), look: told[i].split(' ')[1] }))
 }
 
 /**

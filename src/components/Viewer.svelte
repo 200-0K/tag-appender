@@ -202,6 +202,7 @@
     align-items: center;
     gap: 2px;
     padding: 0 8px 0 10px;
+    background: var(--bg);
   }
   .title > div {
     flex: 1;
@@ -248,7 +249,9 @@
     display: grid;
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     min-height: 0;
-    margin: 0 18px 18px;
+    /* Not a margin, because nothing else gives it a colour while a video is seen through the page. */
+    border: solid var(--bg);
+    border-width: 0 18px 18px;
   }
   .nothing {
     grid-row: 1 / -1;

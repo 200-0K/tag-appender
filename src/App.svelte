@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getCurrentWindow, type Color } from '@tauri-apps/api/window'
   import Dialogs from './components/Dialogs.svelte'
   import ExportPanel from './components/ExportPanel.svelte'
   import FileMenu from './components/FileMenu.svelte'
@@ -25,8 +26,10 @@
 
   $effect(() => {
     const theme = app.settings.theme ?? 'dark'
-    document.documentElement.dataset.theme =
-      theme === 'system' ? (systemDark ? 'dark' : 'light') : String(theme)
+    const page = document.documentElement
+    page.dataset.theme = theme === 'system' ? (systemDark ? 'dark' : 'light') : String(theme)
+    // It is seen for a moment while the window grows, and around a video that is on its way to its place.
+    getCurrentWindow().setBackgroundColor(getComputedStyle(page).getPropertyValue('--bg') as Color)
   })
 
   const field = (id: string) => document.getElementById(id) as HTMLInputElement | null

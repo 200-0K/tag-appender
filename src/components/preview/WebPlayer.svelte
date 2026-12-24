@@ -39,6 +39,7 @@
       ended,
       seeks: 0,
       idle: false,
+      picture: media.readyState ? width > 0 : null,
       width,
       height,
       error: null

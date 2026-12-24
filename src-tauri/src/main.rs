@@ -107,7 +107,6 @@ fn main() {
             commands::play,
             commands::player_bounds,
             commands::player_set,
-            commands::player_view,
             commands::waves,
             commands::stop_player,
             commands::maximize_button,
@@ -234,6 +233,8 @@ fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Res
             center(&window)?;
         }
         snap::create(app)?;
+        // Videos are below the web view. What it leaves out shows the window's own colour otherwise.
+        window.as_ref().set_background_color(Some(Color(0, 0, 0, 0)))?;
     }
     let app = app.clone();
     window.clone().on_window_event(move |event| {

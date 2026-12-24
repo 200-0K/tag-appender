@@ -43,7 +43,7 @@
 
   const restart = () => goTo(part?.start ?? 0)
 
-  export function toggle() {
+  function toggle() {
     if (!now || cropping) return
     const pause = playing
     if (now.ended || (part && Math.abs(time - part.end) < 0.05)) restart()
@@ -122,80 +122,81 @@
 <div class="player">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="screen" onclick={toggle} bind:clientWidth={width} bind:clientHeight={height}>
-    {#if file.kind === 'audio' || now?.width === 0}<span class="mute">
+    {#if !(now?.picture ?? file.kind === 'video')}<span class="mute">
         <Icon name="audio" size={72} weight={1.25} />
       </span>{/if}
     {@render children?.()}
     {#if cropping}<Crop area={exporting.area!} of={size!} place={[width, height]} enlarged />{/if}
   </div>
-  <Timeline
-    {file}
-    {time}
-    duration={now?.duration ?? 0}
-    {part}
-    seek={(time) => goTo((held = time))}
-    release={() => (held = null)}
-  />
-  <div class="controls numbers">
-    <button
-      class="icon-button"
-      onclick={toggle}
-      disabled={cropping}
-      title={playing ? 'Pause (Space)' : 'Play (Space)'}
-    >
-      <Icon name={playing ? 'pause' : 'play'} />
-    </button>
-    <span>
-      {exporting.open ? exact(time, 1) : clock(time)}
-      <span class="mute">of {clock(now?.duration ?? 0)}</span>
-    </span>
-    <span class="mute ellipsis hint">
-      {inPart && exporting.isTrimmed ? 'Plays only the chosen part' : ''}
-    </span>
-    <button
-      class={['icon-button', 'loop', { on: loop }]}
-      onclick={() => keep('loop', !loop)}
-      title="Loop (R)"
-      aria-pressed={loop}
-    >
-      <Icon name="loop" />
-    </button>
-    <select
-      aria-label="Speed"
-      title="Speed"
-      value={Number(app.settings.speed ?? 1)}
-      onchange={(e) => {
-        keep('speed', Number(e.currentTarget.value))
-        // The keyboard goes back to the player.
-        e.currentTarget.blur()
-      }}
-    >
-      {#each SPEEDS as speed (speed)}<option value={speed}>{speed}×</option>{/each}
-    </select>
-    <button
-      class="icon-button"
-      onclick={() => keep('muted', !muted)}
-      title={muted ? 'Sound on (M)' : 'Sound off (M)'}
-    >
-      <Icon name={muted ? 'muted' : 'volume'} />
-    </button>
-    <input
-      class="volume"
-      type="range"
-      aria-label="Volume"
-      min="0"
-      max="100"
-      value={muted ? 0 : Number(app.settings.volume ?? 100)}
-      oninput={(e) => setVolume(e.currentTarget.valueAsNumber)}
+  <div class="below">
+    <Timeline
+      {file}
+      {time}
+      duration={now?.duration ?? 0}
+      {part}
+      seek={(time) => goTo((held = time))}
+      release={() => (held = null)}
     />
+    <div class="controls numbers">
+      <button
+        class="icon-button"
+        onclick={toggle}
+        disabled={cropping}
+        title={playing ? 'Pause (Space)' : 'Play (Space)'}
+      >
+        <Icon name={playing ? 'pause' : 'play'} />
+      </button>
+      <span>
+        {exporting.open ? exact(time, 1) : clock(time)}
+        <span class="mute">of {clock(now?.duration ?? 0)}</span>
+      </span>
+      <span class="mute ellipsis hint">
+        {inPart && exporting.isTrimmed ? 'Plays only the chosen part' : ''}
+      </span>
+      <button
+        class={['icon-button', 'loop', { on: loop }]}
+        onclick={() => keep('loop', !loop)}
+        title="Loop (R)"
+        aria-pressed={loop}
+      >
+        <Icon name="loop" />
+      </button>
+      <select
+        aria-label="Speed"
+        title="Speed"
+        value={Number(app.settings.speed ?? 1)}
+        onchange={(e) => {
+          keep('speed', Number(e.currentTarget.value))
+          // The keyboard goes back to the player.
+          e.currentTarget.blur()
+        }}
+      >
+        {#each SPEEDS as speed (speed)}<option value={speed}>{speed}×</option>{/each}
+      </select>
+      <button
+        class="icon-button"
+        onclick={() => keep('muted', !muted)}
+        title={muted ? 'Sound on (M)' : 'Sound off (M)'}
+      >
+        <Icon name={muted ? 'muted' : 'volume'} />
+      </button>
+      <input
+        class="volume"
+        type="range"
+        aria-label="Volume"
+        min="0"
+        max="100"
+        value={muted ? 0 : Number(app.settings.volume ?? 100)}
+        oninput={(e) => setVolume(e.currentTarget.valueAsNumber)}
+      />
+    </div>
   </div>
 </div>
 
 <style>
   .player {
     display: grid;
-    grid-template: minmax(0, 1fr) auto auto / minmax(0, 1fr);
-    row-gap: 10px;
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
     container-type: inline-size;
@@ -209,6 +210,13 @@
   }
   .screen > :global(*) {
     grid-area: 1 / 1;
+  }
+  .below {
+    display: grid;
+    row-gap: 10px;
+    min-width: 0;
+    padding-top: 10px;
+    background: var(--bg);
   }
   .controls {
     display: flex;
