@@ -126,18 +126,34 @@ describe('the title bar with a real mouse', { skip: process.platform !== 'win32'
     }
   })
 
-  it('minimizes', async () => {
-    mouse(await app.middle('[title="Minimize"]'), 'click')
-    await app.until(restore, 'the window to go')
-  })
-
   it('maximizes with a double click', async () => {
     mouse(await app.middle('.progress'), 'double')
     await app.until(() => app.has('[title="Restore"]'), 'the large window')
   })
 
-  it('closes', async () => {
-    mouse(await app.middle('[title="Close"]'), 'click')
-    await app.untilEnded()
+  // The last one, because other windows can be in front afterwards.
+  it('minimizes', async () => {
+    mouse(await app.middle('[title="Minimize"]'), 'click')
+    await app.until(restore, 'the window to go')
   })
+})
+
+describe('a click on Close with a real mouse', { skip: process.platform !== 'win32' }, () => {
+  for (const active of [true, false]) {
+    it(`closes the window while ${active ? 'it' : 'another one'} is active`, async () => {
+      const app = await openApp({ files })
+      try {
+        await app.waitForFile('a.png')
+        // An empty part of the taskbar, or of the header.
+        const taskbar = () =>
+          app.run(() => [8 - screenX, screen.height - 20 - screenY].map((n) => n * devicePixelRatio))
+        mouse(active ? await app.middle('.progress') : await taskbar(), 'click')
+        await app.until(() => app.run((active) => document.hasFocus() === active, active), 'the right window')
+        mouse(await app.middle('[title="Close"]'), 'click')
+        await app.untilEnded()
+      } finally {
+        await app.close()
+      }
+    })
+  }
 })
