@@ -7,7 +7,7 @@ use crate::state::{App, Job};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -375,16 +375,23 @@ pub struct FilterRequest {
     #[serde(flatten)]
     filter: Filter,
     tag: Option<String>,
+    /// Changes when the files with the tag are to be looked for. Otherwise, those that were found stay.
+    search: u32,
 }
 
 #[tauri::command]
 pub async fn set_filter(app: AppHandle, request: FilterRequest) -> Reply<Focus> {
     run(app, move |app| {
         let mut filter = request.filter;
-        if let Some(tag) = request.tag {
-            filter.only = Some(with_tag(app, &tag)?.into_iter().collect::<HashSet<Id>>());
-        }
+        let found = match &request.tag {
+            Some(tag) if app.view().search != request.search => Some(with_tag(app, tag)?.into_iter().collect()),
+            _ => None,
+        };
         let mut view = app.view();
+        if request.tag.is_some() {
+            filter.only = found.or_else(|| view.library.only().cloned());
+            view.search = request.search;
+        }
         view.library_mut().set_filter(filter);
         let visible = view.cursor.is_some_and(|id| view.library.view_position(id).is_some());
         if !visible {

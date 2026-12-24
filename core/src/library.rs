@@ -271,6 +271,11 @@ impl Library {
         Filter { only: None, ..self.filter.clone() }
     }
 
+    /// The files that the filter was narrowed down to.
+    pub fn only(&self) -> Option<&HashSet<Id>> {
+        self.filter.only.as_ref()
+    }
+
     pub fn set_filter(&mut self, filter: Filter) {
         let is_needed = filter != Filter::default();
         self.filter = filter;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp, photograph } from './app.js'
+import { By, Key, openApp, photograph } from './app.js'
 import { png } from './samples.js'
 
 const long =
@@ -261,6 +261,26 @@ describe('undo', () => {
     })
     await app.says('Undone: Tagged a.png')
     assert.deepEqual(app.files(), ['a.png'])
+  })
+
+  it('narrows down the files with a tag while something runs', async () => {
+    await app.click('#tag')
+    await app.says('Tagged a.png')
+    await app.clickOn(await app.tagRow('sea'), { right: true })
+    await app.clickText('Show files with this tag')
+    await app.until(() => app.has('.chip'), 'the filter for the tag')
+    await app.clickText('Auto tag')
+    await app.says('Auto tagging a.png')
+    await app.type('#filter', 'x')
+    await app.waitForText('No file matches')
+    assert.equal(await app.text('.chip'), 'sea')
+    await app.driver.findElement(By.css('#filter')).sendKeys(Key.ESCAPE)
+    await app.waitForFile('a.png')
+    await app.click('.status .action')
+    await app.says('Cancelled, nothing was changed')
+    await app.click('.chip')
+    await app.clickUndo()
+    await app.says('Undone: Tagged a.png')
   })
 
   it('brings back a tag that was deleted while something ran that came to nothing', async () => {

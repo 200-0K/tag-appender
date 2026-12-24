@@ -12,22 +12,24 @@ describe('playing', () => {
   })
   after(() => app.close())
 
-  /** What the controls show. */
+  /** What the controls show, once there are any. */
   const now = () =>
     app.run(() => {
       const position = document.querySelector('[aria-label="Position"]')
-      return {
-        name: document.querySelector('.title b').textContent,
-        time: Number(position.value),
-        length: Number(position.max),
-        left: Number(position.max) - Number(position.value),
-        plays: document.querySelector('.controls button').title.startsWith('Pause')
-      }
+      return (
+        position && {
+          name: document.querySelector('.title b').textContent,
+          time: Number(position.value),
+          length: Number(position.max),
+          left: Number(position.max) - Number(position.value),
+          plays: document.querySelector('.controls button').title.startsWith('Pause')
+        }
+      )
     })
   const until = (check, what) =>
     app.until(async () => {
       const state = await now()
-      return check(state) && state
+      return state && check(state) && state
     }, what)
   const open = async (name) => {
     await app.click(`.row:nth-child(${'abc'.indexOf(name) + 1}) button[role=option]`)
