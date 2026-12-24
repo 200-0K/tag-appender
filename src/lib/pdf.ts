@@ -1,6 +1,6 @@
 /** The reader for PDF files. It is loaded on first use, because most folders have none, and then kept. */
 
-import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
+import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import type { Pixels } from './api'
 import { scaleOf } from './pages'
 import { lengthOf, pieces } from './pieces'
@@ -102,6 +102,17 @@ async function layersOnScreen(pdf: PDFDocumentProxy) {
   return paper
 }
 
+/** Notes and highlights can be for paper only, or for the screen only, like layers. */
+async function notesOnScreen(pdf: PDFDocumentProxy, page: PDFPageProxy) {
+  const HIDDEN = 2
+  const [all, screen] = await Promise.all([
+    page.getAnnotations({ intent: 'any' }),
+    page.getAnnotations({ intent: 'display' })
+  ])
+  const seen = new Set(screen.filter((note) => !(note.annotationFlags & HIDDEN)).map((note) => note.id))
+  for (const { id } of all) pdf.annotationStorage.setValue(id, { noPrint: !seen.has(id) })
+}
+
 /** Makes new files from documents, one after the other. */
 export class Printer {
   /** Stays open, because the next page is usually from the same document. */
@@ -160,11 +171,13 @@ export class Printer {
     const canvas = document.createElement('canvas')
     canvas.width = Math.round(viewport.width)
     canvas.height = Math.round(viewport.height)
+    const [{ AnnotationMode }] = await Promise.all([import('pdfjs-dist'), notesOnScreen(pdf, page)])
     // Drawn as for the screen, it would stop while the window is minimized.
     const drawing = page.render({
       canvas,
       viewport,
       intent: 'print',
+      annotationMode: AnnotationMode.ENABLE_STORAGE,
       optionalContentConfigPromise: layersOnScreen(pdf)
     })
     drawing.onContinue = later

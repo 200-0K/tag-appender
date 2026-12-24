@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
 use std::{io, thread};
-use tag_core::export::Seen;
 use tag_core::formats;
 use tag_core::preview::layers::{Area, Layers, Look, OnScreen};
 use tag_core::preview::{self, Picture, View, Whole};
@@ -45,7 +44,7 @@ struct Queue {
     /// What is being done of the work that is done one at a time.
     busy: Busy,
     /// The picture that is looked at closely.
-    close: Option<(PathBuf, Arc<Whole>)>,
+    close: Option<(Key, Arc<Whole>)>,
     /// The layers of the file on screen.
     layers: Option<(PathBuf, Arc<OnScreen>)>,
 }
@@ -210,7 +209,7 @@ impl Media {
             _ => wanted.contains(&t.path),
         });
         // It takes a lot of memory.
-        let closed = queue.close.take_if(|(path, _)| !on_screen(path));
+        let closed = queue.close.take_if(|(key, _)| !on_screen(&key.0));
         let layers = queue.layers.take_if(|(path, _)| !on_screen(path));
         queue.wanted = wanted;
         drop(queue);
@@ -275,29 +274,18 @@ impl Media {
     }
 
     /// Every pixel of a picture, kept for as long as it is on screen.
-    fn whole(&self, path: &Path) -> anyhow::Result<Arc<Whole>> {
-        if let Some((_, whole)) = self.queue.lock().unwrap().close.as_ref().filter(|(p, _)| p == path) {
+    pub fn whole(&self, path: &Path) -> anyhow::Result<Arc<Whole>> {
+        // Another program may have changed it since.
+        let key = key(path)?;
+        if let Some((_, whole)) = self.queue.lock().unwrap().close.as_ref().filter(|(k, _)| *k == key) {
             return Ok(whole.clone());
         }
         let whole = Arc::new(preview::whole(path)?);
         let mut queue = self.queue.lock().unwrap();
         if queue.wanted.first().is_some_and(|w| w == path) {
-            queue.close = Some((path.to_owned(), whole.clone()));
+            queue.close = Some((key, whole.clone()));
         }
         Ok(whole)
-    }
-
-    /// Lets something be done with every pixel of what is seen. `looks` are for the layers of a Photoshop file.
-    pub fn seen<T>(
-        &self,
-        path: &Path,
-        looks: Option<&[Look]>,
-        task: impl FnOnce(Seen) -> anyhow::Result<T>,
-    ) -> anyhow::Result<T> {
-        match looks {
-            Some(looks) => task(Seen::Layers(&self.layers(path, None)?.all, looks)),
-            None => task(Seen::Picture(&*self.whole(path)?)),
-        }
     }
 
     fn is_on_screen(&self, path: &Path) -> bool {
@@ -319,11 +307,15 @@ impl Media {
     }
 
     fn known(&self, path: &Path) -> io::Result<(Key, Option<Arc<Picture>>)> {
-        let about = path.metadata()?;
-        let key = (path.to_owned(), about.len(), about.modified().ok());
+        let key = key(path)?;
         let found = self.thumbs.lock().unwrap().pictures.get(&key).cloned();
         Ok((key, found))
     }
+}
+
+fn key(path: &Path) -> io::Result<Key> {
+    let about = path.metadata()?;
+    Ok((path.to_owned(), about.len(), about.modified().ok()))
 }
 
 /// Pixels are sent as they are, with their size and that of the whole picture beside them.
@@ -464,6 +456,20 @@ mod tests {
         assert_eq!(next(&layers, false), Some(1), "from the top of the list to its end");
         assert_eq!(next(&layers, true), Some(3));
         assert_eq!(next(&[layer(2), Kind::Layers((1, 1), vec![])], false), Some(1), "what was changed shows first");
+    }
+
+    #[test]
+    fn a_picture_that_was_changed_is_read_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("絵.png");
+        let media = Media::default();
+        media.expect(vec![path.clone()]);
+        let size = |width| {
+            image::RgbImage::new(width, 1).save(&path).unwrap();
+            media.whole(&path).unwrap().size()
+        };
+        assert_eq!([size(2), size(300)], [(2, 1), (300, 1)]);
+        assert!(Arc::ptr_eq(&media.whole(&path).unwrap(), &media.whole(&path).unwrap()), "otherwise it is kept");
     }
 
     #[test]

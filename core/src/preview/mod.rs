@@ -102,11 +102,28 @@ pub enum Whole {
     Drawing(Drawing),
 }
 
+/// Why there is no `whole` of a drawing, which is in here.
+#[derive(Debug)]
+pub struct OnlyWebView(pub Vec<u8>);
+
+impl std::fmt::Display for OnlyWebView {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Only the web view can draw this.")
+    }
+}
+
+impl std::error::Error for OnlyWebView {}
+
 pub fn whole(path: &Path) -> Result<Whole> {
     Ok(Whole::Pixels(match source(path)? {
         Source::Drawing(drawing) => return Ok(Whole::Drawing(drawing)),
         // The web view draws the small ones itself, so they were not opened yet.
-        Source::Packed(p) if p.mime == formats::mime(b"svg") => return Ok(Whole::Drawing(Drawing::open(&p.bytes)?)),
+        Source::Packed(p) if p.mime == formats::mime(b"svg") => {
+            return match Drawing::open(&p.bytes) {
+                Ok(drawing) => Ok(Whole::Drawing(drawing)),
+                Err(_) => Err(OnlyWebView(p.bytes).into()),
+            };
+        }
         Source::Packed(picture) => {
             let open = Packed::new(&picture.bytes).and_then(|p| p.open(None, Orientation::NoTransforms));
             // The web view knows more formats, and so may the system.

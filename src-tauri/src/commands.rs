@@ -1,7 +1,7 @@
 //! Everything the interface can ask for.
 
 use crate::clip::{self, Clip};
-use crate::drawings::{Ask, Drawing};
+use crate::drawings::{self, Ask, Drawing};
 use crate::player::{self, Bounds, Player};
 use crate::state::{App, Job};
 use anyhow::{bail, ensure, Context, Result};
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::thread;
 use std::time::SystemTime;
@@ -22,7 +22,7 @@ use tag_core::formats::{Kind, Viewer};
 use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::preview::layers::{Look, What};
-use tag_core::preview::Whole;
+use tag_core::preview::{OnlyWebView, Whole};
 use tag_core::store::{Group, History, Tag, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
 use tauri::ipc::{self, Channel, InvokeBody};
@@ -748,13 +748,35 @@ pub struct Seen {
 
 impl Seen {
     /// Lets something be done with these pixels.
-    fn of<T>(&self, app: &App, path: &Path, task: impl FnOnce(export::View) -> Result<T>) -> Result<T> {
+    fn of<T>(
+        &self,
+        app: &App,
+        path: &Path,
+        ask: &Channel<Ask>,
+        cancel: &AtomicBool,
+        task: impl FnOnce(export::View) -> Result<T>,
+    ) -> Result<T> {
         if let Some(at) = self.at {
             let picture = Whole::of_png(&frame(app, path, at)?)?;
             return task(export::View::new(export::Seen::Picture(&picture), &self.cut)?);
         }
-        let looks: Option<Vec<Look>> = self.looks.as_ref().map(|all| all.iter().copied().map(Look::from).collect());
-        app.media.seen(path, looks.as_deref(), |seen| task(export::View::new(seen, &self.cut)?))
+        if let Some(looks) = &self.looks {
+            let looks: Vec<Look> = looks.iter().copied().map(Look::from).collect();
+            let layers = app.media.layers(path, None)?;
+            return task(export::View::new(export::Seen::Layers(&layers.all, &looks), &self.cut)?);
+        }
+        match app.media.whole(path) {
+            Err(e) if e.is::<OnlyWebView>() => {
+                let OnlyWebView(svg) = e.downcast()?;
+                let what = drawings::What::svg(&svg, self.cut.clone());
+                let Drawing::Pixels(width, pixels) = app.drawings.get(what, ask, cancel)? else {
+                    bail!("This is another kind of file than expected.")
+                };
+                let picture = Whole::of_pixels(width, pixels)?;
+                task(export::View::new(export::Seen::Picture(&picture), &Cut::default())?)
+            }
+            whole => task(export::View::new(export::Seen::Picture(&*whole?), &self.cut)?),
+        }
     }
 }
 
@@ -798,11 +820,18 @@ pub struct Cutting {
 
 /// Writes pictures and parts of one file, with its tags.
 #[tauri::command]
-pub async fn save(app: AppHandle, file: Known, pictures: Vec<Wanted>, clips: Vec<Cutting>, place: Place) -> Reply<Saved> {
+pub async fn save(
+    app: AppHandle,
+    file: Known,
+    pictures: Vec<Wanted>,
+    clips: Vec<Cutting>,
+    place: Place,
+    ask: Channel<Ask>,
+) -> Reply<Saved> {
     run(app, move |app| {
         let original = file.path(app)?;
         let contents = pictures.into_iter().map(Content::Picture).chain(clips.into_iter().map(Content::Clip));
-        save_all(app, contents.map(|c| (original.clone(), c)).collect(), &place, 1)
+        save_all(app, contents.map(|c| (original.clone(), c)).collect(), &place, 1, &ask)
     })
     .await
 }
@@ -844,13 +873,13 @@ pub async fn save_many(app: AppHandle, every: Every, drawn: Vec<Drawn>, place: P
         }
         let drawn = drawn.into_iter().enumerate().map(|(nth, d)| {
             ensure!(view.library.find(&d.path).is_some(), "{} is no longer in the list.", file_name(&d.path));
-            Ok((d.path.clone(), Content::Drawn(d, nth, ask.clone())))
+            Ok((d.path.clone(), Content::Drawn(d, nth)))
         });
         let files = files.into_iter().map(Ok).chain(drawn).collect::<Result<_>>()?;
         drop(view);
         // The disk would hardly be faster with more.
         let at_once = thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        save_all(app, files, &place, at_once)
+        save_all(app, files, &place, at_once, &ask)
     })
     .await
 }
@@ -859,7 +888,7 @@ pub async fn save_many(app: AppHandle, every: Every, drawn: Vec<Drawn>, place: P
 enum Content {
     Picture(Wanted),
     Clip(Cutting),
-    Drawn(Drawn, usize, Channel<Ask>),
+    Drawn(Drawn, usize),
 }
 
 impl Content {
@@ -872,7 +901,7 @@ impl Content {
     }
 }
 
-fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: usize) -> Result<Saved> {
+fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: usize, ask: &Channel<Ask>) -> Result<Saved> {
     let library = app.view().library.clone();
     let folder = match place {
         Place::Beside => None,
@@ -914,11 +943,12 @@ fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: u
                 }
                 Content::Picture(p) => {
                     let _turn = turns.wait_for(original);
-                    p.seen.of(app, original, |view| view.write(p.format, p.quality, &mut out, &progress))?;
+                    let write = |view: export::View| view.write(p.format, p.quality, &mut out, &progress);
+                    p.seen.of(app, original, ask, &job.cancel, write)?;
                 }
-                Content::Drawn(d, nth, ask) => {
+                Content::Drawn(d, nth) => {
                     progress(0, 1)?;
-                    match (app.drawings.get(*nth, ask, &job.cancel)?, d.format) {
+                    match (app.drawings.get(drawings::What::Offered { nth: *nth }, ask, &job.cancel)?, d.format) {
                         (Drawing::Pixels(width, pixels), Some(format)) => {
                             let picture = Whole::of_pixels(width, pixels)?;
                             let view = export::View::new(export::Seen::Picture(&picture), &Cut::default())?;
@@ -1009,7 +1039,7 @@ pub fn deliver(app: State<App>, request: ipc::Request) -> Reply<()> {
 
 /// Puts a picture into the clipboard, with every pixel.
 #[tauri::command]
-pub async fn copy(app: AppHandle, file: Known, seen: Seen) -> Reply<()> {
+pub async fn copy(app: AppHandle, file: Known, seen: Seen, ask: Channel<Ask>) -> Reply<()> {
     run(app, move |app| {
         let path = file.path(app)?;
         app.work(&format!("Copying {}", file_name(&path)), |job| {
@@ -1018,7 +1048,7 @@ pub async fn copy(app: AppHandle, file: Known, seen: Seen) -> Reply<()> {
                 job.part(0, 1, done as f64 / all as f64);
                 Ok(())
             };
-            let image = seen.of(app, &path, |view| view.pixels(&progress))?;
+            let image = seen.of(app, &path, &ask, &job.cancel, |view| view.pixels(&progress))?;
             to_clipboard(app, image.width() as usize, image.into_raw())
         })
     })

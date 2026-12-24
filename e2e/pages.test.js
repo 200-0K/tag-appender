@@ -16,10 +16,17 @@ const COLOURS = [
   [0, 0, 0],
   [255, 255, 255]
 ]
+const note = (area, more = '') =>
+  `<< /Type /Annot /Subtype /Square /Rect [${area}] /C [0 0 1] /IC [0 0 1] ${more} >>`
 const files = {
   '1 契約書.pdf': colouredPdf(COLOURS),
   '1 契約書.txt': 'договор, 契約',
-  '2 عقد.pdf': colouredPdf(COLOURS.slice(0, 2), '/Rotate 90'),
+  // With a note in the middle, as many programs leave them: it does not say that it is also for paper. There is
+  // another one on the left that is only for paper.
+  '2 عقد.pdf': colouredPdf(
+    COLOURS.slice(0, 2),
+    `/Rotate 90 /Annots [${note('72 48 144 96')} ${note('0 48 60 96', '/F 36')}]`
+  ),
   '3 broken.pdf': '%PDF-1.4 but nothing else',
   '4 photo.png': png(40, 20)
 }
@@ -186,6 +193,8 @@ describe('pages of documents', () => {
     await saved('Saved 2 عقد - page 1.png')
     const picture = readPng(open('2 عقد - page 1.png'))
     assert.deepEqual([picture.width, picture.height], [400, 600])
+    const seen = [0.5, 0.15, 0.85].map((down) => picture.at(0.5, down).slice(0, 3))
+    assert.deepEqual(seen, [[0, 0, 255], COLOURS[0], COLOURS[0]], 'only the note that is on screen')
     await undo()
     await app.key(Key.ARROW_RIGHT)
     await app.waitForText('This PDF cannot be shown.')
@@ -205,5 +214,28 @@ describe('pages of documents', () => {
     assert.equal(made.filter((name) => name.endsWith('.png')).length, 10)
     assert.ok(made.includes('2 عقد - page 2.png') && made.includes('4 photo - copy.jpg'))
     await undo()
+  })
+})
+
+describe('many documents', () => {
+  let app
+  before(async () => {
+    const files = Array.from({ length: 200 }, (_, n) => [`${n} 文書.pdf`, colouredPdf(COLOURS)])
+    app = await openApp({ files: Object.fromEntries(files) })
+    await app.waitForText('page 1 of 8', '.title')
+  })
+  after(() => app.close())
+
+  it('stops when it is cancelled, also while it counts the pages', async () => {
+    await app.key('g')
+    await app.until(() => app.has('.tile'), 'the grid')
+    await app.key(Key.CONTROL, 'a')
+    await app.key(Key.CONTROL, 'e')
+    await app.waitForText('200 PDFs', PANEL)
+    await app.clickText('Export 200 files')
+    await app.waitForText('Counting pages', 'header')
+    await app.clickText('Cancel', 'header button')
+    await app.waitForText('Cancelled, nothing was saved', '.toast')
+    assert.equal(app.files().length, 200)
   })
 })

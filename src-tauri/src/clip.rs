@@ -1,6 +1,7 @@
 //! Makes new files from parts of video and sound. This is done by a mpv of its own, which writes instead of playing.
 //! Only the MP3 is made here.
 
+use crate::hdr::Hdr;
 use crate::player::reachable;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use mp3lame_encoder::{
@@ -65,6 +66,9 @@ const RATE: u32 = 44_100;
 const FITTING: &str = "scale=w='2*trunc(iw*min(1,min(4096/max(iw,ih),2304/min(iw,ih)))/2)'\
                        :h='2*trunc(ih*min(1,min(4096/max(iw,ih),2304/min(iw,ih)))/2)':flags=bicubic";
 
+/// Players show the pixels of some videos wider or higher than they are. Those of a picture are always square.
+const SQUARE: &str = "scale=w='max(iw,iw*sar)':h='max(ih,ih/sar)',setsar=1";
+
 /// A file that is removed in the end.
 pub struct Temporary(pub PathBuf);
 
@@ -112,7 +116,12 @@ impl Drop for Task {
 
 pub fn command(mpv: &Path) -> Command {
     let mut command = Command::new(mpv);
+    command.current_dir(std::env::temp_dir());
     command.args(["--no-config", "--load-scripts=no", "--ytdl=no", "--cover-art-auto=no"]).stdin(Stdio::null());
+    if !cfg!(windows) {
+        // The web view, which plays the videos there, does not show any either.
+        command.args(["--sid=no", "--sub-auto=no"]);
+    }
     command
 }
 
@@ -122,33 +131,51 @@ pub fn save(mpv: &Path, file: &Path, clip: &Clip, to: &Path, progress: &dyn Fn(f
     if clip.format == Format::Mp3 {
         // mpv cannot use the encoder of Windows, and does not come with another one.
         let sound = Temporary::new("wav");
-        write(mpv, file, clip, &sound.0, &|share| progress(share * 0.2), None)?;
+        write(mpv, file, clip, &sound.0, &|share| progress(share * 0.2))?;
         return encode(&sound.0, to, &|share| progress(0.2 + share * 0.8));
     }
-    match write(mpv, file, clip, to, progress, None)? {
-        None => Ok(()),
-        // HDR. Without this note, it would look dull in the new file.
-        Some(colours) => write(mpv, file, clip, to, progress, Some(&colours)).map(drop),
-    }
+    write(mpv, file, clip, to, progress)
 }
 
-/// Stops with what has to be noted about the colours if that is missing.
-fn write(
+/// Why something has to be written once more.
+enum Again {
+    /// Without more care, it would look dull in the new file.
+    Hdr(Hdr),
+    /// Not every format has a list of the places where one can begin. Without it, a jump can end too late.
+    Late,
+}
+
+/// How many seconds before a part mpv begins, at first and if that was too late. There can be silence after a jump.
+const EARLY: f64 = 0.5;
+const EARLIER: f64 = 10.0;
+
+fn write(mpv: &Path, file: &Path, clip: &Clip, to: &Path, progress: &dyn Fn(f64) -> Result<()>) -> Result<()> {
+    let (mut hdr, mut early) = (None, EARLY);
+    while let Some(again) = write_once(mpv, file, clip, to, progress, hdr, early)? {
+        match again {
+            Again::Hdr(found) => hdr = Some(found),
+            Again::Late => early = EARLIER,
+        }
+    }
+    Ok(())
+}
+
+fn write_once(
     mpv: &Path,
     file: &Path,
     clip: &Clip,
     to: &Path,
     progress: &dyn Fn(f64) -> Result<()>,
-    colours: Option<&str>,
-) -> Result<Option<String>> {
+    hdr: Option<Hdr>,
+    early: f64,
+) -> Result<Option<Again>> {
     let Clip { format, start, end, longest } = *clip;
     let mut command = command(mpv);
-    command.args(["--msg-level=all=error,statusline=status", "--audio-display=no"]);
-    command.arg("--term-status-msg=${=time-pos} ${=duration} ${video-params/gamma} ${video-params/primaries}");
+    command.arg("--audio-display=no");
     command.args(start.map(|at| format!("--start={at}")));
-    // Some formats only give silence for a moment after a jump, so it begins earlier than needed.
-    command.arg("--hr-seek-demuxer-offset=0.5");
+    command.arg(format!("--hr-seek-demuxer-offset={early}"));
     command.args(end.map(|at| format!("--end={at}")));
+    let table = hdr.filter(|_| format == Format::Gif).map(Table::of).transpose()?;
     let output = |name: &str| {
         let mut option = OsString::from(name);
         option.push(reachable(to));
@@ -157,16 +184,17 @@ fn write(
     match format {
         Format::Mp4 => {
             command.arg(output("--o=")).args(["--of=mp4", "--ofopts=movflags=+faststart"]).args(H264);
-            command.args(colours.map(|c| format!("--ovcopts-add={c}")));
+            command.args(hdr.map(|hdr| format!("--ovcopts-add={}", hdr.note())));
             command.arg(format!("--vf=lavfi=[{FITTING}],format=yuv420p"));
             command.args(["--oac=aac", "--oacopts=b=192k", "--audio-channels=stereo,mono"]);
         }
         Format::Gif => {
             command.arg(output("--o=")).args(["--of=gif", "--ovc=gif", "--no-audio"]);
+            let colours = table.as_ref().map_or(String::new(), |table| table.filter());
             // Each picture gets colours of its own. One set for all would need all pictures in memory.
             command.arg(format!(
-                "--vf=lavfi=[fps='min(15,source_fps)',scale=w='min(iw,{longest})':h='min(ih,{longest})'\
-                 :force_original_aspect_ratio=decrease:flags=lanczos,split[a][b];\
+                "--vf=lavfi=[fps='min(15,source_fps)',{SQUARE},scale=w='min(iw,{longest})':h='min(ih,{longest})'\
+                 :force_original_aspect_ratio=decrease:flags=lanczos{colours},split[a][b];\
                  [a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1]"
             ));
         }
@@ -182,8 +210,39 @@ fn write(
             }
         }
     }
-    command.arg("--").arg(reachable(file));
+    let mut begun = start.is_none() || early == EARLIER;
+    let written = run(command, file, format.has_picture(), |now| {
+        let from = start.unwrap_or(0.0);
+        if !begun && now.time > from + 0.1 {
+            return Ok(Some(Again::Late));
+        }
+        begun = true;
+        if let Some(found) = now.hdr.filter(|_| format.has_picture() && hdr.is_none()) {
+            return Ok(Some(Again::Hdr(found)));
+        }
+        let end = end.or(now.duration).unwrap_or(0.0);
+        progress(if end > from { ((now.time - from) / (end - from)).clamp(0.0, 1.0) } else { 0.0 })?;
+        Ok(None)
+    });
+    match written {
+        // Maybe the jump even ended after the part.
+        Err(_) if !begun => Ok(Some(Again::Late)),
+        written => written,
+    }
+}
 
+/// What mpv tells while it writes.
+struct Now {
+    time: f64,
+    duration: Option<f64>,
+    hdr: Option<Hdr>,
+}
+
+/// Runs mpv until it is done, or until `see` finds something in what it tells.
+fn run<T>(mut command: Command, file: &Path, picture: bool, mut see: impl FnMut(Now) -> Result<Option<T>>) -> Result<Option<T>> {
+    command.arg("--msg-level=all=error,statusline=status");
+    let told = "${=time-pos} ${=duration} ${video-params/gamma} ${video-params/primaries}";
+    command.arg(format!("--term-status-msg={told}")).arg("--").arg(reachable(file));
     // Depending on the version and the system, mpv uses the one or the other.
     let (news, stdout) = std::io::pipe()?;
     command.stderr(stdout.try_clone()?).stdout(stdout);
@@ -198,20 +257,15 @@ fn write(
             problem = problem.or(Some(line).filter(|l| !l.is_empty() && !l.starts_with("(unavailable)")));
             continue;
         };
-        if format == Format::Mp4 && colours.is_none() {
-            if let Some(colours) = hdr(gamma, primaries) {
-                return Ok(Some(colours));
-            }
+        if let Some(found) = see(Now { time, duration: duration.parse().ok(), hdr: Hdr::of(gamma, primaries) })? {
+            return Ok(Some(found));
         }
-        let start = start.unwrap_or(0.0);
-        let end = end.or(duration.parse().ok()).unwrap_or(0.0);
-        progress(if end > start { ((time - start) / (end - start)).clamp(0.0, 1.0) } else { 0.0 })?;
     }
     if task.process.wait()?.success() {
         return Ok(None);
     }
     match problem {
-        Some(p) if p.starts_with("No video or audio streams") && format.has_picture() => bail!("There is no video in it."),
+        Some(p) if p.starts_with("No video or audio streams") && picture => bail!("There is no video in it."),
         Some(p) if p.starts_with("No video or audio streams") => bail!("There is no sound in it."),
         // The encoders of Windows itself.
         Some(p) if p.contains("_mf") || p.to_lowercase().contains("mfplat") => {
@@ -219,6 +273,23 @@ fn write(
         }
         Some(p) => bail!("The video player says: {p}"),
         None => bail!("The video player gave up."),
+    }
+}
+
+/// The colours of HDR for a filter, in a file.
+struct Table(Temporary);
+
+impl Table {
+    fn of(hdr: Hdr) -> Result<Self> {
+        let file = Temporary::new("cube");
+        fs::write(&file.0, hdr.table())?;
+        Ok(Table(file))
+    }
+
+    /// For the end of other filters. In here, a whole path would be hard to write, so mpv runs in its folder.
+    fn filter(&self) -> String {
+        let name = self.0 .0.file_name().unwrap_or_default().to_string_lossy();
+        format!(",format=gbrp16le,lut3d={name},setparams=color_primaries=bt709:color_trc=iec61966-2-1:colorspace=gbr")
     }
 }
 
@@ -273,46 +344,59 @@ fn encode(wav: &Path, to: &Path, progress: &dyn Fn(f64) -> Result<()>) -> Result
     Ok(())
 }
 
-/// The numbers for how HDR stores brightness and colours.
-fn hdr(gamma: &str, primaries: &str) -> Option<String> {
-    let gamma = match gamma {
-        "pq" => 16,
-        "hlg" => 18,
-        _ => return None,
-    };
-    let primaries = if primaries == "bt.2020" { 9 } else { 1 };
-    Some(format!("color_trc={gamma},color_primaries={primaries}"))
-}
-
-/// The picture at this time, as a PNG.
+/// The picture that is seen at this time, as a PNG. In the end, it is the last one.
 pub fn frame(mpv: &Path, file: &Path, at: f64) -> Result<Vec<u8>> {
-    // At the very end there is none, and the last one is taken.
-    for (start, more) in [(at, Some("--frames=1")), ((at - 1.0).max(0.0), None)] {
-        let mut command = command(mpv);
-        command.args(["--no-terminal", "--no-audio", "--o=-", "--of=image2pipe", "--ovc=png", "--ovcopts=compression_level=1"]);
-        command.arg(format!("--start={start}")).args(more).arg("--").arg(reachable(file));
-        let mut task = Task::start(command.stdout(Stdio::piped()).stderr(Stdio::null()))?;
-        let mut found = vec![];
-        task.process.stdout.take().context("no output")?.read_to_end(&mut found)?;
-        const BEGINNING: &[u8] = b"\x89PNG\r\n\x1a\n";
-        if let Some(last) = found.windows(BEGINNING.len()).rposition(|w| w == BEGINNING) {
-            return Ok(found.split_off(last));
+    // A jump can end too late, in some formats even one to the very beginning.
+    let earlier = (at > EARLIER).then_some(at - EARLIER);
+    let mut problem = None;
+    for start in [Some(at), earlier] {
+        match picture(mpv, file, start, at) {
+            Ok(Some(png)) => return Ok(png),
+            Ok(None) => {}
+            Err(e) => problem = Some(e),
         }
     }
-    bail!("There is no picture at this time.")
+    Err(problem.unwrap_or_else(|| anyhow!("There is no picture at this time.")))
+}
+
+/// `None` if a jump to the start ends after the time.
+fn picture(mpv: &Path, file: &Path, start: Option<f64>, at: f64) -> Result<Option<Vec<u8>>> {
+    let at = at + 0.001;
+    let png = Temporary::new("png");
+    let write = |hdr: Option<Hdr>| {
+        let table = hdr.map(Table::of).transpose()?;
+        let colours = table.as_ref().map_or(String::new(), Table::filter);
+        let mut command = command(mpv);
+        // mpv tells nothing about a single picture, so there are two. The first is the right one.
+        command.args(["--hr-seek=no", "--frames=2", "--no-audio"]).args(start.map(|start| format!("--start={start}")));
+        command.args(["--of=image2pipe", "--ovc=png", "--ovcopts=compression_level=1"]);
+        // Every picture stays until the next one comes, and the last one stays forever.
+        let seen = format!("tpad=stop=-1:stop_mode=clone,fps=1000,select='gte(t,{at:.3})'");
+        command.arg(format!("--vf=lavfi=[{seen},{SQUARE}{colours}]")).arg(format!("--o={}", png.0.display()));
+        run(command, file, true, |now| {
+            let late = (now.time > at + 0.0025).then_some(Again::Late);
+            Ok(late.or(now.hdr.filter(|_| hdr.is_none()).map(Again::Hdr)))
+        })
+    };
+    let mut found = write(None)?;
+    if let Some(Again::Hdr(hdr)) = found {
+        found = write(Some(hdr))?;
+    }
+    if found.is_some() {
+        return Ok(None);
+    }
+    const BEGINNING: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let mut pictures = fs::read(&png.0)?;
+    if let Some(second) = pictures.windows(BEGINNING.len()).skip(1).position(|w| w == BEGINNING) {
+        pictures.truncate(second + 1);
+    }
+    Ok(Some(pictures))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
-
-    #[test]
-    fn hdr_is_noted() {
-        assert_eq!(hdr("bt.1886", "bt.709"), None);
-        assert_eq!(hdr("hlg", "bt.2020").unwrap(), "color_trc=18,color_primaries=9");
-        assert_eq!(hdr("pq", "display-p3").unwrap(), "color_trc=16,color_primaries=1");
-    }
 
     /// Runs against a real mpv when one is given, with files whose sound and picture are known: MPV=/usr/bin/mpv.
     /// Keeps the results in CLIPS, if that is given.
@@ -370,6 +454,32 @@ mod tests {
             let png = frame(&mpv, &media.join("phone.mp4"), at).unwrap();
             let size = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
             assert_eq!((size(16), size(20)), (180, 320));
+        }
+
+        // Ten pictures a second. In each, a white bar is one place further to the right, below red. The pixels are
+        // twice as wide as they are high. One file is HDR, and in the other one, every jump ends too late.
+        let look = |data: &[u8], what: &str| {
+            let picture = image::load_from_memory(data).unwrap().into_rgb8();
+            assert_eq!(picture.width() / picture.height(), 320 / 90, "{what}");
+            let pixel = |x: u32, y: u32| picture.get_pixel(x * picture.width() / 320, y * picture.height() / 90).0;
+            let [r, g, b] = pixel(160, 10);
+            assert!(r > 150 && g < 100 && b < 100, "{what}: {r} {g} {b}");
+            let bright = |y: u32| (0..20).filter(|n| pixel(n * 16 + 8, y)[1] > 128).collect::<Vec<u32>>();
+            let places = bright(30);
+            let [r, g, b] = pixel(places[0] * 16 + 8, 30);
+            assert!([r, g, b].iter().all(|v| (215..250).contains(v)), "{what}: {r} {g} {b}");
+            if !cfg!(windows) {
+                assert_eq!(bright(75), places, "{what} has subtitles");
+            }
+            places
+        };
+        for name in ["hdr.mkv", "recording.ts"] {
+            for (at, place) in [(0.0, 0), (0.5, 5), (0.55, 5), (0.598, 5), (0.6, 6), (1.23, 12), (1.95, 19), (2.0, 19)] {
+                let png = frame(&mpv, &media.join(name), at).unwrap();
+                assert_eq!(look(&png, name), [place], "{name} at {at}");
+            }
+            let part = Clip { longest: 320, ..clip(Format::Gif, Some(0.5), Some(1.0)) };
+            assert_eq!(look(&make(name, part).unwrap().0, name), [5]);
         }
     }
 }

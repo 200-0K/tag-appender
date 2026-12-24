@@ -2,6 +2,7 @@
 
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { drawSvg } from './svg'
 
 export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
 export type Viewer = 'picture' | 'player' | 'pdf' | 'text' | 'details'
@@ -202,16 +203,22 @@ export interface Job {
   percent: boolean
 }
 
+/** The part of a picture that is wanted, and its size. */
+export interface Cut {
+  /** What is cut out, from a picture `of` this size. */
+  area: { at: Size; size: Size; of: Size } | null
+  /** How many pixels the longer side gets. Only a drawing can get more than it has. */
+  longest: number | null
+  /** How many it gets at most, also for a drawing. */
+  limit?: number | null
+}
+
 /** How a file is seen, and which part of it. */
-export interface Seen {
+export interface Seen extends Cut {
   /** For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture. */
   looks: readonly number[] | null
   /** For the picture of a video at this time. */
   at?: number
-  /** What is cut out, from a picture `of` this size. */
-  area: { at: Size; size: Size; of: Size } | null
-  /** How many pixels the longer side gets at most. */
-  longest: number | null
 }
 
 export type Format = 'png' | 'jpg' | 'webp'
@@ -310,6 +317,19 @@ export type PlayerSetting = 'pause' | 'time' | 'volume' | 'muted' | 'loop' | 'sp
 /** Numbers change when files come and go, so the path goes along to be sure. */
 const known = ({ id, path }: Row) => ({ id, path })
 
+type Ask = { id: number } & ({ kind: 'offered'; nth: number } | { kind: 'svg'; address: string; cut: Cut })
+
+/** Answers when the app asks for what only the web view can draw. `draw` makes what was offered. */
+function asking(draw?: (nth: number) => Promise<Uint8Array | Pixels>) {
+  const answer = async (ask: Ask) => (ask.kind === 'svg' ? drawSvg(ask.address, ask.cut) : draw!(ask.nth))
+  return new Channel<Ask>(async (ask) => {
+    const headers: Record<string, string> = { id: String(ask.id) }
+    const made = await answer(ask).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }))
+    if ('width' in made) headers.width = String(made.width)
+    await invoke('deliver', 'pixels' in made ? made.pixels : made, { headers })
+  })
+}
+
 export const api = {
   boot: () => invoke<Boot>('boot'),
   setSetting: (key: string, value: unknown) => invoke<void>('set_setting', { key, value }),
@@ -336,7 +356,7 @@ export const api = {
   openFile: (file: Row, inFolder: boolean) => invoke<void>('open_file', { file: known(file), inFolder }),
 
   save: (file: Row, pictures: Wanted[], clips: Clip[], place: Place) =>
-    invoke<Saved>('save', { file: known(file), pictures, clips, place }),
+    invoke<Saved>('save', { file: known(file), pictures, clips, place, ask: asking() }),
   /** Saves what `every` says for the selected files, and what `draw` makes. */
   saveMany(
     every: Every,
@@ -344,20 +364,14 @@ export const api = {
     place: Place,
     draw: (nth: number) => Promise<Uint8Array | Pixels>
   ): Promise<Saved> {
-    const ask = new Channel<{ id: number; nth: number }>(async ({ id, nth }) => {
-      const headers: Record<string, string> = { id: String(id) }
-      const answer = await draw(nth).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }))
-      if ('width' in answer) headers.width = String(answer.width)
-      await invoke('deliver', 'pixels' in answer ? answer.pixels : answer, { headers })
-    })
-    return invoke<Saved>('save_many', { every, drawn, place, ask })
+    return invoke<Saved>('save_many', { every, drawn, place, ask: asking(draw) })
   },
   countSelected: () => invoke<Counted>('count_selected'),
   selectedDocuments: () => invoke<string[]>('selected_documents'),
   /** For what is drawn here, with four bytes for each pixel. */
   copyDrawing: ({ width, pixels }: Pixels) =>
     invoke<void>('copy_drawing', pixels, { headers: { width: String(width) } }),
-  copy: (file: Row, seen: Seen) => invoke<void>('copy', { file: known(file), seen }),
+  copy: (file: Row, seen: Seen) => invoke<void>('copy', { file: known(file), seen, ask: asking() }),
   showInFolder: (path: string) => invoke<void>('show_in_folder', { path }),
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),

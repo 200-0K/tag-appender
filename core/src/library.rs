@@ -49,6 +49,9 @@ struct Entry {
 #[derive(Default, Clone)]
 pub struct Library {
     root: PathBuf,
+    subfolders: bool,
+    /// Everything has been read.
+    complete: bool,
     dirs: Vec<PathBuf>,
     dir_ids: HashMap<PathBuf, u32>,
     names: Vec<u8>,
@@ -134,6 +137,11 @@ impl Library {
     /// The opened folder.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Whether this folder was read. Of others, only what was moved or saved there is listed.
+    pub fn has_read(&self, folder: &Path) -> bool {
+        self.complete && (folder == self.root || self.subfolders && folder.starts_with(&self.root))
     }
 
     /// Those of the files that are of a certain kind, or are shown in a certain way.
@@ -268,8 +276,12 @@ impl Library {
             self.view = None;
             return;
         }
+        self.view = Some(self.fitting((0..self.entries.len() as Id).into_par_iter(), filter));
+    }
+
+    fn fitting(&self, ids: impl ParallelIterator<Item = Id>, filter: &Filter) -> Vec<Id> {
         let text = crate::text::folded(&filter.text);
-        let keep = |id: &Id| {
+        let fits = |id: &Id| {
             let e = &self.entries[*id as usize];
             filter.kind.is_none_or(|k| k == e.kind)
                 && filter.tagged.is_none_or(|t| t == (e.flags & TAGGED != 0))
@@ -277,7 +289,7 @@ impl Library {
                 && filter.only.as_ref().is_none_or(|ids| ids.contains(id))
                 && (text.is_empty() || contains(self.name(e), &text))
         };
-        self.view = Some((0..self.entries.len() as Id).into_par_iter().filter(keep).collect());
+        ids.filter(fits).collect()
     }
 
     /// Records files that now have another path. They keep their place in the list.
@@ -312,11 +324,16 @@ impl Library {
         self.entries.extend_from_slice(&old[copied..]);
 
         // They have the tags of the originals, so a filter for a tag takes both.
-        let ids = new.iter().zip(1..).map(|((after, _), nth)| (*after, after + nth));
-        let also: Vec<Id> =
-            ids.filter(|(after, _)| filter.only.as_ref().is_some_and(|o| o.contains(after))).map(|i| i.1).collect();
+        let ids: Vec<(Id, Id)> = new.iter().zip(1..).map(|((after, _), nth)| (*after, after + nth)).collect();
+        let also = ids.iter().filter(|(after, _)| filter.only.as_ref().is_some_and(|o| o.contains(after)));
+        let also: Vec<Id> = also.map(|i| i.1).collect();
         let shift = Shift { places: new.iter().map(|(after, _)| *after).collect(), gone: false };
-        self.shifted(&shift, also, filter);
+        self.shifted(&shift, &also, filter);
+        if let Some(mut view) = self.view.take() {
+            view.extend(self.fitting(ids.par_iter().map(|i| i.1), filter));
+            view.par_sort_unstable();
+            self.view = Some(view);
+        }
         shift
     }
 
@@ -332,16 +349,19 @@ impl Library {
             !gone
         });
         let shift = Shift { places, gone: true };
-        self.shifted(&shift, vec![], filter);
+        self.shifted(&shift, &[], filter);
         shift
     }
 
-    fn shifted(&mut self, shift: &Shift, also: Vec<Id>, filter: &mut Filter) {
+    /// What was in the view stays there, even if it would no longer pass the filter, such as a file that got tags.
+    fn shifted(&mut self, shift: &Shift, also: &[Id], filter: &mut Filter) {
         self.index_stems();
         if let Some(only) = &mut filter.only {
-            *only = only.iter().filter_map(|id| shift.now(*id)).chain(also).collect();
+            *only = only.iter().filter_map(|id| shift.now(*id)).chain(also.iter().copied()).collect();
         }
-        self.set_filter(filter);
+        if let Some(view) = &mut self.view {
+            *view = view.iter().filter_map(|id| shift.now(*id)).collect();
+        }
     }
 
     fn entry(&mut self, path: &Path) -> Entry {
@@ -493,7 +513,7 @@ pub fn scan(
     const FIRST: usize = 500;
     let root = std::path::absolute(root)?;
     fs::read_dir(&root)?;
-    let mut library = Library { root: root.clone(), ..Default::default() };
+    let mut library = Library { root: root.clone(), subfolders, ..Default::default() };
 
     let (send, found) = mpsc::sync_channel::<Found>(256);
     let queue = Mutex::new(vec![root]);
@@ -549,6 +569,7 @@ pub fn scan(
         }
         report.cancelled = cancel.load(Relaxed);
         if !report.cancelled {
+            library.complete = true;
             publish(library.finish(), true);
         }
         Ok(report)

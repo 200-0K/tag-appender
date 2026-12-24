@@ -210,6 +210,19 @@ fn groups_masks_and_clipped_layers() {
     assert_eq!(drawn(&layers, &looks), [RED, WHITE], "it only shows where the one below does");
     looks[1].visible = false;
     assert_eq!(drawn(&layers, &looks), [WHITE, WHITE], "and goes away with it");
+
+    // What an adjustment does cannot be drawn, but what is clipped to it can, where its mask lets it through.
+    let clipped = Made { clipped: true, ..layer("切り抜き", ALL, RED) };
+    let curves = Made { mask: Some(LEFT), blocks: vec![(b"levl", vec![0; 4])], ..layer("curves", Area::default(), WHITE) };
+    let (_file, layers) = open(&[layer("white", ALL, WHITE), curves, clipped]);
+    let mut looks = layers.looks();
+    assert_eq!(drawn(&layers, &looks), [RED, WHITE]);
+    looks[1].opacity = 51;
+    assert_eq!(drawn(&layers, &looks), [[255, 204, 204, 255], WHITE]);
+    let on = OnScreen::new(layers, (4, 2));
+    assert_eq!(seen(&on, &on.all.looks(), 0), [RED, RED, WHITE, WHITE]);
+    looks[1].visible = false;
+    assert_eq!(drawn(&on.all, &looks), [WHITE, WHITE]);
 }
 
 #[test]
@@ -325,7 +338,7 @@ fn what_is_seen_can_be_saved() {
     assert_eq!(image, view.pixels(&|_, _| Ok(())).unwrap());
 
     let area = Some(Frame { at: (3, 1), size: (2, 2), of: layers.size });
-    let part = View::new(seen, &Cut { area, longest: None }).unwrap().pixels(&|_, _| Ok(())).unwrap();
+    let part = View::new(seen, &Cut { area, ..Default::default() }).unwrap().pixels(&|_, _| Ok(())).unwrap();
     assert_eq!((part.dimensions(), part[(0, 0)].0, part[(1, 1)].0), ((2, 2), RED, [0; 4]));
 }
 

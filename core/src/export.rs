@@ -6,7 +6,7 @@ use anyhow::{ensure, Context, Result};
 use image::codecs::webp::WebPEncoder;
 use image::{DynamicImage, ExtendedColorType, RgbaImage};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Condvar, Mutex};
@@ -96,15 +96,17 @@ impl Seen<'_> {
 }
 
 /// The part of a picture that is wanted, and its size.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Cut {
     pub area: Option<Frame>,
     /// How many pixels the longer side gets. Only a drawing can get more than it has.
     pub longest: Option<u32>,
+    /// How many it gets at most, also for a drawing.
+    pub limit: Option<u32>,
 }
 
 /// An area, as it was chosen on a picture that was `of` this size.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Frame {
     pub at: Size,
     pub size: Size,
@@ -151,6 +153,7 @@ impl<'a> View<'a> {
             }
             (Some(longest), _) => within(area, (longest, longest)),
         };
+        let size = cut.limit.map_or(size, |limit| within(size, (limit, limit)));
         Ok(View { seen, at, area, size })
     }
 

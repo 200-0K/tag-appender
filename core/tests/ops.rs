@@ -693,6 +693,16 @@ fn files_come_and_go_in_a_filtered_list() {
     assert_eq!(w.listed(), ["a.jpg", "f.jpg", "d.jpg", "e.jpg"], "h.jpg was made from one without the tag");
     assert_eq!(w.library.find(&at("d.jpg")), Some(6));
 
+    // What gets tags stays in a list of untagged files, until the list is made again.
+    let mut untagged = Filter { tagged: Some(false), ..Default::default() };
+    w.library.set_filter(&untagged);
+    w.library.set(0, mark::TAGGED, true);
+    let shift = w.library.insert(&[(0, at("犬.png"))], &mut untagged);
+    assert_eq!(w.listed()[..3], ["a.jpg", "犬.png", "f.jpg"]);
+    w.library.remove(&[shift.now(0).unwrap() + 1], &mut untagged);
+    assert_eq!(w.listed()[..2], ["a.jpg", "f.jpg"]);
+    w.library.set_filter(&filter);
+
     let shift = w.library.remove(&[1, 2, 7], &mut filter);
     assert_eq!([0, 1, 2, 3, 6, 7].map(|id| shift.now(id)), [Some(0), None, None, Some(1), Some(4), None]);
     assert_eq!(w.listed(), ["a.jpg", "d.jpg"]);
@@ -712,6 +722,23 @@ fn a_new_file_gets_the_name_that_was_typed() {
     assert!(long.len() > 200, "{long}");
     let expected = ["a-b", "cat (2)", "dog (2)", "hidden", "picture", "two", "v1.5", "夏の夜 (2)", "夏の夜"];
     assert_eq!(made, expected.map(|n| format!("{n}.png")));
+}
+
+#[test]
+fn new_files_do_not_share_tags_with_files_that_are_not_listed() {
+    // Files that were moved are listed at their new place, but not the others there.
+    let w = World::new(&["cat.jpg", "cat.txt=猫", "done/cat.webp", "done/犬.webp"]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::write(elsewhere.path().join("cat.gif"), "").unwrap();
+    let name = |library: &Library, folder: &Path| {
+        name_of(&create::plan(library, &[w.new_file("cat.jpg", "", "png")], Some(folder)).unwrap()[0].made.as_ref().unwrap().1)
+    };
+    let mut library = w.library.clone();
+    for folder in [w.root.join("done"), elsewhere.path().to_owned()] {
+        assert_eq!(name(&library, &folder), "cat (2).png");
+    }
+    library.relocate(&[(0, elsewhere.path().join("bird.jpg"))]);
+    assert_eq!(name(&library, elsewhere.path()), "cat (2).png");
 }
 
 #[test]

@@ -310,7 +310,9 @@ impl View {
         };
         let made: Vec<_> = made.iter().filter(listed).collect();
         let new: Vec<_> = made.iter().filter_map(|(from, path)| Some((self.library.find(from)?, path.clone()))).collect();
-        self.shift(0, |library, filter| library.insert(&new, filter));
+        if !new.is_empty() {
+            self.shift(0, |library, filter| library.insert(&new, filter));
+        }
         if self.scanning {
             self.news.extend(made.into_iter().cloned().map(|(from, path)| News::Came { from, path }));
         }
@@ -319,7 +321,9 @@ impl View {
     /// Takes files off the list that are gone.
     pub fn remove(&mut self, paths: &[PathBuf]) {
         let ids: Vec<Id> = paths.iter().filter_map(|p| self.library.find(p)).collect();
-        self.shift(ids.len(), |library, filter| library.remove(&ids, filter));
+        if !ids.is_empty() {
+            self.shift(ids.len(), |library, filter| library.remove(&ids, filter));
+        }
         if self.scanning {
             self.news.extend(paths.iter().cloned().map(News::Gone));
         }

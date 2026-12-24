@@ -155,7 +155,7 @@ impl OnScreen {
     /// A part of a layer. Each pixel is the average of those it stands for.
     fn average(&self, full: &Full, layer: usize, area: Area) -> Result<Option<Pixels>> {
         let Some(area) = self.large(area) else { return Ok(None) };
-        let own = if self.all.layers[layer].what == What::Group {
+        let own = if self.all.layers[layer].what != What::Picture {
             full.mask(layer, area)?.map(|alpha| Pixels { alpha, ..Pixels::clear(area) })
         } else {
             full.pixels(layer, area)?

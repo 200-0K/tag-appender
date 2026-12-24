@@ -31,7 +31,10 @@ const files = {
     [30, 30, 200]
   ]),
   '5 フォント.ttf': 'letters',
-  '6 broken.jpg': 'not a picture'
+  '6 broken.jpg': 'not a picture',
+  // Only the web view can draw this.
+  '7 スタイル.svg': `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><style>
+    :root { --Farbe: rgb(0, 120, 60) } rect { fill: var(--Farbe) }</style><rect x="10" width="30" height="20"/></svg>`
 }
 const start = Object.keys(files).sort()
 
@@ -187,7 +190,7 @@ describe('exporting', () => {
       'Exports/1 夏の海.webp'
     ])
     assert.equal(open('Exports/1 夏の海.webp').toString('latin1', 8, 12), 'WEBP')
-    await app.waitForText('1 of 6', '.title')
+    await app.waitForText('1 of 7', '.title')
     await undo()
 
     const field = await app.driver.findElement(By.css('[aria-label="Name of the new file"]'))
@@ -248,18 +251,45 @@ describe('exporting', () => {
     assert.ok(await app.run(() => document.getElementById('export').disabled))
   })
 
+  it('exports and copies drawings that only the web view can draw', async () => {
+    const GREEN = [0, 120, 60, 255]
+    await next('6 broken.jpg')
+    await next('7 スタイル.svg')
+    await app.until(async () => (await sizes())[1] === '2 times, 80 × 40', 'the sizes')
+    await choose('share', '8 times')
+    await app.clickText('Export PNG')
+    await saved('Saved 7 スタイル - copy.png')
+    let picture = readPng(open('7 スタイル - copy.png'))
+    assert.deepEqual(
+      [picture.width, picture.height, picture.at(0.249, 0.5), picture.at(0.251, 0.5)],
+      [320, 160, [0, 0, 0, 0], GREEN]
+    )
+    await undo()
+    await choose('share', 'As it is')
+    await choose('shape', 'Square')
+    await app.clickText('Export PNG')
+    await saved('Saved 7 スタイル - part.png')
+    picture = readPng(open('7 スタイル - part.png'))
+    assert.deepEqual([picture.width, picture.height, picture.at(0, 0)], [20, 20, GREEN.slice(0, 3)])
+    await undo()
+    await choose('shape', 'Whole picture')
+    await app.key(Key.CONTROL, 'c')
+    await app.waitForText('Copied', '.toast')
+  })
+
   it('exports many files at once', async () => {
     await app.key('g')
     await app.until(() => app.has('.tile'), 'the grid')
     await app.key(Key.CONTROL, 'a')
-    await app.waitForText('5 pictures, 1 from Photoshop', PANEL)
+    await app.waitForText('6 pictures, 1 from Photoshop', PANEL)
     await app.waitForText('1 other file cannot be exported and is left out.', PANEL)
     await choose('limit', 'At most 1080')
-    await app.clickText('Export 5 files')
-    const names = ['1 夏の海', '2 ملصق', '3 icon', '4 moving'].map((n) => `${n} - 1080.png`)
-    const made = await saved('Saved 4 of 5 files. Could not save 6 broken - 1080.png')
+    await app.clickText('Export 6 files')
+    const names = ['1 夏の海', '2 ملصق', '3 icon', '4 moving', '7 スタイル'].map((n) => `${n} - 1080.png`)
+    const made = await saved('Saved 5 of 6 files. Could not save 6 broken - 1080.png')
     assert.deepEqual(made, [names[0], '1 夏の海 - 1080.txt', ...names.slice(1)])
-    assert.equal(readPng(open('1 夏の海 - 1080.png')).width, 400, 'nothing gets larger')
+    const widths = [names[0], names[2], names[4]].map((name) => readPng(open(name)).width)
+    assert.deepEqual(widths, [400, 40, 40], 'nothing gets larger')
     await undo()
 
     // Right click on one that is not selected takes only that.

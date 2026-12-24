@@ -1,6 +1,5 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
-  import { api } from '../lib/api'
   import { number } from '../lib/format'
   import { below, type Place } from '../lib/menu'
   import Icon from './Icon.svelte'
@@ -44,7 +43,7 @@
       <span class="mute">
         {app.job.percent ? `${app.job.done}%` : `${number(app.job.done)} of ${number(app.job.total)}`}
       </span>
-      <button class="text-button" onclick={api.cancel}>Cancel</button>
+      <button class="text-button" onclick={app.cancel}>Cancel</button>
     {:else if total > 0}
       <span>{number(app.library.tagged)} of {number(total)} tagged</span>
       <div class="bar"><i style:width="{(app.library.tagged / total) * 100}%"></i></div>

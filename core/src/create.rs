@@ -1,12 +1,12 @@
 //! New files made from others. Each has a name and a tag file of its own, with the tags of the original.
 
-use crate::library::Library;
+use crate::library::{stems_in, Library};
 use crate::ops::{file_name, forward, is_text, key_of, numbered, shortened, Outcome, Step, Unit, LONGEST_NAME};
 use crate::safefs::{Draft, Stamp};
 use crate::tagfile::{self, name_from_bytes, split_name};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -35,10 +35,15 @@ pub enum Name {
 /// Plans new files, each in `folder` or beside the original.
 pub fn plan(library: &Library, new: &[New], folder: Option<&Path>) -> Result<Vec<Unit>> {
     let mut taken = HashSet::new();
+    let mut elsewhere: HashMap<PathBuf, HashMap<u64, u32>> = HashMap::new();
     let mut free = |path: &Path| {
         // One with the same name and another ending would share its tag file.
         let own = !path.exists() && !tagfile::path_for(path).exists() && library.sharing(path).is_empty();
-        own && taken.insert(key_of(path))
+        let folder = path.parent().unwrap_or(Path::new(""));
+        if own && !library.has_read(folder) && !elsewhere.contains_key(folder) {
+            elsewhere.insert(folder.to_owned(), stems_in(folder).unwrap_or_default());
+        }
+        own && !elsewhere.get(folder).is_some_and(|stems| stems.contains_key(&key_of(path))) && taken.insert(key_of(path))
     };
     let missing = folder.filter(|f| !f.is_dir());
     let mut read: Option<(&Path, Option<String>)> = None;

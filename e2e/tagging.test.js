@@ -119,4 +119,39 @@ describe('tagging one file at a time', () => {
     await app.until(() => app.run(() => document.querySelectorAll('.row').length === 8), 'all files')
     await app.key(Key.ESCAPE)
   })
+
+  it('goes through all untagged files, one after the other', async () => {
+    const rows = () => app.run(() => [...document.querySelectorAll('.row')].map((r) => r.innerText.trim()))
+    const some = async (state) => {
+      await app.click('[title="Show only some files"]')
+      await app.clickText(state)
+      await app.key(Key.ESCAPE)
+    }
+    await some('Untagged')
+    await app.until(async () => (await rows()).length === 6, 'the untagged files')
+    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.waitForFile('c.png')
+    // The tags from before are still on, so this one takes them off.
+    await app.clickTag('park')
+    await app.clickTag('park')
+    for (const next of ['d.png', 'e.png', 'f.png']) {
+      await app.key(Key.ENTER)
+      await app.waitForFile(next)
+    }
+    assert.deepEqual([app.read('c.txt'), app.read('d.txt'), app.read('e.txt')], ['park', 'park', 'park'])
+    assert.equal((await rows()).length, 6, 'those that were just tagged are still there')
+    await app.key(Key.CONTROL, 's')
+    await app.waitForText('Saved f - copy.jpg', '.toast')
+    assert.equal((await rows()).length, 7)
+    assert.equal(await app.title(), 'f.png')
+    for (const files of [6, 6]) {
+      await app.key(Key.CONTROL, 'z')
+      await app.until(async () => (await rows()).length === files, 'the list')
+    }
+    await app.until(() => app.read('e.txt') === null, 'the tag file to go')
+    await some('Tagged')
+    await app.until(async () => (await rows()).length === 4, 'the tagged files')
+    await some('Any')
+    await app.until(async () => (await rows()).length === 8, 'all files')
+  })
 })

@@ -194,10 +194,19 @@ class App {
    * Runs tasks that change files one after another, so that quick presses are not lost, and reports
    * problems. During a long task, which shows its progress, further ones are not taken.
    */
+  /** Whether the user has had enough of what is being done. */
+  cancelled = false
+
+  cancel = () => {
+    this.cancelled = true
+    return api.cancel()
+  }
+
   #work(task: () => Promise<unknown>): Promise<void> {
     if (this.job) return Promise.resolve()
     this.#last = this.#last.then(async () => {
       this.#busy = true
+      this.cancelled = false
       try {
         await task()
       } catch (e) {
@@ -621,6 +630,7 @@ class App {
       const printer = new Printer()
       try {
         const papers = await find(printer)
+        if (this.cancelled) return null
         const drawn = papers.map(({ path, name, format, quality }) => {
           return { path, name, format: format === 'pdf' ? null : format, quality }
         })
@@ -630,13 +640,17 @@ class App {
       }
     }, null)
 
-  #save = (task: () => Promise<Saved>, note: string | null) =>
+  /** The task gives nothing if it was cancelled before anything was saved. */
+  #save = (task: () => Promise<Saved | null>, note: string | null) =>
     this.#work(async () => {
-      const { label, canUndo, failed, errors, cancelled, path, listed } = await task()
+      const nothing = 'Cancelled, nothing was saved'
+      const saved = await task()
+      if (!saved) return this.say({ text: nothing })
+      const { label, canUndo, failed, errors, cancelled, path, listed } = saved
       const missed = failed && (failed === 1 ? errors[0] : `${plural(failed, 'file')} could not be saved`)
       const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
       this.say({
-        text: text.length ? text.join('. ') : cancelled ? 'Cancelled, nothing was saved' : '',
+        text: text.length ? text.join('. ') : cancelled ? nothing : '',
         undo: canUndo ? this.undo : undefined,
         show: path ? () => (listed ? this.show(path) : api.showInFolder(path).catch(this.fail)) : undefined,
         errors: failed ? (failed > 1 ? errors : []) : undefined

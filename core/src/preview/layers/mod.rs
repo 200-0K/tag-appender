@@ -225,7 +225,7 @@ fn rows_of(outer: Area, inner: Area) -> impl Iterator<Item = Range<usize>> {
 /// Gives the pixels of a layer, each with its mask already taken into account.
 trait Source: Sync {
     fn pixels(&self, layer: usize, area: Area) -> Result<Option<Pixels>>;
-    /// The mask of a group.
+    /// The mask of a group or an adjustment.
     fn mask(&self, layer: usize, area: Area) -> Result<Option<Vec<f32>>>;
 }
 
@@ -325,21 +325,27 @@ impl Layers {
             let clipped;
             (clipped, rest) = above.split_at(count);
             let (layer, look) = (&self.layers[*at], looks[*at]);
-            if !look.visible || look.opacity == 0 || layer.what == What::Adjustment {
+            if !look.visible || look.opacity == 0 {
                 continue;
             }
             let opacity = look.opacity as f32 / 255.0;
+            if layer.what == What::Adjustment {
+                // What it does to the colours below is missing, but not the layers that are clipped to it.
+                if clipped.iter().any(|c| looks[*c].visible) {
+                    let mask = source.mask(*at, canvas.area)?;
+                    self.onto_all(source, looks, clipped, canvas, deep, |at| opacity * mask.as_ref().map_or(1.0, |m| m[at]))?;
+                }
+                continue;
+            }
             if layer.what == What::Group && layer.through {
                 self.pass_through(source, looks, *at, opacity * layer.fill, canvas, deep)?;
                 if clipped.iter().any(|c| looks[*c].visible) {
                     // The clipped layers show where the group would if it was drawn by itself.
                     let own = self.group(source, looks, *at, canvas.area, deep)?;
-                    let before = canvas.copy();
-                    canvas.alpha.fill(1.0);
-                    self.compose_clipped(source, looks, clipped, canvas, deep)?;
-                    canvas.alpha.copy_from_slice(&before.alpha);
+                    let there = canvas.alpha.clone();
                     // What it adds to the picture, of all that is there now.
-                    canvas.lessen(&before, |at| (own.alpha[at] * opacity * layer.fill / before.alpha[at]).min(1.0));
+                    let much = |at: usize| (own.alpha[at] * opacity * layer.fill / there[at]).min(1.0);
+                    self.onto_all(source, looks, clipped, canvas, deep, much)?;
                 }
                 continue;
             }
@@ -368,6 +374,24 @@ impl Layers {
             }
             layer.blend.draw(canvas_rows(canvas, own.area), &own.colours, &own.alpha, own.area.width(), opacity, layer.fill);
         }
+        Ok(())
+    }
+
+    /// Draws clipped layers wherever there is something already, `much` of them at each place.
+    fn onto_all(
+        &self,
+        source: &impl Source,
+        looks: &[Look],
+        clipped: &[usize],
+        canvas: &mut Pixels,
+        deep: usize,
+        much: impl Fn(usize) -> f32,
+    ) -> Result<()> {
+        let before = canvas.copy();
+        canvas.alpha.fill(1.0);
+        self.compose_clipped(source, looks, clipped, canvas, deep)?;
+        canvas.alpha.copy_from_slice(&before.alpha);
+        canvas.lessen(&before, much);
         Ok(())
     }
 

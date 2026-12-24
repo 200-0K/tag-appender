@@ -4642,6 +4642,7 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "image",
  "mp3lame-encoder",
  "percent-encoding",
  "reqwest",

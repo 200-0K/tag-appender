@@ -3,6 +3,7 @@
 mod clip;
 mod commands;
 mod drawings;
+mod hdr;
 mod media;
 mod player;
 #[cfg(windows)]

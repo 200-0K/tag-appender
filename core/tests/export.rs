@@ -28,7 +28,7 @@ fn written(seen: Seen, format: Format) -> DynamicImage {
 /// `area` is left, top, width and height, on a picture `of` some size.
 fn cut(seen: Seen, format: Format, area: Option<([u32; 4], (u32, u32))>, longest: Option<u32>) -> anyhow::Result<DynamicImage> {
     let area = area.map(|([x, y, w, h], of)| Frame { at: (x, y), size: (w, h), of });
-    let view = View::new(seen, &Cut { area, longest })?;
+    let view = View::new(seen, &Cut { area, longest, limit: None })?;
     let mut out = vec![];
     view.write(format, 92, &mut out, &|_, _| Ok(()))?;
     let kind = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP][format as usize];
@@ -36,6 +36,19 @@ fn cut(seen: Seen, format: Format, area: Option<([u32; 4], (u32, u32))>, longest
     let image = image::load_from_memory(&out).unwrap();
     assert_eq!((image.width(), image.height()), view.size());
     Ok(image)
+}
+
+#[test]
+fn a_limit_makes_nothing_larger() {
+    let icon =
+        opened("猫.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><path d="M0 0h24v12z"/></svg>"#);
+    let photo = opened("a.png", &packed(RgbImage::new(200, 100), ImageFormat::Png));
+    let size = |seen, longest, limit| View::new(seen, &Cut { area: None, longest, limit }).unwrap().size();
+    let (icon, photo) = (Seen::Picture(&icon), Seen::Picture(&photo));
+    assert_eq!(size(icon, None, Some(1080)), (24, 12));
+    assert_eq!(size(icon, Some(96), None), (96, 48), "a wanted size is something else");
+    assert_eq!((size(icon, None, Some(12)), size(photo, None, Some(50))), ((12, 6), (50, 25)));
+    assert_eq!(size(photo, None, Some(1080)), (200, 100));
 }
 
 /// How far apart two pictures are on average and at most, as far as it can be seen: the fainter a colour, the less it

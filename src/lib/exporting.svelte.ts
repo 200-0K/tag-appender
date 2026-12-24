@@ -230,7 +230,7 @@ class Exporting {
     if (!this.file) {
       const clip = { name: { added: '' }, start: null, end: null, longest: gif }
       const every = {
-        picture: this.counted.pictures ? { ...picture, looks: null, area: null, longest: limit } : null,
+        picture: this.counted.pictures ? { ...picture, looks: null, area: null, longest: null, limit } : null,
         video: this.counted.videos ? { ...clip, format: video } : null,
         sound: this.counted.sounds ? { ...clip, format: sound } : null
       }
@@ -270,6 +270,7 @@ class Exporting {
     const documents = await api.selectedDocuments()
     const papers: Paper[] = []
     for (const [at, path] of documents.entries()) {
+      if (app.cancelled) break
       if (documents.length > 1) {
         app.job = { label: 'Counting pages', done: at, total: documents.length, percent: false }
       }
