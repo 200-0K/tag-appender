@@ -4,15 +4,17 @@
   import { app } from '../lib/app.svelte'
   import { newGroup, renameGroup, renameTag } from '../lib/ask'
   import { number, plural } from '../lib/format'
+  import { UNGROUPED } from '../lib/listText'
   import { below, type Place } from '../lib/menu'
   import { fold, mark, split, type Mark } from '../lib/tags'
   import { keyName } from '../lib/keys'
   import Icon, { type IconName } from './Icon.svelte'
   import ListMenu from './ListMenu.svelte'
+  import Item from './Item.svelte'
   import Menu from './Menu.svelte'
+  import Select from './Select.svelte'
   import TagFooter from './TagFooter.svelte'
   import TagMenu from './TagMenu.svelte'
-  import Toast from './Toast.svelte'
 
   /** Where a dragged tag or group would land: in a group, before a tag or at its end. */
   type Drop = { group: number | null; before: number | null }
@@ -28,6 +30,7 @@
   let text = $state('')
   let into = $state<number | null>(null)
   let field: HTMLInputElement
+  let box: HTMLElement
   let listMenu = $state<Place | null>(null)
   let tagMenu = $state<{ at: Place; name: string; tag: Tag | null } | null>(null)
   let groupMenu = $state<{ at: Place; group: Named } | null>(null)
@@ -54,13 +57,18 @@
       .sort()
   )
   const sections = $derived(
-    [...(app.list?.groups ?? []), { id: null, name: 'Ungrouped' }].map((group) => ({
+    [...(app.list?.groups ?? []), { id: null, name: UNGROUPED }].map((group) => ({
       ...group,
       tags: visible.filter((t) => t.group === group.id)
     }))
   )
   const inOrder = $derived(sections.flatMap((s) => s.tags))
   const picked = $derived(tags.filter((t) => chosen.has(t.id)))
+
+  // What was found is read from the first one on, also if the list was scrolled down before.
+  $effect(() => {
+    if (searching && search) box.scrollTop = 0
+  })
 
   function openGroupMenu(at: Place, { id, name }: { id: number | null; name: string }) {
     if (id !== null) groupMenu = { at, group: { id, name } }
@@ -104,17 +112,19 @@
 
   // Clicking
 
-  function click(e: MouseEvent, name: string, tag: Tag | null) {
-    if (!editing || !tag) return app.toggleTag(name, !(e.ctrlKey || e.metaKey))
+  /** A click on the name is about this tag alone. With Ctrl or on the checkbox, the others stay as they are. */
+  function click(e: MouseEvent, name: string, tag: Tag | null, box = false) {
+    const also = box || e.ctrlKey || e.metaKey
+    if (!editing || !tag) return app.toggleTag(name, !also)
     const at = inOrder.indexOf(tag)
     if (e.shiftKey) {
       const range = inOrder.slice(Math.min(anchor, at), Math.max(anchor, at) + 1).map((t) => t.id)
-      chosen = new Set(e.ctrlKey ? [...chosen, ...range] : range)
+      chosen = new Set(also ? [...chosen, ...range] : range)
       return
     }
     anchor = at
-    const next = new Set(e.ctrlKey || e.metaKey ? chosen : [])
-    if (chosen.has(tag.id) && (e.ctrlKey || chosen.size === 1)) next.delete(tag.id)
+    const next = new Set(also ? chosen : [])
+    if (chosen.has(tag.id) && (also || chosen.size === 1)) next.delete(tag.id)
     else next.add(tag.id)
     chosen = next
   }
@@ -184,6 +194,7 @@
 {#snippet row(name: string, tag: Tag | null, following?: Tag)}
   {const state = $derived(mark(name, app.choice, app.known))}
   {const selected = $derived(tag !== null && chosen.has(tag.id))}
+  {const on = $derived(editing && tag ? selected : app.choice.on.has(name))}
   <div
     class={[
       'tag',
@@ -205,10 +216,12 @@
     }}
   >
     <button
-      class="pick"
-      aria-pressed={editing && tag ? selected : app.choice.on.has(name)}
-      onclick={(e) => click(e, name, tag)}
-      ondblclick={() => editing && tag && renameTag(tag)}
+      class="box"
+      role="checkbox"
+      aria-checked={on}
+      aria-label={name}
+      title="Keeps the other tags as they are"
+      onclick={(e) => click(e, name, tag, true)}
     >
       <span class="mark">
         {#if editing && tag}
@@ -217,6 +230,13 @@
           <Icon name={icons[state]!} size={12} weight={2.8} />
         {/if}
       </span>
+    </button>
+    <button
+      class="pick"
+      aria-pressed={on}
+      onclick={(e) => click(e, name, tag)}
+      ondblclick={() => editing && tag && renameTag(tag)}
+    >
       <span class="ellipsis name" dir="auto">{name}</span>
       <small class="numbers">{amount(name)}</small>
     </button>
@@ -236,11 +256,11 @@
   </div>
 {/snippet}
 
-<aside>
-  <div class="head">
+<aside class="side-panel">
+  <div class="toolbar head">
     <button
       class="text-button title"
-      onclick={(e) => (listMenu = listMenu ? null : below(e))}
+      onclick={(e) => (listMenu = listMenu ? null : below(e.currentTarget))}
       title="Tag lists"
       aria-haspopup="menu"
       aria-expanded={listMenu !== null}
@@ -249,19 +269,16 @@
       <Icon name="down" size={13} />
     </button>
     {#if editing}
-      <button class="text-button" onclick={newGroup}><Icon name="plus" size={14} />Group</button>
+      <button class="text-button" onclick={newGroup}><Icon name="plus" size={14} />New group</button>
       <button class="text-button" onclick={stopEditing}>Done</button>
     {:else}
       <button
         class="text-button"
-        disabled={!app.focus.file || app.job !== null}
+        disabled={!app.focus.file || app.occupied}
         title="Run your own tagging program (Ctrl+click to change it)"
         onclick={(e) => (e.ctrlKey ? (app.dialog = { kind: 'autoTag' }) : app.autoTag())}
       >
         <Icon name="bolt" size={14} />Auto tag
-      </button>
-      <button class="icon-button" title="Back to the tags in the file" onclick={app.resetTags}>
-        <Icon name="reset" />
       </button>
       <button
         class="icon-button"
@@ -269,12 +286,12 @@
         disabled={!app.list}
         onclick={() => (editing = true)}
       >
-        <Icon name="edit" />
+        <Icon name="select" />
       </button>
     {/if}
   </div>
 
-  <form class="add" onsubmit={enter}>
+  <form class="field add" onsubmit={enter}>
     <Icon name="search" />
     <input
       type="text"
@@ -312,6 +329,7 @@
   <div
     class="tags"
     role="list"
+    bind:this={box}
     ondrop={dropped}
     ondragleave={(e) => e.currentTarget === e.target && (drop = null)}
   >
@@ -348,7 +366,8 @@
               title="Rename or delete {section.name}"
               aria-haspopup="menu"
               aria-expanded={groupMenu?.group.id === section.id}
-              onclick={(e) => (groupMenu ? (groupMenu = null) : openGroupMenu(below(e, 230), section))}
+              onclick={(e) =>
+                groupMenu ? (groupMenu = null) : openGroupMenu(below(e.currentTarget, 'end'), section)}
             >
               <Icon name="more" size={14} />
             </button>
@@ -373,8 +392,6 @@
     {/if}
   </div>
 
-  <Toast />
-
   <div class="foot">
     {#if editing}
       <div class="sum">
@@ -383,26 +400,15 @@
           : 'Click tags to select them. Shift and Ctrl select more.'}
       </div>
       <div class="edit">
-        <select
-          aria-label="Move to group"
+        <Select
+          id="move"
+          label="Group"
+          empty="Move to"
           disabled={!chosen.size}
-          onchange={(e) => {
-            const value = e.currentTarget.value
-            e.currentTarget.value = ''
-            app.editList({
-              do: 'moveTags',
-              ids: picked.map((t) => t.id),
-              group: value === 'none' ? null : Number(value),
-              before: null
-            })
-          }}
-        >
-          <option value="" hidden>Move to</option>
-          {#each app.list?.groups ?? [] as group (group.id)}<option value={group.id}>
-              {group.name}
-            </option>{/each}
-          <option value="none">Ungrouped</option>
-        </select>
+          options={[...(app.list?.groups ?? []).map((g) => [g.id, g.name] as const), [null, UNGROUPED]]}
+          choose={(group) =>
+            app.editList({ do: 'moveTags', ids: picked.map((t) => t.id), group, before: null })}
+        />
         <button
           class="button"
           disabled={!chosen.size}
@@ -424,33 +430,17 @@
   {const { group } = $derived(groupMenu)}
   <Menu at={groupMenu.at} close={() => (groupMenu = null)}>
     <div class="caption ellipsis">{group.name}</div>
-    <button class="item" role="menuitem" onclick={() => addTo(group.id)}>
-      <Icon name="plus" /> Add tags
-    </button>
-    <button class="item" role="menuitem" onclick={() => renameGroup(group)}>
-      <Icon name="edit" /> Rename
-    </button>
-    <button class="item" role="menuitem" onclick={() => app.deleteGroup(group)}>
-      <Icon name="trash" /> Delete group, keep its tags
-    </button>
+    <Item icon="plus" onclick={() => addTo(group.id)}>Add tags</Item>
+    <Item icon="edit" onclick={() => renameGroup(group)}>Rename</Item>
+    <Item icon="trash" onclick={() => app.editList({ do: 'deleteGroup', id: group.id })}>
+      Delete group, keep its tags
+    </Item>
   </Menu>
 {/if}
 
 <style>
-  aside {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    border-left: 1px solid var(--line);
-    background: var(--panel);
-  }
   .head {
-    display: flex;
-    align-items: center;
-    height: 48px;
-    flex: none;
-    padding: 0 6px;
+    padding: 0 8px 0 6px;
   }
   .title {
     min-width: 0;
@@ -458,36 +448,23 @@
   }
   .title b {
     color: var(--text);
-    font-weight: 600;
   }
   .add {
-    display: flex;
-    align-items: center;
     gap: 8px;
-    height: 34px;
     flex: none;
-    margin: 0 12px 6px;
+    margin: 10px 12px 6px;
     padding-left: 10px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
     color: var(--mute);
   }
-  .add:focus-within {
-    border-color: var(--blue);
-  }
   .add input {
-    min-height: 30px;
     padding: 0 10px 0 0;
-    border: 0;
-    background: none;
     color: var(--text);
   }
   .hint {
     flex: none;
     margin: 0 12px 4px;
     padding: 4px 10px;
-    border-radius: 6px;
+    border-radius: var(--round);
     background: var(--blue-soft);
     text-align: left;
     overflow-wrap: anywhere;
@@ -529,13 +506,22 @@
     display: flex;
     align-items: center;
     height: 30px;
-    border-radius: 5px;
+    border-radius: var(--round);
     /* Long lists only lay out what is in sight. */
     content-visibility: auto;
     contain-intrinsic-height: 30px;
   }
   .tag:hover {
     background: var(--raise);
+  }
+  .box {
+    display: grid;
+    align-items: center;
+    flex: none;
+    height: 100%;
+    /* As far as the name, so that it is easy to hit. */
+    padding: 0 10px 0 8px;
+    border-radius: var(--round);
   }
   .pick {
     display: flex;
@@ -544,16 +530,11 @@
     gap: 10px;
     min-width: 0;
     height: 100%;
-    padding-left: 8px;
-    border-radius: 5px;
+    border-radius: var(--round);
     text-align: left;
   }
   .name {
     flex: 1;
-  }
-  small {
-    color: var(--mute);
-    font-size: 12px;
   }
   .side {
     display: grid;
@@ -582,6 +563,9 @@
     border: 1.5px solid var(--edge);
     border-radius: 4px;
     color: var(--mark);
+  }
+  .box:hover .mark {
+    border-color: var(--text);
   }
   .all {
     background: var(--green-soft);
@@ -632,12 +616,6 @@
     flex: none;
     padding: 10px 12px 12px;
     border-top: 1px solid var(--line);
-  }
-  .foot :global(.sum) {
-    min-height: 17px;
-    color: var(--mute);
-    font-size: 12px;
-    text-align: center;
   }
   .edit {
     display: grid;

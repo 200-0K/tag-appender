@@ -2,7 +2,7 @@
   import { app } from '../lib/app.svelte'
   import { deleteWorkspace, newWorkspace, renameWorkspace } from '../lib/ask'
   import type { Place } from '../lib/menu'
-  import Icon from './Icon.svelte'
+  import Item from './Item.svelte'
   import Menu from './Menu.svelte'
 
   const { at, close }: { at: Place; close: () => void } = $props()
@@ -11,23 +11,14 @@
 
 <Menu {at} {close} width={340}>
   <div class="caption">Workspaces</div>
-  {#each app.workspaces as { id, name } (id)}
-    {const active = $derived(id === app.workspace.id)}
-    <button class="item" role="menuitemradio" aria-checked={active} onclick={() => app.openWorkspace(id)}>
-      <Icon name={active ? 'check' : 'folder'} />
-      <span class="ellipsis">{name}</span>
-    </button>
-  {/each}
+  <div class="many">
+    {#each app.workspaces as { id, name } (id)}
+      <Item icon="folder" chosen={id === app.workspace.id} onclick={() => app.openWorkspace(id)}>{name}</Item>
+    {/each}
+  </div>
+  <Item icon="plus" onclick={newWorkspace}>New workspace</Item>
   <hr />
-  <button class="item" role="menuitem" onclick={newWorkspace}><Icon name="plus" /> New workspace</button>
-  <button class="item" role="menuitem" onclick={renameWorkspace}>
-    <Icon name="edit" /> <span class="ellipsis">Rename {app.workspace.name}</span>
-  </button>
-  <button class="item" role="menuitem" disabled={app.workspaces.length < 2} onclick={deleteWorkspace}>
-    <Icon name="trash" /> <span class="ellipsis">Delete {app.workspace.name}</span>
-  </button>
-  <hr />
-  <div class="caption">Folder</div>
+  <div class="caption ellipsis">{app.workspace.name}</div>
   <form
     onsubmit={(e) => {
       e.preventDefault()
@@ -38,15 +29,24 @@
     <input
       type="text"
       aria-label="Folder path"
-      placeholder="Paste a path"
+      placeholder="Paste the path of a folder"
       bind:value={folder}
       spellcheck="false"
     />
-    <button class="button item" type="button" onclick={app.chooseFolder}>Browse</button>
+    <button
+      class="button"
+      type="button"
+      onclick={() => {
+        close()
+        app.chooseFolder()
+      }}
+    >
+      Browse
+    </button>
   </form>
-  <button class="item" role="menuitem" onclick={app.refresh}>
-    <Icon name="reset" /> Read the folder again <kbd>F5</kbd>
-  </button>
+  <Item icon="refresh" key="F5" onclick={app.refresh}>Read the folder again</Item>
+  <Item icon="edit" onclick={renameWorkspace}>Rename</Item>
+  <Item icon="trash" disabled={app.workspaces.length < 2} onclick={deleteWorkspace}>Delete</Item>
 </Menu>
 
 <style>
@@ -55,10 +55,5 @@
     grid-template-columns: 1fr auto;
     gap: 6px;
     padding: 2px 6px 6px;
-  }
-  kbd {
-    margin-left: auto;
-    color: var(--mute);
-    font: inherit;
   }
 </style>

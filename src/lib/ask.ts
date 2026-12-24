@@ -26,10 +26,8 @@ export function deleteList(list: TagList) {
     title: `Delete the tag list ${list.name}?`,
     text: `Its ${plural(list.tags.length, 'tag')} and groups are gone from the app. Files keep their tags.`,
     button: 'Delete',
-    done: async () => {
-      await api.deleteList(list.id)
-      await app.openList(null)
-    }
+    final: true,
+    done: () => app.deleteList(list.id)
   }
 }
 
@@ -71,6 +69,7 @@ export function deleteWorkspace() {
     title: `Delete the workspace ${app.workspace.name}?`,
     text: 'Its folder and files are not touched.',
     button: 'Delete',
+    final: true,
     done: app.deleteWorkspace
   }
 }

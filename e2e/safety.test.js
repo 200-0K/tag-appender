@@ -34,7 +34,7 @@ describe('files are safe', () => {
       await app.clickTag('red')
       fs.rmSync(path.join(app.root, 'a.png'))
       await app.click('#tag')
-      await app.waitForText('1 file could not be changed', '.toast')
+      await app.says('Could not change 1 file')
       assert.deepEqual(app.files(), ['b.png'])
     } finally {
       await app.close()
@@ -59,7 +59,7 @@ describe('files are safe', () => {
       assert.equal(there(app, 'a.txt'), 'old')
       assert.equal(there(app, 'a (2).txt'), 'new tag')
       assert.deepEqual(app.files(), ['b.png'])
-      await app.clickText('Undo')
+      await app.clickUndo()
       await app.until(() => app.files().join() === 'a.png,b.png', 'the file to come back')
       assert.deepEqual(app.files(app.done), ['a.png', 'a.txt'])
     } finally {
@@ -83,10 +83,7 @@ describe('files are safe', () => {
       await app.key(Key.ENTER)
       await app.until(() => app.read('b.txt') === 'x', 'the second file, without a question')
       await app.click('[title="Settings"]')
-      assert.equal(
-        await app.run(() => document.querySelector('#set-clash').selectedOptions[0].text),
-        'Do not move'
-      )
+      assert.equal(await app.text('#set-clash'), 'Do not move')
     } finally {
       await app.close()
     }
@@ -169,7 +166,7 @@ describe('files are safe', () => {
     const own = path.join(home, 'my data')
     const app = await openApp({ home, args: [`--data=${own}`] })
     try {
-      await app.click('[title="Settings"]')
+      await app.settings('About')
       await app.waitForText(path.join(own, 'tag-appender.db'), 'dialog')
       assert.ok(fs.existsSync(path.join(own, 'tag-appender.db')))
       assert.deepEqual(fs.readdirSync(path.join(home, 'data')), [], 'nothing where it was started')

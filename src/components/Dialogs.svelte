@@ -4,6 +4,8 @@
   import { number, plural } from '../lib/format'
   import { keyName } from '../lib/keys'
   import Dialog from './Dialog.svelte'
+  import ListText from './ListText.svelte'
+  import Select from './Select.svelte'
   import Settings from './Settings.svelte'
 
   let shared = $state<Shared>('rename')
@@ -46,7 +48,10 @@
   })
 
   const close = () => (app.dialog = null)
-  const focus = (node: HTMLInputElement | HTMLTextAreaElement) => node.select()
+  function focus(node: HTMLInputElement | HTMLTextAreaElement) {
+    node.focus()
+    node.select()
+  }
 
   async function run(done: () => Promise<unknown>) {
     try {
@@ -89,7 +94,9 @@
 {/snippet}
 
 {#if app.dialog?.kind === 'settings'}
-  <Settings />
+  <Settings page={app.dialog.page} />
+{:else if app.dialog?.kind === 'listText'}
+  <ListText />
 {:else if app.dialog?.kind === 'questions'}
   {const dialog = $derived(app.dialog)}
   {const q = $derived(dialog.questions)}
@@ -100,7 +107,7 @@
       : q.sharedCount
         ? 'These files need their own names'
         : 'This name is already taken'}
-    width={520}
+    wide
     submit={() => answer(dialog)}
   >
     {#if q.sharedCount}
@@ -192,11 +199,7 @@
   </Dialog>
 {:else if app.dialog?.kind === 'name'}
   {const dialog = $derived(app.dialog)}
-  <Dialog
-    title={dialog.title}
-    width={380}
-    submit={() => value.trim() && run(() => dialog.done(value.trim()))}
-  >
+  <Dialog title={dialog.title} submit={() => value.trim() && run(() => dialog.done(value.trim()))}>
     {#if dialog.text}<p class="mute">{dialog.text}</p>{/if}
     <input type="text" aria-label="Name" bind:value spellcheck="false" autocomplete="off" {@attach focus} />
     {#if error}<p class="error">{error}</p>{/if}
@@ -211,14 +214,12 @@
     <p>{dialog.text}</p>
     {#snippet buttons()}
       {@render cancel()}
-      <button class="button primary" type="submit">{dialog.button}</button>
+      <button class={['button', dialog.final ? 'danger' : 'primary']} type="submit">{dialog.button}</button>
     {/snippet}
   </Dialog>
 {:else if app.dialog?.kind === 'history'}
   <Dialog title="Clear history" submit={() => run(() => app.clearHistory(clear, minutes))}>
-    <select aria-label="Time" bind:value={minutes}>
-      {#each times as [value, name] (name)}<option {value}>{name}</option>{/each}
-    </select>
+    <Select label="Time" options={times} value={minutes} choose={(value) => (minutes = value)} />
     <fieldset>
       {#each kinds as [kind, name, effect] (kind)}
         <label class={{ off: !found[kind] }}>
@@ -231,21 +232,21 @@
     {#if error}<p class="error">{error}</p>{/if}
     {#snippet buttons()}
       {@render cancel()}
-      <button class="button primary" type="submit" disabled={!kinds.some(([k]) => clear[k] && found[k])}>
+      <button class="button danger" type="submit" disabled={!kinds.some(([k]) => clear[k] && found[k])}>
         Clear
       </button>
     {/snippet}
   </Dialog>
 {:else if app.dialog?.kind === 'errors'}
   {const dialog = $derived(app.dialog)}
-  <Dialog title={dialog.title} width={620}>
+  <Dialog title={dialog.title} wide>
     <ul>
       {#each dialog.errors as text, i (i)}<li>{text}</li>{/each}
     </ul>
     {#snippet buttons()}{@render cancel('Close')}{/snippet}
   </Dialog>
 {:else if app.dialog?.kind === 'autoTag'}
-  <Dialog title="Auto tagging" width={560} submit={() => saveAutoTag(value.trim() !== '')}>
+  <Dialog title="Auto tagging" wide submit={() => saveAutoTag(value.trim() !== '')}>
     <p>
       The program gets the path of the file as its last argument and writes the tags itself, to the <code>
         .txt
@@ -288,7 +289,7 @@
     max-height: 190px;
     overflow: auto;
     padding: 10px 12px;
-    border-radius: 8px;
+    border-radius: var(--round);
     background: var(--bg);
   }
   fieldset {
@@ -301,7 +302,7 @@
     display: flex;
     gap: 10px;
     padding: 7px 8px;
-    border-radius: 7px;
+    border-radius: var(--round);
   }
   label:hover:not(.off) {
     background: var(--raise);
@@ -310,16 +311,7 @@
     opacity: 0.55;
   }
   label input {
-    margin-top: 2px;
-    flex: none;
-    width: 14px;
-    height: 14px;
-    accent-color: var(--blue);
-  }
-  small {
-    display: block;
-    color: var(--mute);
-    font-size: 12px;
+    margin-top: 1px;
   }
   .always {
     color: var(--mute);
@@ -336,7 +328,7 @@
   }
   code,
   textarea {
-    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-family: var(--mono);
     font-size: 12.5px;
   }
   textarea {

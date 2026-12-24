@@ -5,12 +5,13 @@
 
 use crate::edit::Edit;
 use crate::library::{stems_in, Id, Library};
-use crate::safefs;
+use crate::safefs::{self, Stamp};
 use crate::tagfile::{self, name_from_bytes, split_name, stem_key, TagFile};
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -20,9 +21,27 @@ const EXAMPLES: usize = 50;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Step {
-    Write { path: PathBuf, before: Option<String>, after: String },
-    Move { from: PathBuf, to: PathBuf },
-    Recycle { path: PathBuf },
+    Write {
+        path: PathBuf,
+        before: Option<String>,
+        after: String,
+    },
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    Recycle {
+        path: PathBuf,
+    },
+    /// A folder for new files. Undo removes it only if nothing else is in it.
+    Folder {
+        path: PathBuf,
+    },
+    /// A new file that was made from another one. The stamp is there as soon as it is written.
+    Create {
+        path: PathBuf,
+        stamp: Option<Stamp>,
+    },
 }
 
 /// Steps that succeed or fail together, and what they mean for the list.
@@ -35,6 +54,8 @@ pub struct Unit {
     pub relocated: Vec<(Id, PathBuf, bool)>,
     /// Files whose tag file may have changed.
     pub touched: Vec<PathBuf>,
+    /// The new file that this makes, and the one it is made from.
+    pub made: Option<(PathBuf, PathBuf)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -211,12 +232,7 @@ impl Group {
                 let path = loop {
                     let path = numbered(&member.path, number);
                     number += 1;
-                    let key = key_of(&path);
-                    if library.sharing(&path).is_empty()
-                        && !tagfile::path_for(&path).exists()
-                        && !path.exists()
-                        && used.insert(key)
-                    {
+                    if is_free(library, &path) && used.insert(key_of(&path)) {
                         break path;
                     }
                 };
@@ -367,15 +383,15 @@ impl Destination {
     }
 }
 
-fn is_text(path: &Path) -> bool {
+pub(crate) fn is_text(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))
 }
 
-fn key_of(path: &Path) -> u64 {
+pub(crate) fn key_of(path: &Path) -> u64 {
     stem_key(path.file_name().unwrap_or_default().as_encoded_bytes())
 }
 
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
@@ -385,29 +401,40 @@ fn sorted(tags: &[String]) -> Vec<String> {
     tags
 }
 
-/// The longest name of a file that systems allow.
-const LONGEST_NAME: usize = 255;
+/// Whether a new file can have this path. One with the same name and another ending would share its tag file.
+pub(crate) fn is_free(library: &Library, path: &Path) -> bool {
+    library.sharing(path).is_empty() && !path.exists() && !tagfile::path_for(path).exists()
+}
 
-/// `cat.jpg` -> `cat (2).jpg`. The end of a very long name makes room for the number, and for the name of the tag file.
-fn numbered(path: &Path, n: u32) -> PathBuf {
-    let name = path.file_name().unwrap_or_default();
-    let (stem, ext) = split_name(name.as_encoded_bytes());
-    let number = format!(" ({n})");
-    let room = LONGEST_NAME.saturating_sub(number.len() + ".".len() + ext.len().max("txt".len()));
-    let mut new = match std::str::from_utf8(stem) {
-        Ok(stem) => shortened(stem, room).into(),
+/// `cat.jpg` -> `cat (2).jpg`
+pub(crate) fn numbered(path: &Path, n: u32) -> PathBuf {
+    let (stem, ext) = split_name(path.file_name().unwrap_or_default().as_encoded_bytes());
+    path.with_file_name(name_with(stem, &format!(" ({n})"), ext))
+}
+
+/// A name with something added before its ending. The end of a very long one makes room for that.
+pub(crate) fn name_with(stem: &[u8], added: &str, ext: &[u8]) -> OsString {
+    let length = if cfg!(windows) { added.encode_utf16().count() } else { added.len() };
+    let mut name: OsString = match std::str::from_utf8(stem) {
+        Ok(stem) => shortened(stem, room(ext).saturating_sub(length)).into(),
         Err(_) => name_from_bytes(stem),
     };
-    new.push(number);
+    name.push(added);
     if !ext.is_empty() {
-        new.push(".");
-        new.push(name_from_bytes(ext));
+        name.push(".");
+        name.push(name_from_bytes(ext));
     }
-    path.with_file_name(new)
+    name
+}
+
+/// How long a name can be before its ending, so that the one of the tag file fits too.
+pub(crate) fn room(ext: &[u8]) -> usize {
+    const LONGEST: usize = 255;
+    LONGEST.saturating_sub(".".len() + ext.len().max("txt".len()))
 }
 
 /// The start of a text that takes no more than `room`. Windows counts in UTF-16, the others in bytes.
-fn shortened(text: &str, room: usize) -> &str {
+pub(crate) fn shortened(text: &str, room: usize) -> &str {
     let mut used = 0;
     let end = text.char_indices().find(|(_, c)| {
         used += if cfg!(windows) { c.len_utf16() } else { c.len_utf8() };
@@ -423,7 +450,7 @@ pub struct Outcome {
     pub done: usize,
     /// Position and reason of each unit that did not. Its files are as they were.
     #[serde(skip)]
-    pub failed: Vec<(usize, String)>,
+    pub failed: BTreeMap<usize, String>,
     pub cancelled: bool,
 }
 
@@ -488,7 +515,7 @@ pub fn run(units: &[Unit], cancel: &AtomicBool, progress: impl Fn(usize) + Sync)
         result.err().map(|e| (at, e))
     };
     let moves = units.iter().any(|u| u.steps.iter().any(|s| matches!(s, Step::Move { .. })));
-    let failed: Vec<_> = if moves {
+    let failed: BTreeMap<_, _> = if moves {
         units.iter().enumerate().filter_map(work).collect()
     } else {
         units.par_iter().enumerate().filter_map(work).collect()
@@ -506,7 +533,7 @@ impl Unit {
     }
 }
 
-fn forward(steps: &[Step]) -> Result<()> {
+pub(crate) fn forward(steps: &[Step]) -> Result<()> {
     for (at, step) in steps.iter().enumerate() {
         if let Err(e) = step.apply() {
             for done in steps[..at].iter().rev() {
@@ -535,17 +562,26 @@ fn backward(steps: &[Step]) -> Result<()> {
 pub struct Undone {
     /// Reasons for units that could not be undone. Their files are as they were.
     pub failed: Vec<String>,
-    /// The steps of those units, for another try.
+    /// The steps of those units, and of the ones it did not come to, for another try.
     pub left: Vec<Vec<Step>>,
+    /// It ended before it came to all of them.
+    pub cancelled: bool,
     /// Where each file was last and where it is again.
     pub returned: Vec<(PathBuf, PathBuf)>,
+    /// New files that are gone again.
+    pub removed: Vec<PathBuf>,
     touched: Vec<PathBuf>,
 }
 
-/// Puts everything back.
-pub fn undo(units: &[Vec<Step>], progress: impl Fn(usize)) -> Undone {
+/// Puts everything back, until `cancel` becomes true.
+pub fn undo(units: &[Vec<Step>], cancel: &AtomicBool, progress: impl Fn(usize)) -> Undone {
     let mut result = Undone::default();
     for (at, steps) in units.iter().enumerate() {
+        if cancel.load(Relaxed) {
+            result.cancelled = true;
+            result.left.extend_from_slice(&units[at..]);
+            break;
+        }
         match backward(steps) {
             Err(e) => {
                 result.failed.push(format!("{e:#}"));
@@ -561,6 +597,8 @@ pub fn undo(units: &[Vec<Step>], progress: impl Fn(usize)) -> Undone {
                             None => trail.push((to.clone(), from.clone())),
                         },
                         Step::Write { path, .. } | Step::Recycle { path } => result.touched.push(path.clone()),
+                        Step::Create { path, .. } => result.removed.push(path.clone()),
+                        Step::Folder { .. } => {}
                     }
                 }
                 result.touched.extend(trail.iter().flat_map(|(last, first)| [last.clone(), first.clone()]));
@@ -594,11 +632,10 @@ pub struct Journey {
 }
 
 /// A file that was renamed and moved made two journeys. Has to be asked before the list is brought up to date.
-pub fn journeys(library: &Library, units: &[Unit], failed: &[(usize, String)]) -> Vec<Journey> {
-    let failed: HashSet<usize> = failed.iter().map(|f| f.0).collect();
+pub fn journeys(library: &Library, units: &[Unit], failed: &BTreeMap<usize, String>) -> Vec<Journey> {
     let mut now: HashMap<Id, PathBuf> = HashMap::new();
     let mut journeys = vec![];
-    for (_, unit) in units.iter().enumerate().filter(|(at, _)| !failed.contains(at)) {
+    for (_, unit) in units.iter().enumerate().filter(|(at, _)| !failed.contains_key(at)) {
         for (id, to, moved) in &unit.relocated {
             let from = now.insert(*id, to.clone()).or_else(|| library.path(*id));
             journeys.extend(from.map(|from| Journey { from, to: to.clone(), moved: *moved }));
@@ -608,9 +645,8 @@ pub fn journeys(library: &Library, units: &[Unit], failed: &[(usize, String)]) -
 }
 
 /// Brings the list up to date with the units that went through.
-pub fn update_library(library: &mut Library, units: &[Unit], failed: &[(usize, String)]) {
-    let failed: HashSet<usize> = failed.iter().map(|f| f.0).collect();
-    let done = || units.iter().enumerate().filter(|(at, _)| !failed.contains(at)).map(|(_, u)| u);
+pub fn update_library(library: &mut Library, units: &[Unit], failed: &BTreeMap<usize, String>) {
+    let done = || units.iter().enumerate().filter(|(at, _)| !failed.contains_key(at)).map(|(_, u)| u);
     let changes: Vec<_> = done().flat_map(|u| &u.relocated).map(|(id, path, _)| (*id, path.clone())).collect();
     library.relocate(&changes);
     done().flat_map(|u| &u.touched).for_each(|p| library.refresh_tagged(p));
@@ -667,10 +703,12 @@ impl Step {
                 safefs::move_new(from, to).with_context(|| format!("Could not move {} to {}", file_name(from), to.display()))
             }
             Step::Recycle { path } => recycle(path),
+            Step::Folder { path } => make_folder(path),
+            Step::Create { path, .. } => bail!("{} has to be saved again", file_name(path)),
         }
     }
 
-    fn revert(&self) -> Result<()> {
+    pub(crate) fn revert(&self) -> Result<()> {
         match self {
             Step::Write { path, before: Some(before), after } => replace_text(path, after, before),
             Step::Write { path, before: None, after } => {
@@ -681,13 +719,20 @@ impl Step {
                 safefs::move_new(to, from).with_context(|| format!("Could not move {} back to {}", file_name(to), from.display()))
             }
             Step::Recycle { path } => restore(path),
+            Step::Folder { path } => {
+                let _ = fs::remove_dir(path);
+                Ok(())
+            }
+            Step::Create { path, stamp } => remove_created(path, stamp.as_ref()),
         }
     }
 
     /// The files it changes.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         let paths = match self {
-            Step::Write { path, .. } | Step::Recycle { path } => [Some(path), None],
+            Step::Write { path, .. } | Step::Recycle { path } | Step::Create { path, .. } | Step::Folder { path } => {
+                [Some(path), None]
+            }
             Step::Move { from, to } => [Some(from), Some(to)],
         };
         paths.into_iter().flatten().map(|p| p.as_path())
@@ -702,6 +747,8 @@ impl Step {
             Step::Write { path, after, .. } => fs::read_to_string(path).is_ok_and(|now| now == *after),
             Step::Move { from, to } => !from.exists() && to.exists(),
             Step::Recycle { path } => !path.exists(),
+            Step::Folder { path } => path.is_dir(),
+            Step::Create { path, stamp } => stamp.as_ref().is_some_and(|s| s.fits(path)),
         }
     }
 
@@ -715,6 +762,8 @@ impl Step {
             Step::Write { path, before, after } => ("write", text(path)?, Some(serde_json::to_string(&(before, after))?)),
             Step::Move { from, to } => ("move", text(from)?, Some(text(to)?)),
             Step::Recycle { path } => ("recycle", text(path)?, None),
+            Step::Folder { path } => ("folder", text(path)?, None),
+            Step::Create { path, stamp } => ("create", text(path)?, Some(serde_json::to_string(stamp)?)),
         })
     }
 
@@ -727,6 +776,8 @@ impl Step {
             }
             "move" => Step::Move { from: a, to: b.into() },
             "recycle" => Step::Recycle { path: a },
+            "folder" => Step::Folder { path: a },
+            "create" => Step::Create { path: a, stamp: serde_json::from_str(&b)? },
             other => bail!("unknown step {other}"),
         })
     }
@@ -743,9 +794,39 @@ fn replace_text(path: &Path, from: &str, to: &str) -> Result<()> {
     safefs::write_atomic(path, to.as_bytes()).with_context(|| format!("Could not write {}", file_name(path)))
 }
 
+fn make_folder(path: &Path) -> Result<()> {
+    fs::create_dir(path)
+        .or_else(|e| if path.is_dir() { Ok(()) } else { Err(e) })
+        .with_context(|| format!("Could not make the folder {}", path.display()))
+}
+
+fn to_trash(path: &Path) -> std::result::Result<(), trash::Error> {
+    #[allow(unused_mut)]
+    let mut trash = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        // The usual way there lets Finder do it, for which the system asks the user first.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    trash.delete(path)
+}
+
+/// To the Recycle Bin, because the file it was made from may be gone by now.
+fn remove_created(path: &Path, stamp: Option<&Stamp>) -> Result<()> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(());
+    }
+    anyhow::ensure!(stamp.is_some_and(|s| s.fits(path)), "{} was changed by another program in the meantime", file_name(path));
+    // Not every drive has one.
+    to_trash(path)
+        .or_else(|_| if path.exists() { fs::remove_file(path) } else { Ok(()) })
+        .with_context(|| format!("Could not remove {}", file_name(path)))
+}
+
 #[cfg(any(windows, target_os = "linux"))]
 fn recycle(path: &Path) -> Result<()> {
-    trash::delete(path).with_context(|| format!("Could not move {} to the Recycle Bin", file_name(path)))
+    to_trash(path).with_context(|| format!("Could not move {} to the Recycle Bin", file_name(path)))
 }
 
 #[cfg(any(windows, target_os = "linux"))]

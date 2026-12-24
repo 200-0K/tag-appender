@@ -19,11 +19,15 @@
 <aside>
   <FilterBar />
   <Files height={() => 44} label="Files">
-    {#snippet item(file, position)}
+    {#snippet item(file, position, hurried)}
       {const current = $derived(position === app.focus.position)}
-      <div class={['row', { current, seen: file.seen && !current }]}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class={['row', { current, seen: file.seen && !current }]}
+        oncontextmenu={(e) => app.openMenu(e, file)}
+      >
         <button role="option" aria-selected={current} title={file.path} onclick={(e) => click(e, position)}>
-          <span class="picture"><Thumbnail {file} crop /></span>
+          <span class="picture"><Thumbnail {file} crop wait={hurried} /></span>
           <span class="text">
             <span class="ellipsis" dir="auto">{file.name}</span>
             {#if file.folder}<small class="ellipsis mute">{file.folder}</small>{/if}
@@ -39,7 +43,7 @@
             <Icon name={file.bookmarked ? 'bookmarked' : 'bookmark'} size={14} />
           </button>
           {#if file.moved}
-            <button class="icon-button" title="Undo move" onclick={() => app.returnFile(file.id)}>
+            <button class="icon-button" title="Undo move" onclick={() => app.returnFile(file)}>
               <Icon name="back" size={14} />
             </button>
           {/if}
@@ -76,6 +80,7 @@
     min-width: 0;
     min-height: 0;
     border-right: 1px solid var(--line);
+    background: var(--bg);
   }
   .row {
     position: relative;
@@ -83,7 +88,7 @@
     align-items: center;
     gap: 6px;
     padding-right: 8px;
-    border-radius: 6px;
+    border-radius: var(--round);
   }
   .row:hover {
     background: var(--hover);
@@ -99,7 +104,7 @@
     min-width: 0;
     height: 100%;
     padding-left: 8px;
-    border-radius: 6px;
+    border-radius: var(--round);
     text-align: left;
   }
   .seen .text {

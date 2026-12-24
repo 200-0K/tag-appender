@@ -1,7 +1,10 @@
-<!-- Video and sound by the bundled player, which draws its picture over the empty area above the controls. -->
+<!--
+  Video and sound by the bundled player. Its picture is in a window of its own below the page, so the page leaves out its
+  background there.
+-->
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { api, boundsOf, on, type FileInfo } from '../../lib/api'
+  import { api, boundsOf, type FileInfo } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
   import Controls from './Controls.svelte'
 
@@ -13,26 +16,22 @@
   const { file, onsize, onproblem }: Props = $props()
 
   let screen: HTMLElement
-  let controls: Controls
   const path = $derived(file.path)
   const now = $derived(app.playing?.path === path ? app.playing : null)
-  const width = $derived(now?.width ?? 0)
-  const height = $derived(now?.height ?? 0)
-  /** The video lies above everything else in the window. Sound may come with a cover picture. */
-  const visible = $derived(app.overlays === 0 && (file.kind === 'video' || width > 0))
+  const visible = $derived(now?.picture ?? file.kind === 'video')
 
   const place = () => api.playerBounds(visible ? boundsOf(screen) : null)
-  const open = (id: number, wanted: string) => api.play(id).catch((e) => onproblem(wanted, String(e)))
+  const open = (file: FileInfo) => api.play(file).catch((e) => onproblem(file.path, String(e)))
 
   // Only another file starts from the beginning, not news about this one, such as a bookmark.
   $effect(() => {
-    const wanted = path
-    untrack(() => open(file.id, wanted))
+    void path
+    untrack(() => open(file))
   })
 
   $effect(() => {
     if (now?.error) onproblem(now.path, now.error)
-    else if (width) onsize({ width, height })
+    else if (now?.width) onsize({ width: now.width, height: now.height })
   })
 
   // Moving a file hides the video, so the next one has to be placed again.
@@ -46,32 +45,41 @@
     const sized = new ResizeObserver(place)
     sized.observe(node)
     addEventListener('resize', place)
-    const tapped = on('tap', () => controls.toggle())
     return () => {
       sized.disconnect()
       removeEventListener('resize', place)
-      tapped.then((stop) => stop())
       api.stopPlayer()
     }
   }
 </script>
 
 <Controls
-  bind:this={controls}
   {file}
   {now}
   set={(name, value) => {
     // It was let go of to move it, but that did not work.
-    if (name === 'pause' && now?.idle) open(file.id, path)
-    else api.playerSet(name, value)
+    if (name === 'pause' && now?.idle) return open(file)
+    // It counts from now on, and not only once the player has heard of it.
+    if (now && name === 'pause') app.playing = { ...now, paused: value === true, asked: now.asked + 1 }
+    if (now && name === 'time') {
+      app.playing = { ...now, time: Number(value), ended: false, asked: now.asked + 1 }
+    }
+    api.playerSet(name, value)
   }}
 >
-  <div class="area" {@attach follow}></div>
+  <div class={['area', { visible }]} {@attach follow}></div>
 </Controls>
 
 <style>
   .area {
     width: 100%;
     height: 100%;
+  }
+  .area:not(.visible) {
+    background: var(--bg);
+  }
+  /* Whatever is beside the video has a colour of its own. */
+  :global(body:has(.area)) {
+    background: none;
   }
 </style>

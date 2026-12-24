@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp } from './app.js'
-import { png } from './samples.js'
+import { By, Key, openApp } from './app.js'
+import { media, png } from './samples.js'
 
 describe('tagging one file at a time', () => {
   let app
@@ -25,26 +25,50 @@ describe('tagging one file at a time', () => {
   })
   after(() => app.close())
 
+  /** How far one is, which a click on the status shows. */
+  async function tagged() {
+    await app.click('.status .now')
+    const text = await app.text('.menu p')
+    await app.key(Key.ESCAPE)
+    return text.trim()
+  }
+
   it('shows the tags of the file and marks those outside the list', async () => {
     assert.deepEqual(await app.marks(), { dog: 'all', park: 'all', sunny: 'all other' })
-    assert.match(await app.text('header'), /2 of 8 tagged/)
-    assert.match(await app.text('header'), /6 left/)
+    assert.equal(await tagged(), '2 of 8 tagged\n6 left')
   })
 
   it('a plain click selects only that tag, and nothing when it was selected', async () => {
     await app.clickTag('blurry')
     assert.deepEqual(await app.marks(), { dog: 'gone', park: 'gone', blurry: 'new', sunny: 'gone' })
-    assert.equal(await app.text('.foot .sum'), 'Adds 1 tag, removes 3')
+    assert.equal(await app.text('.foot .sum span'), 'Adds 1 tag, removes 3')
     await app.clickTag('blurry')
-    assert.equal(await app.text('.foot .sum'), 'Removes 3 tags')
+    assert.equal(await app.text('.foot .sum span'), 'Removes 3 tags')
     assert.equal(app.read('a.txt'), 'dog,park,sunny', 'nothing is written before pressing Tag')
   })
 
   it('Reset goes back to the tags in the file, Ctrl+click changes one tag', async () => {
-    await app.click('[title^="Back to the tags"]')
+    await app.clickText('Reset')
+    assert.equal(await app.has('.foot .sum button'), false, 'there is nothing left to reset')
     assert.deepEqual(await app.marks(), { dog: 'all', park: 'all', sunny: 'all other' })
     await app.clickTag('blurry', { ctrl: true })
     await app.clickTag('park', { ctrl: true })
+    assert.deepEqual(await app.marks(), { dog: 'all', park: 'gone', blurry: 'new', sunny: 'all other' })
+  })
+
+  it('the checkbox changes one tag and leaves the others alone', async () => {
+    const check = async (name) => app.clickOn(await (await app.tagRow(name)).findElement(By.css('.box')))
+    await check('cat')
+    await check('dog')
+    assert.deepEqual(await app.marks(), {
+      dog: 'gone',
+      park: 'gone',
+      blurry: 'new',
+      cat: 'new',
+      sunny: 'all other'
+    })
+    await check('cat')
+    await check('dog')
     assert.deepEqual(await app.marks(), { dog: 'all', park: 'gone', blurry: 'new', sunny: 'all other' })
   })
 
@@ -60,7 +84,7 @@ describe('tagging one file at a time', () => {
     await app.key(Key.ENTER)
     await app.waitForFile('c.png')
     assert.equal(app.read('b.txt'), 'park')
-    assert.match(await app.text('header'), /2 of 8 tagged/)
+    assert.equal(await tagged(), '2 of 8 tagged\n6 left')
   })
 
   it('a locked tag stays on for every file, until it is clicked off', async () => {
@@ -111,6 +135,13 @@ describe('tagging one file at a time', () => {
   it('filters by name and state', async () => {
     await app.type('#filter', 'c.p')
     await app.until(() => app.run(() => document.querySelectorAll('.row').length === 1), 'one file')
+    // Enter goes to the files and keeps the filter, so the next keys are for them.
+    await app.driver.findElement({ css: '#filter' }).sendKeys(Key.ENTER)
+    await app.waitForFile('c.png')
+    await app.key('g')
+    await app.until(() => app.run(() => document.querySelectorAll('.tile').length === 1), 'one tile')
+    await app.key('g')
+    await app.key('f')
     await app.driver.findElement({ css: '#filter' }).sendKeys(Key.ESCAPE)
     await app.click('[title="Show only some files"]')
     await app.clickText('Tagged')
@@ -118,5 +149,133 @@ describe('tagging one file at a time', () => {
     await app.clickText('Any')
     await app.until(() => app.run(() => document.querySelectorAll('.row').length === 8), 'all files')
     await app.key(Key.ESCAPE)
+  })
+
+  it('goes through all untagged files, one after the other', async () => {
+    const rows = () => app.run(() => [...document.querySelectorAll('.row')].map((r) => r.innerText.trim()))
+    const some = async (state) => {
+      await app.click('[title="Show only some files"]')
+      await app.clickText(state)
+      await app.key(Key.ESCAPE)
+    }
+    await some('Untagged')
+    await app.until(async () => (await rows()).length === 6, 'the untagged files')
+    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.waitForFile('c.png')
+    // The tags from before are still on, so this one takes them off.
+    await app.clickTag('park')
+    await app.clickTag('park')
+    for (const next of ['d.png', 'e.png', 'f.png']) {
+      await app.key(Key.ENTER)
+      await app.waitForFile(next)
+    }
+    assert.deepEqual([app.read('c.txt'), app.read('d.txt'), app.read('e.txt')], ['park', 'park', 'park'])
+    assert.equal((await rows()).length, 6, 'those that were just tagged are still there')
+    await app.key(Key.CONTROL, 's')
+    await app.says('Saved f - copy.jpg')
+    assert.equal((await rows()).length, 7)
+    assert.equal(await app.title(), 'f.png')
+    for (const files of [6, 6]) {
+      await app.key(Key.CONTROL, 'z')
+      await app.until(async () => (await rows()).length === files, 'the list')
+    }
+    await app.until(() => app.read('e.txt') === null, 'the tag file to go')
+    await some('Tagged')
+    await app.until(async () => (await rows()).length === 4, 'the tagged files')
+    await some('Any')
+    await app.until(async () => (await rows()).length === 8, 'all files')
+  })
+
+  it('leaves out what is tagged when the same filter is chosen again', async () => {
+    const rows = () => app.run(() => document.querySelectorAll('.row').length)
+    const untagged = async () => {
+      await app.click('[title="Show only some files"]')
+      await app.clickText('Untagged')
+      await app.key(Key.ESCAPE)
+    }
+    await untagged()
+    await app.until(async () => (await rows()) === 4, 'the untagged files')
+    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.clickTag('cat')
+    await app.key(Key.ENTER)
+    await app.says('Tagged')
+    assert.equal(await rows(), 4)
+    await untagged()
+    await app.until(async () => (await rows()) === 3, 'the others')
+    await app.clickUndo()
+    await app.click('[title="Show only some files"]')
+    await app.clickText('Any')
+    await app.key(Key.ESCAPE)
+    await app.until(async () => (await rows()) === 8, 'all files')
+    await app.clickTag('cat')
+    assert.equal((await app.marks()).cat, undefined)
+  })
+
+  it('goes to what the filter finds, however fast the next key is', async () => {
+    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.clickTag('cat')
+    await app.run(() => {
+      const field = document.querySelector('#filter')
+      field.value = 'h.p'
+      field.dispatchEvent(new InputEvent('input', { bubbles: true }))
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      document.querySelector('#tag').click()
+    })
+    await app.says('Tagged h.png')
+    assert.match(app.read('h.txt'), /cat/)
+  })
+})
+
+describe('only some kinds of files', () => {
+  let app
+  const rows = () =>
+    app.run(() =>
+      [...document.querySelectorAll('.row')].map((r) => r.querySelector('.text span').textContent)
+    )
+  const shows = (names) => app.until(async () => `${await rows()}` === `${names}`, names)
+  before(async () => {
+    const names = [
+      '1 資料.zip',
+      '2 фото.png',
+      '3 notes.md',
+      '4 clip.mp4',
+      '5 data.bin',
+      '6 音.mp3',
+      '7 été.jpg'
+    ]
+    const files = Object.fromEntries(names.map((name) => [name, 'something']))
+    app = await openApp({
+      files: { ...files, '2 фото.png': png(), '7 été.jpg': png(), '4 clip.mp4': media('phone.mp4') }
+    })
+    await app.waitForFile('1 資料.zip')
+  })
+  after(() => app.close())
+
+  it('shows images and videos after one click, and goes from one to the next', async () => {
+    await app.click('[title="Show only some files"]')
+    await app.clickText('Images and videos', '.item')
+    await shows(['2 фото.png', '4 clip.mp4', '7 été.jpg'])
+    await app.key(Key.ESCAPE)
+    // The one before is not among them.
+    await app.waitForFile('2 фото.png')
+    for (const next of ['4 clip.mp4', '7 été.jpg']) await app.next(next)
+    await app.key(Key.ARROW_LEFT)
+    await app.waitForFile('4 clip.mp4')
+  })
+
+  it('takes any kinds together, also in the grid', async () => {
+    await app.click('[title="Show only some files"]')
+    await app.clickText('Images', '.item')
+    await shows(['4 clip.mp4'])
+    await app.clickText('Sound', '.item')
+    await shows(['4 clip.mp4', '6 音.mp3'])
+    await app.key(Key.ESCAPE)
+    await app.key('g')
+    await app.until(() => app.run(() => document.querySelectorAll('.tile').length === 2), 'two tiles')
+    await app.click('[title="Show only some files"]')
+    await app.clickText('All files', '.item')
+    await app.until(() => app.run(() => document.querySelectorAll('.tile').length === 7), 'all files')
+    await app.key(Key.ESCAPE)
+    assert.ok(!(await app.has('.filter .icon-button.on')))
   })
 })

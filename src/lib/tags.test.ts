@@ -5,6 +5,7 @@ import {
   click,
   difference,
   drop,
+  isReset,
   mark,
   NOTHING,
   reset,
@@ -28,6 +29,13 @@ describe('one file, as in version 2', () => {
   const start = reset(file('dog', 'park', 'sunny', 'notinlist'), tags)
 
   test('starts with the tags of the file', () => expect(on(start)).toBe('dog,notinlist,park,sunny'))
+  test('knows whether there is anything to reset', () => {
+    const known = file('dog', 'park', 'sunny', 'notinlist')
+    expect(isReset(start, known, tags)).toBe(true)
+    const changed = click(start, 'blurry', false, tags)
+    expect(isReset(changed, known, tags)).toBe(false)
+    expect(isReset(click(changed, 'blurry', false, tags), known, tags)).toBe(true)
+  })
   test('a click selects only that tag', () => expect(on(click(start, 'blurry', true, tags))).toBe('blurry'))
   test('a click on a selected tag clears everything', () =>
     expect(on(click(start, 'dog', true, tags))).toBe(''))

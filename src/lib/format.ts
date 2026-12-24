@@ -12,6 +12,10 @@ export function size(bytes: number): string {
   return `${unit === 0 || bytes >= 100 ? Math.round(bytes) : bytes.toFixed(1)} ${units[unit]}`
 }
 
+/** In the digits that JavaScript can read, whatever keyboard they are from. */
+export const plainDigits = (text: string) =>
+  text.normalize('NFKC').replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15))
+
 export const day = (millis: number) =>
   new Date(millis).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 

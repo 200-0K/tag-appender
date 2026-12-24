@@ -128,15 +128,135 @@ describe('the grid', () => {
 
     await app.openFolder(path.join(app.home, 'missing'))
     await app.waitForText('This folder could not be read', 'main')
-    await app.waitForText('1 folder could not be read', '.toast')
+    await app.says('Could not read 1 folder')
 
     await app.openFolder(path.join(app.home, 'few'))
     await app.until(() => app.has('.tile'), 'the files')
-    assert.equal(await app.has('.toast'), false, 'the message was about another folder')
+    await app.says('2 files')
 
     await app.type('#filter', 'nothing is called that')
     await app.waitForText('No file matches the filter', 'main')
     await app.clickText('Show all files')
     await app.until(() => app.has('.tile'), 'the files again')
+
+    // Beside a single file, the list stays where it is.
+    await app.key('g')
+    await app.until(() => app.has('.row'), 'the list')
+    await app.type('#filter', 'nothing is called that')
+    await app.waitForText('No file matches the filter', 'main')
+    await app.until(async () => !(await app.has('.row')), 'an empty list')
+    await app.clickText('Show all files')
+    await app.until(() => app.has('.row'), 'the list again')
+  })
+})
+
+describe('a long list', () => {
+  const COUNT = 4000
+  let app
+  before(async () => {
+    const name = (i) => `${String(i).padStart(4, '0')} ${['ファイル', 'файл', 'ملف', 'été'][i % 4]}.bin`
+    app = await openApp({
+      files: Object.fromEntries(Array.from({ length: COUNT }, (_, i) => [name(i), 'x']))
+    })
+    // Whatever file was found first.
+    await app.waitForText(`1 of ${COUNT.toLocaleString('en')}`, '.position')
+    assert.match(await app.title(), /^0000/)
+  })
+  after(() => app.close())
+
+  /** Scrolls in every frame, and tells how much of the list was empty at worst, and what is at the top in the end. */
+  const scroll = (by, item) =>
+    app.driver.executeAsyncScript(
+      (by, item, done) => {
+        const box = document.querySelector('.files')
+        const top = box.getBoundingClientRect().top
+        const items = () => [...box.querySelectorAll(item)].map((e) => [e, e.getBoundingClientRect()])
+        let worst = 0
+        let frames = 0
+        const tick = () => {
+          const places = items().map(([, place]) => place)
+          const empty =
+            Math.max(0, Math.min(...places.map((p) => p.top)) - top) +
+            Math.max(0, top + box.clientHeight - Math.max(...places.map((p) => p.bottom)))
+          worst = Math.max(worst, empty)
+          if (++frames < 40) {
+            box.scrollTop += by
+            requestAnimationFrame(tick)
+          } else {
+            const first = () =>
+              items()
+                .find(([, place]) => place.bottom > top + 8)[0]
+                .innerText.trim()
+            setTimeout(() => done({ worst, first: Number(first().slice(0, 4)), at: box.scrollTop }), 300)
+          }
+        }
+        requestAnimationFrame(tick)
+      },
+      by,
+      item
+    )
+
+  /** How far the current file is from the middle of the grid, where 1 is the edge. */
+  const current = () =>
+    app.run(() => {
+      const [list, tile] = ['.files', '.tile.current'].map((s) =>
+        document.querySelector(s)?.getBoundingClientRect()
+      )
+      if (!tile) return null
+      const middle = (box) => box.top + box.height / 2
+      return { off: Math.abs(middle(tile) - middle(list)) / ((list.height - tile.height) / 2) }
+    })
+
+  it('opens the grid where the current file is, every time', async () => {
+    for (const at of [0.7, 0.2, 0.999, 0.45, 0]) {
+      await app.click('[title="Grid (G)"]')
+      await app.until(() => app.has('.tile'), 'the grid')
+      await app.run((at) => {
+        const box = document.querySelector('.files')
+        box.scrollTop = at * box.scrollHeight
+      }, at)
+      const find = (at) => {
+        const box = document.querySelector('.files')
+        const { left, top, width, height } = box.getBoundingClientRect()
+        const there = Math.abs(box.scrollTop - Math.min(at * box.scrollHeight, box.scrollHeight - height)) < 2
+        const tile = document.elementFromPoint(left + width / 2, top + height / 2)?.closest('.tile')
+        return (there && tile?.innerText.trim()) || null
+      }
+      // Other files are there for a moment, until those from this place are read.
+      const near = (name) => name && Math.abs(Number(name.slice(0, 4)) - at * COUNT) < 60 && name
+      const name = await app.until(async () => near(await app.run(find, at)), 'a file in the middle')
+      const tile = () =>
+        app.run(
+          (name) => [...document.querySelectorAll('.tile')].find((t) => t.innerText.trim() === name),
+          name
+        )
+      await app.clickOn(await tile())
+      await app.clickOn(await tile(), { double: true })
+      await app.waitForFile(name)
+      for (const again of [1, 2, 3]) {
+        await app.click('[title="Grid (G)"]')
+        const { off } = await app.until(current, `${name} in the grid, opened ${again} times`)
+        assert.ok(off <= 1.01, `${name} is out of sight, opened ${again} times: ${off}`)
+        await app.click('[title="One file at a time (G)"]')
+        await app.waitForFile(name)
+      }
+    }
+  })
+
+  it('is never empty while it is scrolled fast, down and up', async () => {
+    for (const by of [300, 1500, 9000, -9000, 9000, -700]) {
+      const { worst, first, at } = await scroll(by, '.row')
+      assert.ok(worst <= 8, `${worst} pixels were empty with ${by} in each frame`)
+      assert.ok(Math.abs(first - at / 44) <= 1, `${first} is not the file at ${at}`)
+    }
+  })
+
+  it('neither is the grid', async () => {
+    await app.key('g')
+    await app.until(() => app.has('.tile'), 'the grid')
+    for (const by of [1500, 9000, -9000]) {
+      const { worst } = await scroll(by, '.tile')
+      assert.ok(worst <= 8, `${worst} pixels were empty with ${by} in each frame`)
+    }
   })
 })

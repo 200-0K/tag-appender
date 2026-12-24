@@ -32,11 +32,20 @@ fn main() {
         println!("{name:<18} {:?}", runs[4]);
     };
     let len = library.len();
-    time("filter by name", &mut || library.set_filter(&Filter { text: "99".into(), ..Default::default() }));
-    library.set_filter(&Filter::default());
+    time("filter by name", &mut || library.set_filter(Filter { text: "99".into(), ..Default::default() }));
+    library.set_filter(Filter::default());
     time("200 rows", &mut || drop(std::hint::black_box(library.rows(len / 2, 200))));
     time("count tagged", &mut || {
         std::hint::black_box(library.count(TAGGED));
+    });
+    let mut nth = 0;
+    time("list a new file", &mut || {
+        nth += 1;
+        library.insert(&[(len as u32 / 2, format!("{}/new {nth}.png", args[0]).into())]);
+    });
+    let new = library.len() as u32 - 1;
+    time("and remove it", &mut || {
+        library.remove(&[new]);
     });
     let edit = |n: usize| Request {
         ids: (0..n as u32).collect(),

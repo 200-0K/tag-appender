@@ -1,21 +1,32 @@
 //! Everything the interface can ask for.
 
-use crate::player::{Bounds, Player};
-use crate::state::App;
+use crate::clip::{self, Clip};
+use crate::drawings::{Ask, Asking, Drawing, Page};
+use crate::player::{self, Bounds, Player};
+use crate::state::{App, Job};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::SystemTime;
+use tag_core::create::{self, Name, New};
 use tag_core::edit::Edit;
-use tag_core::formats::Viewer;
-use tag_core::library::{mark, Filter, Id, Row};
-use tag_core::ops::{self, Clash, Questions, Request, Shared, Step, TagCounts, Unit};
-use tag_core::store::{Group, History, Tag, TagList, Workspace};
+use tag_core::export::{self, Cut, Format};
+use tag_core::formats::{self, Kind, Nature, Viewer};
+use tag_core::library::{mark, Filter, Id, Library, Row};
+use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
+use tag_core::preview::layers::What;
+use tag_core::preview::{OnlyWebView, Whole};
+use tag_core::store::{Group, History, HistoryItem, Section, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
-use tauri::{AppHandle, Manager};
+use tauri::ipc::{self, Channel, InvokeBody};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -41,6 +52,8 @@ pub struct Boot {
     messages: Vec<String>,
     /// Whether the bundled player is there. Without it the web view plays what it can.
     player: bool,
+    /// Whether parts of video and sound can be saved.
+    clips: bool,
     /// Where the web view gets video and sound from on systems where it cannot use `media:`.
     stream: Option<String>,
     updates: bool,
@@ -51,6 +64,7 @@ pub struct Boot {
 pub async fn boot(app: AppHandle) -> Reply<Boot> {
     let version = app.package_info().version.to_string();
     let (player, updates) = (Player::is_available(&app), crate::updates::are_available());
+    let clips = player::program(&app).is_ok();
     #[cfg(target_os = "linux")]
     let stream = Some(app.state::<crate::stream::Stream>().0.clone());
     #[cfg(not(target_os = "linux"))]
@@ -67,6 +81,7 @@ pub async fn boot(app: AppHandle) -> Reply<Boot> {
             lists: store.lists()?,
             messages: std::mem::take(&mut *app.messages.lock().unwrap()),
             player,
+            clips,
             stream,
             updates,
             can_replace: !cfg!(target_os = "macos"),
@@ -179,6 +194,10 @@ struct FileInfo {
 #[serde(tag = "to", rename_all = "camelCase")]
 pub enum Target {
     Stay,
+    /// This file, if the filter does not hide it.
+    File {
+        path: PathBuf,
+    },
     /// The first file, which may be another one while the folder is still being read.
     First,
     Step {
@@ -245,60 +264,80 @@ fn focus(app: &App) -> Focus {
     Focus { position, shown: library.view_len(), selected, seen, file, tags, near }
 }
 
+fn go_to(app: &App, target: Target) -> Focus {
+    let mut view = app.view();
+    let len = view.library.view_len();
+    let here = view.cursor.and_then(|id| view.library.view_position(id));
+    let settling = matches!(target, Target::First);
+    let mut only = None;
+    match target {
+        Target::Stay => {}
+        Target::File { path } => only = view.library.find(&path).and_then(|id| view.library.view_position(id)),
+        Target::First => only = Some(0),
+        Target::Step { by } => only = Some(here.unwrap_or(0).saturating_add_signed(by as isize)),
+        Target::At { position } => only = Some(position),
+        Target::Next => {
+            let last = view.chosen().into_iter().rev().find_map(|id| view.library.view_position(id));
+            only = last.map(|at| at + 1);
+        }
+        Target::Toggle { position } => {
+            if let Some(id) = view.library.view_id(position) {
+                let on = !view.library.has(id, mark::SELECTED);
+                view.library_mut().set(id, mark::SELECTED, on);
+                (view.cursor, view.anchor) = (Some(id), position);
+            }
+        }
+        Target::Range { position } if len > 0 => {
+            let (from, to) = (view.anchor.min(position), view.anchor.max(position).min(len - 1));
+            view.library_mut().select(from.min(to)..to + 1);
+            view.cursor = view.library.view_id(position.min(len - 1));
+        }
+        Target::Range { .. } => {}
+        Target::All => view.library_mut().select(0..len),
+        Target::None => view.library_mut().select(0..0),
+        Target::Bookmark { forward } => {
+            let marks: Vec<usize> =
+                view.library.marked(mark::BOOKMARKED).into_iter().filter_map(|id| view.library.view_position(id)).collect();
+            let here = here.unwrap_or(0);
+            only = if forward {
+                marks.iter().find(|p| **p > here).or(marks.first())
+            } else {
+                marks.iter().rev().find(|p| **p < here).or(marks.last())
+            }
+            .copied();
+        }
+    }
+    if let Some(id) = only.filter(|_| len > 0).and_then(|at| view.library.view_id(at.min(len - 1))) {
+        view.look_at(id);
+        if !(settling && view.scanning) {
+            app.saw(&mut view, id);
+        }
+    }
+    drop(view);
+    focus(app)
+}
+
 #[tauri::command]
 pub async fn go(app: AppHandle, target: Target) -> Reply<Focus> {
+    run(app, move |app| Ok(go_to(app, target))).await
+}
+
+/// Selects only this file, unless it is selected already. The interface may not know yet what the last click selected.
+#[tauri::command]
+pub async fn include(app: AppHandle, position: usize) -> Reply<Option<Focus>> {
     run(app, move |app| {
-        let mut view = app.view();
-        let len = view.library.view_len();
-        let here = view.cursor.and_then(|id| view.library.view_position(id));
-        let settling = matches!(target, Target::First);
-        let mut only = None;
-        match target {
-            Target::Stay => {}
-            Target::First => only = Some(0),
-            Target::Step { by } => only = Some(here.unwrap_or(0).saturating_add_signed(by as isize)),
-            Target::At { position } => only = Some(position),
-            Target::Next => {
-                let last = view.chosen().into_iter().rev().find_map(|id| view.library.view_position(id));
-                only = last.map(|at| at + 1);
-            }
-            Target::Toggle { position } => {
-                if let Some(id) = view.library.view_id(position) {
-                    let on = !view.library.has(id, mark::SELECTED);
-                    view.library_mut().set(id, mark::SELECTED, on);
-                    (view.cursor, view.anchor) = (Some(id), position);
-                }
-            }
-            Target::Range { position } if len > 0 => {
-                let (from, to) = (view.anchor.min(position), view.anchor.max(position).min(len - 1));
-                view.library_mut().select(from.min(to)..to + 1);
-                view.cursor = view.library.view_id(position.min(len - 1));
-            }
-            Target::Range { .. } => {}
-            Target::All => view.library_mut().select(0..len),
-            Target::None => view.library_mut().select(0..0),
-            Target::Bookmark { forward } => {
-                let marks: Vec<usize> =
-                    view.library.marked(mark::BOOKMARKED).into_iter().filter_map(|id| view.library.view_position(id)).collect();
-                let here = here.unwrap_or(0);
-                only = if forward {
-                    marks.iter().find(|p| **p > here).or(marks.first())
-                } else {
-                    marks.iter().rev().find(|p| **p < here).or(marks.last())
-                }
-                .copied();
-            }
-        }
-        if let Some(id) = only.filter(|_| len > 0).and_then(|at| view.library.view_id(at.min(len - 1))) {
-            view.look_at(id);
-            if !(settling && view.scanning) {
-                app.saw(&mut view, id);
-            }
-        }
+        let view = app.view();
+        let selected = view.library.view_id(position).is_some_and(|id| view.library.has(id, mark::SELECTED));
         drop(view);
-        Ok(focus(app))
+        Ok((!selected).then(|| go_to(app, Target::At { position })))
     })
     .await
+}
+
+/// Whether this file is in the open folder, also if the filter hides it.
+#[tauri::command]
+pub async fn has_file(app: AppHandle, path: PathBuf) -> Reply<bool> {
+    run(app, move |app| Ok(app.view().library.find(&path).is_some())).await
 }
 
 /// The tags of a large selection. Gives up when another selection is made meanwhile.
@@ -316,12 +355,17 @@ pub async fn selection_tags(app: AppHandle) -> Reply<Option<TagCounts>> {
 }
 
 #[tauri::command]
-pub async fn rows(app: AppHandle, start: usize, count: usize, visible: usize) -> Reply<Vec<Row>> {
+pub async fn rows(app: AppHandle, start: usize, count: usize) -> Reply<Vec<Row>> {
+    run(app, move |app| Ok(app.view().library.rows(start, count.min(5000)))).await
+}
+
+#[tauri::command]
+pub async fn rows_on_screen(app: AppHandle, start: usize, count: usize, visible: usize) -> Reply<()> {
     run(app, move |app| {
-        let rows = app.view().library.rows(start, count.min(2000));
-        let (above, from_here) = rows.split_at(visible.saturating_sub(start).min(rows.len()));
-        app.media.list(from_here.iter().chain(above.iter().rev()).map(|r| PathBuf::from(&r.path)));
-        Ok(rows)
+        let view = app.view();
+        let places = (visible..start.saturating_add(count)).chain((start..visible).rev());
+        app.media.list(places.filter_map(|at| view.library.path(view.library.view_id(at)?)));
+        Ok(())
     })
     .await
 }
@@ -341,8 +385,7 @@ pub async fn set_filter(app: AppHandle, request: FilterRequest) -> Reply<Focus> 
             filter.only = Some(with_tag(app, &tag)?.into_iter().collect::<HashSet<Id>>());
         }
         let mut view = app.view();
-        view.library_mut().set_filter(&filter);
-        view.filter = filter;
+        view.library_mut().set_filter(filter);
         let visible = view.cursor.is_some_and(|id| view.library.view_position(id).is_some());
         if !visible {
             match view.library.view_id(0) {
@@ -369,7 +412,7 @@ pub async fn set_filter(app: AppHandle, request: FilterRequest) -> Reply<Focus> 
 
 fn with_tag(app: &App, tag: &str) -> Result<Vec<Id>> {
     let library = app.view().library.clone();
-    app.work(&format!("Looking for {tag}"), |job| {
+    app.work(&format!("Looking for {}", named(tag)), |job| {
         let found = ops::files_with_tag(&library, tag, &job.cancel, |done, total| job.progress(done, total));
         ensure!(!job.cancel.load(Relaxed), "Cancelled.");
         Ok(found)
@@ -382,11 +425,11 @@ pub async fn count_with_tag(app: AppHandle, tag: String) -> Reply<usize> {
 }
 
 #[tauri::command]
-pub async fn set_bookmark(app: AppHandle, id: Id, on: bool) -> Reply<()> {
+pub async fn set_bookmark(app: AppHandle, file: Known, on: bool) -> Reply<()> {
     run(app, move |app| {
         let mut view = app.view();
-        let path = view.library.row(id).context("This file is no longer in the list.")?.path;
-        app.store().set_bookmark(&path, on)?;
+        let (id, path) = file.find(&view.library)?;
+        app.store().set_bookmark(&path.to_string_lossy(), on)?;
         view.library_mut().set(id, mark::BOOKMARKED, on);
         drop(view);
         app.tell_library();
@@ -407,14 +450,60 @@ pub async fn clear_history(app: AppHandle, what: History<bool>, minutes: Option<
 }
 
 #[tauri::command]
-pub async fn read_text(app: AppHandle, id: Id) -> Reply<(String, bool)> {
-    run(app, move |app| preview::text(&path_of(app, id)?)).await
+pub async fn read_text(app: AppHandle, file: Known) -> Reply<(String, bool)> {
+    run(app, move |app| preview::text(&file.path(app)?)).await
+}
+
+/// A layer of a Photoshop file. The outermost ones have no group.
+#[derive(Serialize)]
+pub struct LayerRow {
+    name: String,
+    what: What,
+    visible: bool,
+    opacity: u8,
+    /// Only shows where the layer below it does.
+    clipped: bool,
+    /// What cannot be drawn like Photoshop does.
+    inexact: Option<&'static str>,
+    group: Option<usize>,
+}
+
+#[derive(Serialize)]
+pub struct LayerList {
+    /// From the bottom to the top. A group comes after the layers in it.
+    rows: Vec<LayerRow>,
+    /// Whether Photoshop saved the finished picture too.
+    finished: bool,
+}
+
+/// `screen` is how large the picture is seen.
+#[tauri::command]
+pub async fn layers(app: AppHandle, file: Known, screen: (u32, u32)) -> Reply<LayerList> {
+    run(app, move |app| {
+        let opened = app.media.layers(&file.path(app)?, Some(screen))?;
+        let layers = &opened.all.layers;
+        let mut group = vec![None; layers.len()];
+        for (at, layer) in layers.iter().enumerate() {
+            layer.children.iter().for_each(|child| group[*child] = Some(at));
+        }
+        let rows = layers.iter().zip(group).map(|(l, group)| LayerRow {
+            name: l.name.clone(),
+            what: l.what,
+            visible: l.visible,
+            opacity: l.opacity,
+            clipped: l.clipped,
+            inexact: l.inexact,
+            group,
+        });
+        Ok(LayerList { rows: rows.collect(), finished: opened.all.finished })
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn open_file(app: AppHandle, id: Id, in_folder: bool) -> Reply<()> {
+pub async fn open_file(app: AppHandle, file: Known, in_folder: bool) -> Reply<()> {
     run(app, move |app| {
-        let path = path_of(app, id)?;
+        let path = file.path(app)?;
         let opener = app.handle.opener();
         if in_folder {
             opener.reveal_item_in_dir(&path)?
@@ -426,8 +515,30 @@ pub async fn open_file(app: AppHandle, id: Id, in_folder: bool) -> Reply<()> {
     .await
 }
 
-fn path_of(app: &App, id: Id) -> Result<PathBuf> {
-    app.view().library.path(id).context("This file is no longer in the list.")
+/// Shows a new file that is not in the list.
+#[tauri::command]
+pub async fn show_in_folder(app: AppHandle, path: PathBuf) -> Reply<()> {
+    run(app, move |app| Ok(app.handle.opener().reveal_item_in_dir(path)?)).await
+}
+
+/// A file as the interface knows it. When files came or went since, its number may belong to another one by now.
+#[derive(Deserialize)]
+pub struct Known {
+    id: Id,
+    path: String,
+}
+
+impl Known {
+    fn find(&self, library: &Library) -> Result<(Id, PathBuf)> {
+        let there = library.path(self.id).filter(|p| p.to_string_lossy() == self.path).map(|p| (self.id, p));
+        there
+            .or_else(|| library.find(Path::new(&self.path)).map(|id| (id, PathBuf::from(&self.path))))
+            .context("This file is no longer in the list.")
+    }
+
+    fn path(&self, app: &App) -> Result<PathBuf> {
+        Ok(self.find(&app.view().library)?.1)
+    }
 }
 
 // Tagging and moving
@@ -453,7 +564,6 @@ pub enum Changed {
 pub struct Summary {
     /// What happened, in words. Empty when nothing had to change.
     label: String,
-    can_undo: bool,
     failed: usize,
     /// The first few reasons.
     errors: Vec<String>,
@@ -485,12 +595,11 @@ pub async fn apply(app: AppHandle, change: Change) -> Reply<Changed> {
             ids,
         };
         let what = what(app, &request.ids);
-        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(folder_name));
+        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(name_of));
         match to {
             None => change_files(app, &format!("Tagging {what}"), &what, |what| format!("Tagged {what}"), request),
             Some(to) => {
-                let done =
-                    |what: &str| if tags { format!("Tagged {what} and moved to {to}") } else { format!("Moved {what} to {to}") };
+                let done = |what: &str| if tags { format!("Tagged {what} → {to}") } else { format!("Moved {what} to {to}") };
                 change_files(app, &format!("Moving {what} to {to}"), &what, done, request)
             }
         }
@@ -509,6 +618,7 @@ pub async fn change_tag(app: AppHandle, tag: String, to: Option<String>) -> Repl
         let count = plural(ids.len(), "file");
         let to = to.map(|t| t.trim().to_owned());
         let edit = Some(Edit::Replace { from: tag.clone(), to: to.clone() });
+        let (tag, to) = (named(&tag), to.map(|t| named(&t)));
         let request = Request { ids, edit, shared: Some(Shared::Share), ..Default::default() };
         match to {
             Some(to) => {
@@ -526,43 +636,58 @@ fn change_files(app: &App, doing: &str, what: &str, done: impl Fn(&str) -> Strin
     let library = app.view().library.clone();
     app.work(doing, |job| {
         let plan = ops::plan(&library, &request)?;
+        if job.cancel.load(Relaxed) {
+            return Ok(Changed::Done(Summary { cancelled: true, ..Default::default() }));
+        }
         if plan.needs_answer() {
             return Ok(Changed::Ask { questions: plan.questions });
         }
         drop(library);
-        let mut summary = perform(app, what, done, &plan.units, job)?;
-        (summary.untaggable, summary.not_moved) = (plan.untaggable, plan.not_moved);
-        Ok(Changed::Done(summary))
+        let Plan { mut units, untaggable, not_moved, .. } = plan;
+        Ok(Changed::Done(Summary { untaggable, not_moved, ..perform(app, what, done, &mut units, job)? }))
     })
 }
 
 /// Writes the steps down, does them, and brings the list and bookmarks up to date.
-fn perform(app: &App, what: &str, done: impl Fn(&str) -> String, units: &[Unit], job: &crate::state::Job) -> Result<Summary> {
+fn perform(app: &App, what: &str, done: impl Fn(&str) -> String, units: &mut [Unit], job: &Job) -> Result<Summary> {
+    app.handle.state::<Player>().release(units.iter().flat_map(|u| &u.steps).flat_map(Step::paths));
+    perform_by(app, what, done, units, |units, _| ops::run(units, &job.cancel, |done| job.progress(done, units.len())))
+}
+
+/// `act` does it. It gets the number under which the steps were written down.
+fn perform_by(
+    app: &App,
+    what: &str,
+    done: impl Fn(&str) -> String,
+    units: &mut [Unit],
+    act: impl FnOnce(&mut [Unit], i64) -> Outcome,
+) -> Result<Summary> {
     if units.is_empty() {
         return Ok(Summary::default());
     }
-    app.handle.state::<Player>().release(units.iter().flat_map(|u| &u.steps).flat_map(Step::paths));
     let mut label = done(what);
     let id = app.store().begin_operation(&label, units)?;
-    let outcome = ops::run(units, &job.cancel, |done| job.progress(done, units.len()));
-    let failed: Vec<usize> = outcome.failed.iter().map(|f| f.0).collect();
+    let outcome = act(units, id);
+    let failed = outcome.failed;
     if !failed.is_empty() {
         label = done(&part(outcome.done, units.len()));
         app.store().relabel_operation(id, &label)?;
     }
-    app.store().finish_operation(id, &failed)?;
+    app.store().finish_operation(id, failed.keys().copied())?;
 
     let mut view = app.view();
-    let journeys = ops::journeys(&view.library, units, &outcome.failed);
-    ops::update_library(view.library_mut(), units, &outcome.failed);
+    let journeys = ops::journeys(&view.library, units, &failed);
+    ops::update_library(view.library_mut(), units, &failed);
+    let made: Vec<_> =
+        units.iter().enumerate().filter(|(at, _)| !failed.contains_key(at)).filter_map(|(_, u)| u.made.clone()).collect();
+    view.add(&made);
     drop(view);
     app.follow(journeys)?;
     app.tell_library();
 
-    let errors: Vec<String> = outcome.failed.into_iter().map(|f| f.1).filter(|e| e != "cancelled").collect();
+    let errors: Vec<String> = failed.into_values().filter(|e| e != "cancelled").collect();
     Ok(Summary {
         label: if outcome.done > 0 { label } else { String::new() },
-        can_undo: outcome.done > 0,
         failed: errors.len(),
         errors: errors.into_iter().take(ERRORS_SHOWN).collect(),
         cancelled: outcome.cancelled,
@@ -575,29 +700,42 @@ fn perform(app: &App, what: &str, done: impl Fn(&str) -> String, units: &[Unit],
 pub struct Undone {
     label: String,
     errors: Vec<String>,
+    /// How far it came before it was cancelled.
+    part: Option<String>,
+    /// The tag list that something was put back into.
+    list: Option<i64>,
 }
 
 /// What undo would take back.
 #[tauri::command]
-pub async fn undoable(app: AppHandle) -> Reply<Option<String>> {
-    run(app, |app| Ok(app.store().last_operation()?.map(|o| o.label))).await
+pub async fn undoable(app: AppHandle) -> Reply<Option<HistoryItem>> {
+    run(app, |app| app.store().last_operation()).await
 }
 
 #[tauri::command]
 pub async fn undo(app: AppHandle) -> Reply<Undone> {
     run(app, |app| {
         let last = app.store().last_operation()?.context("There is nothing to undo.")?;
+        let list = app.store().undo_list_change(&last)?;
+        if list.is_some() {
+            return Ok(Undone { label: last.label, errors: vec![], part: None, list });
+        }
         app.work(&format!("Undoing: {}", last.label), |job| {
             let units = app.store().operation(last.id)?;
             app.handle.state::<Player>().release(units.iter().flatten().flat_map(Step::paths));
             app.store().reopen_operation(last.id)?;
-            let undone = ops::undo(&units, |done| job.progress(done, units.len()));
-            app.store().finish_undo(&last, units.len(), &undone.left)?;
+            let undone = ops::undo(&units, &job.cancel, |done| job.progress(done, units.len()));
+            app.store().finish_undo(&last, units.len(), &undone)?;
 
-            undone.update_library(app.view().library_mut());
+            let mut view = app.view();
+            undone.update_library(view.library_mut());
+            view.remove(&undone.removed);
+            drop(view);
+            app.store().forget_files(&undone.removed)?;
             app.follow(undone.journeys())?;
             app.tell_library();
-            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect() })
+            let part = undone.cancelled.then(|| part(units.len() - undone.left.len(), units.len()));
+            Ok(Undone { label: last.label, errors: undone.failed.into_iter().take(ERRORS_SHOWN).collect(), part, list: None })
         })
     })
     .await
@@ -605,16 +743,387 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
 
 /// Takes one moved file back to where it came from, with the tags it has now.
 #[tauri::command]
-pub async fn return_file(app: AppHandle, id: Id) -> Reply<Summary> {
+pub async fn return_file(app: AppHandle, file: Known) -> Reply<Summary> {
     run(app, move |app| {
-        let path = path_of(app, id)?;
+        let (id, path) = file.find(&app.view().library)?;
         let from =
             app.store().moved_from(&path.to_string_lossy())?.context("It is no longer known where this file came from.")?;
         let unit = ops::plan_return(&app.view().library, id, Path::new(&from))?;
-        let name = file_name(&path);
-        app.work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &[unit], job))
+        let name = name_of(&path);
+        app.work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &mut [unit], job))
     })
     .await
+}
+
+// Saving and copying
+
+/// A new file to be made from another one.
+#[derive(Clone, Deserialize)]
+pub struct Wanted {
+    name: Name,
+    #[serde(flatten)]
+    content: Content,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum Content {
+    Picture {
+        format: Format,
+        /// For a JPG, up to 100.
+        quality: u8,
+        #[serde(flatten)]
+        seen: Seen,
+    },
+    /// Pages of a PDF as one of their own.
+    Pages { pages: Vec<u32> },
+    /// A part of a video or sound.
+    Clip(Clip),
+}
+
+impl Content {
+    fn extension(&self) -> &'static str {
+        match self {
+            Content::Picture { format, .. } => format.extension(),
+            Content::Pages { .. } => "pdf",
+            Content::Clip(clip) => clip.format.extension(),
+        }
+    }
+}
+
+/// How a file is seen, and which part of it.
+#[derive(Clone, Default, Deserialize)]
+pub struct Seen {
+    /// For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture.
+    looks: Option<Vec<u8>>,
+    /// For the picture of a video at this time.
+    at: Option<f64>,
+    /// For a document.
+    page: Option<Page>,
+    #[serde(flatten)]
+    cut: Cut,
+}
+
+impl Seen {
+    /// Lets something be done with these pixels.
+    fn of<T>(&self, app: &App, path: &Path, asking: Asking, task: impl FnOnce(export::View) -> Result<T>) -> Result<T> {
+        if let Some(looks) = &self.looks {
+            let layers = app.media.layers(path, None)?;
+            return task(export::View::new(export::Seen::Layers(&layers.all, looks), &self.cut)?);
+        }
+        let of = |picture: &Whole, cut: &Cut| task(export::View::new(export::Seen::Picture(picture), cut)?);
+        if let Some(at) = self.at {
+            return of(&Whole::of_png(&frame(app, path, at)?)?, &self.cut);
+        }
+        if let Some(page) = self.page {
+            return of(&asking.page(path, page)?, &self.cut);
+        }
+        match app.media.whole(path) {
+            // It is already cut when it comes back.
+            Err(e) if e.is::<OnlyWebView>() => {
+                of(&asking.svg(&e.downcast::<OnlyWebView>()?.0, self.cut.clone())?, &Cut::default())
+            }
+            whole => of(&*whole?, &self.cut),
+        }
+    }
+}
+
+/// The player has the picture that is on screen. Without it, the file has to be opened again.
+fn frame(app: &App, path: &Path, at: f64) -> Result<Vec<u8>> {
+    let player = app.handle.state::<Player>();
+    match tauri::async_runtime::block_on(player.frame(path))? {
+        Some(png) => Ok(png),
+        None => clip::frame(&player::program(&app.handle)?, path, at),
+    }
+}
+
+/// Where new files go.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// Next to the originals.
+    Beside,
+    /// A folder of this name in the opened one.
+    Exports,
+    At(PathBuf),
+}
+
+#[derive(Default, Serialize)]
+pub struct Saved {
+    #[serde(flatten)]
+    summary: Summary,
+    /// The first new file.
+    path: Option<String>,
+}
+
+/// Makes new files from one, with its tags.
+#[tauri::command]
+pub async fn save(app: AppHandle, file: Known, wanted: Vec<Wanted>, place: Place, ask: Channel<Ask>) -> Reply<Saved> {
+    run(app, move |app| {
+        let original = file.path(app)?;
+        save_all(app, wanted.into_iter().map(|w| (original.clone(), w)).collect(), &place, &ask)
+    })
+    .await
+}
+
+/// What becomes of the selected files, by what they are.
+#[derive(Deserialize)]
+pub struct Every {
+    picture: Option<Wanted>,
+    video: Option<Wanted>,
+    sound: Option<Wanted>,
+    document: Option<EachPage>,
+}
+
+/// One picture of each page.
+#[derive(Deserialize)]
+struct EachPage {
+    format: Format,
+    quality: u8,
+    dpi: u32,
+}
+
+impl EachPage {
+    fn picture(&self, number: u32) -> Wanted {
+        let seen = Seen { page: Some(Page { number, dpi: self.dpi }), ..Default::default() };
+        let content = Content::Picture { format: self.format, quality: self.quality, seen };
+        Wanted { name: Name::Added(format!("page {number}")), content }
+    }
+}
+
+#[tauri::command]
+pub async fn save_every(app: AppHandle, every: Every, place: Place, ask: Channel<Ask>) -> Reply<Saved> {
+    run(app, move |app| {
+        let (mut files, documents) = {
+            let chosen = Chosen::of(app);
+            let kinds: [(_, Fits); 3] = [(every.picture, is_picture), (every.video, is_video), (every.sound, is_sound)];
+            let mut files = vec![];
+            for (wanted, fits) in kinds {
+                let Some(wanted) = wanted else { continue };
+                files.extend(chosen.paths(fits).into_iter().map(|path| (path, wanted.clone())));
+            }
+            (files, if every.document.is_some() { chosen.paths(is_document) } else { vec![] })
+        };
+        if let (Some(page), false) = (every.document, documents.is_empty()) {
+            let Some(counts) = count_pages(app, &documents, &ask)? else {
+                return Ok(Saved { summary: Summary { cancelled: true, ..Default::default() }, ..Default::default() });
+            };
+            let pages = |(path, count): (PathBuf, u32)| (1..=count).map(move |number| (path.clone(), number));
+            files.extend(documents.into_iter().zip(counts).flat_map(pages).map(|(path, number)| (path, page.picture(number))));
+        }
+        save_all(app, files, &place, &ask)
+    })
+    .await
+}
+
+/// How many pages each of these has, or nothing if the user has had enough.
+fn count_pages(app: &App, documents: &[PathBuf], ask: &Channel<Ask>) -> Result<Option<Vec<u32>>> {
+    app.work("Counting pages", |job| {
+        let asking = Asking { drawings: &app.drawings, ask, cancel: &job.cancel };
+        // One that cannot be opened says why when its first page is asked for.
+        let counts: Vec<_> = documents.iter().map(|_| AtomicU32::new(1)).collect();
+        let (next, done) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let count = || loop {
+            let at = next.fetch_add(1, Relaxed);
+            let Some(path) = documents.get(at).filter(|_| !job.cancel.load(Relaxed)) else { break };
+            if let Ok(pages) = asking.count(path) {
+                counts[at].store(pages, Relaxed);
+            }
+            job.progress(done.fetch_add(1, Relaxed) + 1, documents.len());
+        };
+        thread::scope(|scope| (0..at_once()).for_each(|_| drop(scope.spawn(count))));
+        Ok((!job.cancel.load(Relaxed)).then(|| counts.into_iter().map(AtomicU32::into_inner).collect()))
+    })
+}
+
+/// How many files are written together. The disk would hardly be faster with more.
+fn at_once() -> usize {
+    thread::available_parallelism().map_or(1, |n| n.get().min(4))
+}
+
+fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, ask: &Channel<Ask>) -> Result<Saved> {
+    let library = app.view().library.clone();
+    let folder = match place {
+        Place::Beside => None,
+        Place::Exports => Some(library.root().join("Exports")),
+        Place::At(folder) => Some(folder.clone()),
+    };
+    let new = |(original, wanted): &(PathBuf, Wanted)| New {
+        original: original.clone(),
+        name: wanted.name.clone(),
+        extension: wanted.content.extension(),
+    };
+    let mut units = create::plan(&library, &files.iter().map(new).collect::<Vec<_>>(), folder.as_deref())?;
+    drop(library);
+    let what = match units.as_slice() {
+        [Unit { made: Some((_, path)), .. }] => name_of(path),
+        many => plural(many.len(), "file"),
+    };
+    let there = folder.map_or(String::new(), |f| format!(" in {}", name_of(&f)));
+    app.work(&format!("Saving {what}"), |job| {
+        let asking = Asking { drawings: &app.drawings, ask, cancel: &job.cancel };
+        let (done, turns, videos) = (AtomicUsize::new(0), export::Turns::default(), Mutex::new(()));
+        let write = |at: usize, to: &Path| {
+            let (original, wanted) = &files[at];
+            let share = |share| {
+                ensure!(!job.cancel.load(Relaxed), "Cancelled.");
+                job.part(done.load(Relaxed), files.len(), share);
+                Ok(())
+            };
+            match &wanted.content {
+                Content::Picture { format, quality, seen } => {
+                    // Layers are only read where they are being drawn.
+                    let _turn = seen.looks.is_none().then(|| turns.wait_for(original));
+                    let progress = |rows, all| share(rows as f64 / all as f64);
+                    let mut out = BufWriter::new(File::options().write(true).open(to)?);
+                    seen.of(app, original, asking, |view| view.write(*format, *quality, &mut out, &progress))?;
+                    out.flush()?;
+                }
+                Content::Pages { pages } => {
+                    share(0.0)?;
+                    std::fs::write(to, asking.pages(original, pages.clone())?)?;
+                }
+                Content::Clip(clip) => {
+                    // One video already keeps every core busy.
+                    let _turn = clip.format.has_picture().then(|| videos.lock().unwrap());
+                    share(0.0)?;
+                    clip::save(&player::program(&app.handle)?, original, clip, to, &share)?;
+                }
+            }
+            done.fetch_add(1, Relaxed);
+            Ok(())
+        };
+        let summary = perform_by(
+            app,
+            &what,
+            |what| format!("Saved {what}{there}"),
+            &mut units,
+            |units, id| create::run(units, at_once(), &job.cancel, write, |at, n, step| app.store().note_step(id, at, n, step)),
+        )?;
+        let path = units.iter().filter_map(|u| u.made.as_ref()).map(|(_, path)| path).find(|path| path.exists());
+        Ok(Saved { summary, path: path.map(|p| p.to_string_lossy().into_owned()) })
+    })
+}
+
+/// The selected files, which can be exported in different ways.
+struct Chosen {
+    library: Arc<Library>,
+    ids: Vec<Id>,
+}
+
+type Fits = fn(formats::Format) -> bool;
+
+fn is_picture(format: formats::Format) -> bool {
+    format.viewer == Viewer::Picture
+}
+
+fn is_layered(format: formats::Format) -> bool {
+    format.nature == Nature::Layers
+}
+
+fn is_document(format: formats::Format) -> bool {
+    format.viewer == Viewer::Pdf
+}
+
+fn is_video(format: formats::Format) -> bool {
+    format.viewer == Viewer::Player && format.kind == Kind::Video
+}
+
+fn is_sound(format: formats::Format) -> bool {
+    format.viewer == Viewer::Player && format.kind == Kind::Audio
+}
+
+impl Chosen {
+    fn of(app: &App) -> Self {
+        let view = app.view();
+        Chosen { ids: view.chosen(), library: view.library.clone() }
+    }
+
+    fn paths(&self, fits: Fits) -> Vec<PathBuf> {
+        self.library.of_format(&self.ids, fits).into_iter().filter_map(|id| self.library.path(id)).collect()
+    }
+
+    fn count(&self, fits: Fits) -> usize {
+        self.library.of_format(&self.ids, fits).len()
+    }
+}
+
+/// What of the selected files can be exported.
+#[derive(Serialize)]
+pub struct Counted {
+    pictures: usize,
+    /// How many of the pictures are from Photoshop.
+    layered: usize,
+    videos: usize,
+    sounds: usize,
+    documents: usize,
+}
+
+#[tauri::command]
+pub async fn count_selected(app: AppHandle) -> Reply<Counted> {
+    run(app, |app| {
+        let chosen = Chosen::of(app);
+        // Parts of video and sound are made by the player.
+        let played = |fits| if player::program(&app.handle).is_ok() { chosen.count(fits) } else { 0 };
+        Ok(Counted {
+            pictures: chosen.count(is_picture),
+            layered: chosen.count(is_layered),
+            videos: played(is_video),
+            sounds: played(is_sound),
+            documents: chosen.count(is_document),
+        })
+    })
+    .await
+}
+
+/// Gets a drawing that was asked for, or the reason why there is none.
+#[tauri::command]
+pub fn deliver(app: State<App>, request: ipc::Request) -> Reply<()> {
+    let id = header(&request, "id").ok_or("The number of the drawing is missing.")?;
+    app.drawings.arrived(
+        id,
+        match request.body() {
+            InvokeBody::Raw(bytes) => Ok(match header(&request, "width") {
+                Some(width) => Drawing::Pixels(width, bytes.clone()),
+                None => Drawing::File(bytes.clone()),
+            }),
+            InvokeBody::Json(answer) => match answer["count"].as_u64() {
+                Some(count) => Ok(Drawing::Count(count as u32)),
+                None => Err(answer["error"].as_str().unwrap_or("It cannot be drawn.").into()),
+            },
+        },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, text: String) -> Reply<()> {
+    run(app, move |app| app.with_clipboard(|c| c.set_text(text)).context("The text could not be copied")).await
+}
+
+/// Puts a picture into the clipboard, with every pixel.
+#[tauri::command]
+pub async fn copy(app: AppHandle, file: Known, seen: Seen, ask: Channel<Ask>) -> Reply<()> {
+    run(app, move |app| {
+        let path = file.path(app)?;
+        app.work(&format!("Copying {}", name_of(&path)), |job| {
+            let progress = |done, all| {
+                ensure!(!job.cancel.load(Relaxed), "Cancelled.");
+                job.part(0, 1, done as f64 / all as f64);
+                Ok(())
+            };
+            let asking = Asking { drawings: &app.drawings, ask: &ask, cancel: &job.cancel };
+            let picture = seen.of(app, &path, asking, |view| view.pixels(&progress))?;
+            let (width, height) = (picture.width() as usize, picture.height() as usize);
+            let image = arboard::ImageData { width, height, bytes: picture.into_raw().into() };
+            app.with_clipboard(|c| c.set_image(image)).context("The picture could not be copied")
+        })
+    })
+    .await
+}
+
+fn header(request: &ipc::Request, name: &str) -> Option<usize> {
+    request.headers().get(name)?.to_str().ok()?.parse().ok()
 }
 
 #[tauri::command]
@@ -654,13 +1163,12 @@ pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
             let label = format!("Auto tagged {what}");
             if !units.is_empty() {
                 let id = app.store().begin_operation(&label, &units)?;
-                app.store().finish_operation(id, &[])?;
-                ops::update_library(app.view().library_mut(), &units, &[]);
+                app.store().finish_operation(id, [])?;
+                ops::update_library(app.view().library_mut(), &units, &BTreeMap::new());
                 app.tell_library();
             }
             Ok(Summary {
                 label: if went_well > 0 { label } else { String::new() },
-                can_undo: !units.is_empty(),
                 failed: errors.len(),
                 errors: errors.into_iter().take(ERRORS_SHOWN).collect(),
                 cancelled: job.cancel.load(Relaxed),
@@ -678,7 +1186,7 @@ pub async fn cancel(app: AppHandle) {
 
 fn what(app: &App, ids: &[Id]) -> String {
     match ids {
-        [id] => path_of(app, *id).map(|p| file_name(&p)).unwrap_or_default(),
+        [id] => app.view().library.path(*id).map(|p| name_of(&p)).unwrap_or_default(),
         many => plural(many.len(), "file"),
     }
 }
@@ -706,11 +1214,17 @@ fn number(n: usize) -> String {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
-fn folder_name(path: &Path) -> String {
-    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+/// A name in a sentence. The marks around it (Unicode's "isolates") keep its writing direction from mixing up the
+/// words beside it, and tell the interface what it can shorten.
+fn named(name: &str) -> String {
+    format!("\u{2068}{}\u{2069}", name.replace(['\u{2068}', '\u{2069}'], ""))
+}
+
+fn name_of(path: &Path) -> String {
+    named(&file_name(path))
 }
 
 // Tag lists
@@ -722,22 +1236,30 @@ pub enum ListEdit {
     Rename { name: String },
     AddTags { names: Vec<String>, group: Option<i64> },
     DeleteTags { ids: Vec<i64> },
-    RestoreTags { tags: Vec<Tag>, order: Vec<i64> },
     RenameTag { id: i64, name: String },
     LockTags { ids: Vec<i64>, locked: bool },
     MoveTags { ids: Vec<i64>, group: Option<i64>, before: Option<i64> },
     AddGroup { name: String },
     RenameGroup { id: i64, name: String },
     DeleteGroup { id: i64 },
-    RestoreGroup { group: Group, before: Option<i64>, tags: Vec<i64> },
     MoveGroup { id: i64, before: Option<i64> },
+    // Everything at once, as it was written in a text.
+    Rewrite { sections: Vec<Section> },
+}
+
+#[derive(Serialize)]
+pub struct Edited {
+    list: TagList,
+    /// What was done, if it can be undone.
+    label: Option<String>,
 }
 
 /// Changes a tag list and returns how it looks now.
 #[tauri::command]
-pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<TagList> {
+pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<Edited> {
     run(app, move |app| {
         let mut store = app.store();
+        let mut label = None;
         match edit {
             ListEdit::Read => {}
             ListEdit::Rename { name } => store.rename_list(list, &name)?,
@@ -745,18 +1267,30 @@ pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<TagLi
                 let names: Vec<String> = names.iter().flat_map(|n| tagfile::split(n)).collect();
                 store.add_tags(list, group, &names)?;
             }
-            ListEdit::DeleteTags { ids } => store.delete_tags(&ids)?,
-            ListEdit::RestoreTags { tags, order } => store.restore_tags(list, &tags, &order)?,
+            ListEdit::DeleteTags { ids } => {
+                let what = match ids[..] {
+                    [id] => store.list(list)?.tags.into_iter().find(|t| t.id == id).map(|t| named(&t.name)),
+                    _ => None,
+                };
+                let text = format!("Deleted {} from the list", what.unwrap_or_else(|| plural(ids.len(), "tag")));
+                store.delete_tags(list, &ids, label.insert(text))?;
+            }
             ListEdit::RenameTag { id, name } => store.rename_tag(id, &name)?,
             ListEdit::LockTags { ids, locked } => store.lock_tags(&ids, locked)?,
             ListEdit::MoveTags { ids, group, before } => store.move_tags(list, &ids, group, before)?,
             ListEdit::AddGroup { name } => drop(store.add_group(list, &name)?),
             ListEdit::RenameGroup { id, name } => store.rename_group(id, &name)?,
-            ListEdit::DeleteGroup { id } => store.delete_group(id)?,
-            ListEdit::RestoreGroup { group, before, tags } => store.restore_group(list, &group, before, &tags)?,
+            ListEdit::DeleteGroup { id } => {
+                let group = store.list(list)?.groups.into_iter().find(|g| g.id == id).context("This group no longer exists.")?;
+                store.delete_group(list, id, label.insert(format!("Deleted the group {}", named(&group.name))))?;
+            }
             ListEdit::MoveGroup { id, before } => store.move_group(list, id, before)?,
+            ListEdit::Rewrite { sections } => {
+                let text = format!("Edited {}", named(&store.list(list)?.name));
+                store.rewrite_list(list, &sections, label.insert(text))?;
+            }
         }
-        store.list(list)
+        Ok(Edited { list: store.list(list)?, label })
     })
     .await
 }
@@ -769,6 +1303,12 @@ pub async fn lists(app: AppHandle) -> Reply<Vec<Group>> {
 #[tauri::command]
 pub async fn add_list(app: AppHandle, name: String) -> Reply<i64> {
     run(app, move |app| app.store().add_list(&name)).await
+}
+
+/// Returns the copy.
+#[tauri::command]
+pub async fn duplicate_list(app: AppHandle, list: i64) -> Reply<i64> {
+    run(app, move |app| app.store().duplicate_list(list)).await
 }
 
 #[tauri::command]
@@ -796,8 +1336,8 @@ pub async fn import_lists(app: AppHandle) -> Reply<Option<i64>> {
 // Player
 
 #[tauri::command]
-pub async fn play(app: AppHandle, id: Id) -> Reply<()> {
-    let path = path_of(&app.state::<App>(), id).map_err(|e| e.to_string())?;
+pub async fn play(app: AppHandle, file: Known) -> Reply<()> {
+    let path = file.path(&app.state::<App>()).map_err(|e| e.to_string())?;
     let settings = app.state::<App>().store().settings().unwrap_or_default();
     app.state::<Player>().open(&path, &settings).await.map_err(|e| format!("{e:#}"))
 }
@@ -808,9 +1348,22 @@ pub fn player_bounds(app: AppHandle, bounds: Option<Bounds>) {
     app.state::<Player>().place(bounds);
 }
 
+/// Not async, so that one comes after the other.
 #[tauri::command]
-pub async fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()> {
+pub fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()> {
     app.state::<Player>().set(&name, value).map_err(|e| e.to_string())
+}
+
+/// Tells how loud each part of a file is, as far as that is known.
+#[tauri::command]
+pub async fn waves(app: AppHandle, file: Known, duration: f64, tell: Channel<Vec<u8>>) -> Reply<()> {
+    run(app, move |app| {
+        ensure!(duration > 0.0, "It has no length.");
+        let program = player::program(&app.handle)?;
+        let tell = |levels| drop(tell.send(levels));
+        app.handle.state::<Player>().waves.listen(&program, &file.path(app)?, duration, tell)
+    })
+    .await
 }
 
 #[tauri::command]

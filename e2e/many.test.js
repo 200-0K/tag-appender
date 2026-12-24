@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp } from './app.js'
+import { alike, By, Key, openApp } from './app.js'
 import { png } from './samples.js'
 
 const tile = (n) => `.tile:nth-child(${n})`
@@ -21,27 +21,19 @@ describe('tagging many files in the grid', () => {
 
   it('shows whole pictures, however tall they are', async () => {
     /** Whether the picture is seen at the upper end of its place, and at the left side. */
-    const seen = async () =>
-      app.run(
-        async (screen, picture) => {
-          const image = await createImageBitmap(
-            new Blob([Uint8Array.from(atob(screen), (c) => c.charCodeAt(0))])
-          )
+    const seen = async () => {
+      const spots = await app.run(
+        (picture) => {
           const { left, top, width, height } = document.querySelector(picture).getBoundingClientRect()
-          const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')
-          canvas.drawImage(image, 0, 0)
-          const scale = image.width / innerWidth
           return [
             [left + width / 2, top + 6],
             [left + 6, top + height / 2]
-          ].map(([x, y]) => {
-            const colour = canvas.getImageData(x * scale, y * scale, 1, 1).data
-            return [80, 140, 220].every((part, i) => Math.abs(part - colour[i]) < 5)
-          })
+          ]
         },
-        await app.driver.takeScreenshot(),
         `${tile(9)} .picture`
       )
+      return (await app.painted(...spots)).map((colour) => alike(colour, [80, 140, 220]))
+    }
     await app.until(async () => (await seen())[0], 'the picture')
     assert.deepEqual(await seen(), [true, false], 'there is room next to it')
   })
@@ -53,7 +45,15 @@ describe('tagging many files in the grid', () => {
     assert.deepEqual(await app.marks(), { sea: 'all', red: 'some', old: 'some other' })
     assert.match(await (await app.tagRow('red')).getText(), /1 of 3/)
     assert.equal(await app.text('#tag'), 'Tag 3 files')
-    assert.equal(await app.text('.foot .sum'), 'No tag changes')
+    assert.equal(await app.text('.foot .sum span'), 'No tag changes')
+  })
+
+  it('a look at the filter field leaves them selected', async () => {
+    await app.key('f')
+    await app.driver.findElement(By.css('#filter')).sendKeys(Key.ENTER)
+    await app.clickTag('blue', { ctrl: true })
+    assert.equal(await app.text('#tag'), 'Tag 3 files')
+    await app.clickTag('blue', { ctrl: true })
   })
 
   it('Ctrl+click adds a tag to all of them and leaves the others alone', async () => {
@@ -80,7 +80,7 @@ describe('tagging many files in the grid', () => {
     await app.click(tile(2), { ctrl: true })
     await app.waitForText('2 selected')
     await app.clickTag('red')
-    assert.equal(await app.text('.foot .sum'), 'Adds 1 tag, removes 3')
+    assert.equal(await app.text('.foot .sum span'), 'Adds 1 tag, removes 3')
     assert.deepEqual(await app.marks(), { sea: 'gone', red: 'new', blue: 'gone', old: 'gone' })
     await app.click('#tag')
     await app.until(() => app.read('b.txt') === 'red', 'the new tag')
@@ -107,10 +107,11 @@ describe('tagging many files in the grid', () => {
   it('Ctrl+click in the list starts a selection', async () => {
     await app.click('.row:nth-child(7) button[role=option]', { ctrl: true })
     await app.waitForText('2 selected')
-    assert.deepEqual(
-      await app.run(() => [...document.querySelectorAll('.tile.selected')].map((t) => t.innerText.trim())),
-      ['e.png', 'g.png']
-    )
+    // The grid opens for it, and its tiles come right after its header.
+    const marked = () =>
+      app.run(() => [...document.querySelectorAll('.tile.selected')].map((t) => t.innerText.trim()))
+    await app.until(async () => (await marked()).length, 'the selected files')
+    assert.deepEqual(await marked(), ['e.png', 'g.png'])
   })
 })
 
@@ -131,7 +132,7 @@ describe('changing a tag in every file', () => {
       await app.clickText('Rename')
       await app.until(() => app.read('b.txt') === 'ocean', 'the new name')
       assert.equal(app.read('a.txt'), 'ocean,old')
-      await app.clickText('Undo')
+      await app.clickUndo()
       await app.until(() => app.read('a.txt') === 'sea,old' && app.read('b.txt') === 'sea', 'the undo')
     } finally {
       await app.close()

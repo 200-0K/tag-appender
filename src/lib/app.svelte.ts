@@ -7,6 +7,7 @@ import {
   type Boot,
   type Change,
   type Changed,
+  type Every,
   type Filter,
   type Focus,
   type History,
@@ -14,32 +15,50 @@ import {
   type Library,
   type ListEdit,
   type Named,
+  type Place,
   type Playing,
   type Questions,
   type Row,
+  type Saved,
+  type Seen,
   type Summary,
+  type Section,
   type Tag,
   type TagCounts,
   type TagList,
   type Target,
+  type Update,
   type Workspace,
-  type Workspaces,
-  type Update
+  type Workspaces
 } from './api'
+import { drawing } from './drawing'
 import { number, plural } from './format'
+import type { Picks } from './layers'
+import { layers } from './layers.svelte'
+import type { Place as Spot } from './menu'
 import { forget, prepare } from './pictures'
+import {
+  all,
+  isDocument,
+  isPicture,
+  isPlayed,
+  quickFrame,
+  quickPage,
+  quickSound,
+  quickView,
+  seenFrame,
+  seenPage,
+  type Quick
+} from './saving'
+import { named, type Message } from './status'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
 
-export interface Toast {
-  text: string
-  undo?: () => void
-  /** Set for problems. They stay until they are closed. */
-  errors?: string[]
-}
+const SHOWN_FOR = 5000
+const REMEMBERED = 8
 
 export type Dialog =
   | { kind: 'questions'; questions: Questions; change: Change }
-  | { kind: 'settings' }
+  | { kind: 'settings'; page: 'general' | 'keys' | 'about' }
   | { kind: 'history' }
   | { kind: 'autoTag' }
   | { kind: 'errors'; title: string; errors: string[] }
@@ -51,9 +70,25 @@ export type Dialog =
       text?: string
       done: (name: string) => Promise<unknown>
     }
-  | { kind: 'confirm'; title: string; text: string; button: string; done: () => Promise<unknown> }
+  | {
+      kind: 'confirm'
+      title: string
+      text: string
+      button: string
+      /** It cannot be undone. */
+      final?: boolean
+      done: () => Promise<unknown>
+    }
+  | { kind: 'listText' }
 
-const NO_FILTER: Filter = { text: '', kind: null, tagged: null, bookmarked: false, tag: null }
+/** The menu for a file, or for some layers of the one on screen. */
+export interface FileMenu {
+  at: Spot
+  file: Row
+  picks?: Picks
+}
+
+const NO_FILTER: Filter = { text: '', kinds: [], tagged: null, bookmarked: false, tag: null }
 
 class App {
   boot = $state.raw<Boot>()!
@@ -91,12 +126,32 @@ class App {
   choice = $state.raw<Choice>(NOTHING)
 
   job = $state.raw<Job | null>(null)
+  /** Files are being changed or copied. */
+  #busy = $state(false)
+  /** The user has cancelled it, but what is being written at this moment still has to come to an end. */
+  stopping = $state(false)
+  /**
+   * Whether a long task with many steps is running. What is pressed while a single file is slow, or while a change to
+   * files is about to end, waits its turn.
+   */
+  occupied = $derived((this.job?.total ?? 0) > 1 && !(this.stopping && this.#busy))
   /** What undo would take back. */
-  undoable = $state<string | null>(null)
-  toast = $state.raw<Toast | null>(null)
+  undoable = $state.raw<{ id: number; label: string } | null>(null)
+
+  /** What happened last, newest first. */
+  messages = $state.raw<Message[]>([])
+  #passing = $state.raw<Message | null>(null)
+  /** Those that stay until someone has looked at them, newest first. */
+  #unseen = $state.raw<Message[]>([])
+  message = $derived(this.#passing ?? this.#unseen[0] ?? null)
   dialog = $state.raw<Dialog | null>(null)
+  menu = $state.raw<FileMenu | null>(null)
   playing = $state.raw<Playing | null>(null)
-  /** Open menus and dialogs. The video is hidden meanwhile, because it lies above everything else. */
+  /** The document on screen, with the page that is in view. */
+  page = $state.raw<{ path: string; count: number; now: number } | null>(null)
+  /** The size of the picture or video on screen. */
+  measured = $state.raw<{ path: string; width: number; height: number } | null>(null)
+  /** Open menus and dialogs. The keys are for them meanwhile. */
   overlays = $state(0)
   /** For the time that a menu or dialog is open. Whoever calls this must not depend on the number it changes. */
   cover = () => {
@@ -104,6 +159,8 @@ class App {
     return () => void this.overlays--
   }
   update = $state.raw<(Update & { progress: number | null }) | null>(null)
+  /** What came of looking for a new version, or of getting it. */
+  updateAnswer = $state('')
 
   known: Known = $derived(
     this.counts ? { total: this.counts.total, counts: new Map(this.counts.tags) } : UNKNOWN
@@ -115,17 +172,23 @@ class App {
    */
   #untouched = false
   #settling = false
-  #busy = false
-  #last: Promise<void> = Promise.resolve()
+  #last: Promise<unknown> = Promise.resolve()
+  /** The change to files that was asked for last, until it ends. */
+  #change: Promise<boolean> | null = null
   #steps = 0
+  /** The filter that the list really has. */
+  #applied = NO_FILTER
   #queue: Promise<unknown> = Promise.resolve()
-  #toastTimer = 0
+  #timer = 0
 
   async start() {
     await Promise.all([
       on('library', (info) => this.#libraryChanged(info)),
-      on('job', (job) => (this.job = job)),
-      on('player', (playing) => (this.playing = playing)),
+      on('job', (job) => this.#jobChanged(job)),
+      on('player', (playing) => {
+        const now = this.playing
+        if (playing.path !== now?.path || playing.asked >= now.asked) this.playing = playing
+      }),
       on('update', (progress) => this.update && (this.update = { ...this.update, progress }))
     ])
     const boot = await api.boot()
@@ -136,30 +199,58 @@ class App {
     this.lists = boot.lists
     this.grid = boot.settings.view === 'grid'
     await this.#loadList()
-    this.undoable = await api.undoable()
+    await this.#readUndoable()
     this.ready = true
     await this.#open(boot.workspace)
-    if (boot.messages.length) this.say({ text: boot.messages.join('\n') })
-    if (boot.updates) this.checkUpdate(true)
+    for (const text of boot.messages) this.say(text, { kind: 'note', stays: true })
+    if (boot.updates) this.checkUpdate()
   }
 
   // Messages
 
-  say(toast: Toast) {
-    clearTimeout(this.#toastTimer)
-    this.toast = toast
-    if (!toast.errors) this.#toastTimer = setTimeout(() => (this.toast = null), 7000)
+  say(text: string, about: Partial<Omit<Message, 'text' | 'at'>> = {}) {
+    const { kind = 'done', stays = kind === 'problem', show, errors } = about
+    const message = { text, kind, stays, show, errors, at: Date.now() }
+    this.#passing = stays ? null : message
+    if (stays) {
+      // The same problem again is still one problem.
+      const same = this.#unseen.find((m) => m.text === text)
+      if (same) message.errors = [...new Set([...(errors ?? []), ...(same.errors ?? [])])].slice(0, 20)
+      this.#unseen = [message, ...this.#unseen.filter((m) => m !== same)]
+    }
+    this.messages = [message, ...this.messages].filter((m, i) => i < REMEMBERED || this.#unseen.includes(m))
+    this.release()
   }
 
-  fail = (error: unknown) => this.say({ text: String(error), errors: [] })
+  /** Keeps the message while the mouse is on it. */
+  hold = () => clearTimeout(this.#timer)
+
+  release = () => {
+    clearTimeout(this.#timer)
+    this.#timer = setTimeout(() => (this.#passing = null), SHOWN_FOR)
+  }
+
+  /** Someone has looked at this message, or at all of them. */
+  seen(message?: Message) {
+    this.#passing = null
+    this.#unseen = message ? this.#unseen.filter((m) => m !== message) : []
+  }
+
+  fail = (error: unknown) => this.say(String(error), { kind: 'problem' })
+
+  async #readUndoable() {
+    this.undoable = await api.undoable().catch(() => null)
+  }
 
   /**
    * Runs tasks that change files one after another, so that quick presses are not lost, and reports
-   * problems. During a long task, which shows its progress, further ones are not taken.
+   * problems. During a long task with many steps, further ones are not taken. Returns whether there is
+   * something new to undo.
    */
-  #work(task: () => Promise<unknown>): Promise<void> {
-    if (this.job) return Promise.resolve()
-    this.#last = this.#last.then(async () => {
+  #work(task: () => Promise<unknown>): Promise<boolean> {
+    if (this.occupied) return Promise.resolve(false)
+    const work = this.#last.then(async () => {
+      const before = this.undoable?.id ?? 0
       this.#busy = true
       try {
         await task()
@@ -167,26 +258,49 @@ class App {
         this.fail(e)
       } finally {
         this.#busy = false
-        this.job = null
-        this.undoable = await api.undoable().catch(() => null)
+        this.#jobChanged(null)
+        await this.#readUndoable()
       }
+      return (this.undoable?.id ?? 0) > before
     })
-    return this.#last
+    this.#last = work
+    return work
   }
+
+  /** Does something that undo can take back. */
+  async #changeFiles(task: () => Promise<unknown>) {
+    if (this.occupied) return
+    const change = this.#work(task)
+    this.#change = change
+    await change
+    if (this.#change === change) this.#change = null
+  }
+
+  #jobChanged(job: Job | null) {
+    this.job = job
+    if (!job) this.stopping = false
+  }
+
+  cancel = () => {
+    this.stopping = true
+    api.cancel()
+  }
+
+  /** Once everything is done that was asked for. */
+  done = () => this.#last
 
   #report(s: Summary) {
     const notes = [
-      s.failed && `${plural(s.failed, 'file')} could not be changed`,
+      s.failed && `could not change ${plural(s.failed, 'file')}`,
       s.notMoved && `${plural(s.notMoved, 'file')} not moved`,
       s.untaggable && `${plural(s.untaggable, 'file')} cannot hold tags`,
       s.cancelled && !s.label && 'cancelled, nothing was changed'
     ].filter(Boolean)
     if (!s.label && !notes.length) return
-    const text = [s.label, notes.join(', ')].filter(Boolean).join('. ')
-    this.say({
-      text: text[0]!.toUpperCase() + text.slice(1),
-      undo: s.canUndo ? () => this.undo() : undefined,
-      errors: s.failed ? s.errors : undefined
+    const more = notes.join(', ')
+    this.say([s.label, more && more[0]!.toUpperCase() + more.slice(1)].filter(Boolean).join('. '), {
+      kind: s.failed ? 'problem' : s.label ? 'done' : 'note',
+      errors: s.errors
     })
   }
 
@@ -197,13 +311,13 @@ class App {
     this.library = info
     this.version++
     if (news) {
-      this.say({
-        text: `${plural(info.unreadable.length, 'folder')} could not be read`,
+      this.say(`Could not read ${plural(info.unreadable.length, 'folder')}`, {
+        kind: 'problem',
         errors: info.unreadable
       })
     }
     if (this.#busy) return
-    if (!this.#untouched || this.focus.position === null) this.go({ to: 'stay' })
+    if (!this.#untouched) this.go({ to: 'stay' })
     else {
       this.#settling = true
       this.go({ to: 'first' }).finally(() => (this.#settling = false))
@@ -215,11 +329,23 @@ class App {
     this.#untouched = false
   }
 
-  #open(workspace: Workspace) {
+  async #open(workspace: Workspace) {
     this.#untouched = workspace.current === null
     // It was about the folder before.
-    if (this.toast?.errors) this.toast = null
-    return api.openWorkspace(workspace.id)
+    this.seen()
+    const opened = await api.openWorkspace(workspace.id)
+    // So were the files with a tag.
+    this.#applied = { ...this.#applied, tag: null }
+    if (this.filter.tag !== null) this.filter = this.#applied
+    return opened
+  }
+
+  /** Opens another workspace, without the filter of the one before. */
+  async #enter(workspace: Workspace) {
+    this.filter = NO_FILTER
+    await api.setFilter(NO_FILTER)
+    this.filter = this.#applied = NO_FILTER
+    return this.#open(workspace)
   }
 
   /** Requests are answered in order. Steps that pile up while one is running become a single one. */
@@ -239,6 +365,16 @@ class App {
     })
     this.#queue = next.catch(this.fail)
     return this.#queue as Promise<void>
+  }
+
+  /** Selects only this file, unless it is selected already. */
+  include = (position: number) => {
+    this.#queue = this.#queue
+      .then(async () => {
+        const focus = await api.include(position)
+        if (focus) await this.#receive(focus)
+      })
+      .catch(this.fail)
   }
 
   async #receive(focus: Focus) {
@@ -263,21 +399,25 @@ class App {
   }
 
   async setFilter(change: Partial<Filter>) {
-    this.filter = { ...this.filter, ...change }
-    const wanted = this.filter
+    const wanted = { ...this.filter, ...change }
+    this.filter = wanted
     const next = this.#queue.then(async () => {
-      if (this.filter === wanted) await this.#receive(await api.setFilter(wanted))
+      if (this.filter !== wanted) return
+      const focus = await api.setFilter(wanted)
+      this.#applied = wanted
+      await this.#receive(focus)
     })
     this.#queue = next.catch((e) => {
-      if (change.tag) this.filter = { ...this.filter, tag: null }
+      // Looking for the files with a tag can be cancelled. Never show another filter than the one the list has.
+      if (this.filter === wanted) this.filter = this.#applied
       this.fail(e)
     })
     await this.#queue
   }
 
   get filtered() {
-    const { kind, tagged, bookmarked, tag } = this.filter
-    return kind !== null || tagged !== null || bookmarked || tag !== null
+    const { kinds, tagged, bookmarked, tag } = this.filter
+    return kinds.length > 0 || tagged !== null || bookmarked || tag !== null
   }
 
   clearFilter = () => this.setFilter(NO_FILTER)
@@ -298,25 +438,37 @@ class App {
 
   toggleList = () => this.set('list', !this.showList)
 
+  get showLayers() {
+    return this.settings.layers !== false
+  }
+
+  toggleLayers = () => this.set('layers', !this.showLayers)
+
   /** Reads the folder again. */
   refresh = async () => {
     forget()
-    this.filter = { ...this.filter, tag: null }
+    layers.forget()
     await this.change({ subfolders: this.workspace.subfolders })
   }
 
   bookmark = async (file: Row) => {
-    await api.setBookmark(file.id, !file.bookmarked).catch(this.fail)
+    await api.setBookmark(file, !file.bookmarked).catch(this.fail)
   }
 
   async clearHistory(what: History<boolean>, minutes: number | null) {
     await api.clearHistory(what, minutes)
-    this.undoable = await api.undoable()
-    this.say({ text: 'History cleared.' })
+    await this.#readUndoable()
+    this.say('History cleared')
   }
 
-  openFile = (inFolder = false) => {
-    if (this.focus.file) api.openFile(this.focus.file.id, inFolder).catch(this.fail)
+  openFile = (inFolder = false, file: Row | null = this.focus.file) => {
+    if (file) api.openFile(file, inFolder).catch(this.fail)
+  }
+
+  /** Opens the menu of a file at the mouse. */
+  openMenu = (e: MouseEvent, file: Row, picks?: Picks) => {
+    e.preventDefault()
+    this.menu = { at: { x: e.clientX, y: e.clientY }, file, picks }
   }
 
   // Workspaces and settings
@@ -341,12 +493,10 @@ class App {
   }
 
   openWorkspace = (id: number) => {
-    this.filter = NO_FILTER
     this.choice = NOTHING
     return this.#switch(async () => {
       const { all } = await api.saveWorkspace($state.snapshot(this.workspace))
-      await api.setFilter(NO_FILTER)
-      return this.#open(all.find((w) => w.id === id)!)
+      return this.#enter(all.find((w) => w.id === id)!)
     })
   }
 
@@ -358,8 +508,7 @@ class App {
 
   deleteWorkspace = async () => {
     const { active } = await api.deleteWorkspace(this.workspace.id)
-    this.filter = NO_FILTER
-    await this.#switch(() => this.#open(active))
+    await this.#switch(() => this.#enter(active))
   }
 
   /** Changes the workspace and reads its folder again if that changed. */
@@ -390,7 +539,8 @@ class App {
 
   async #loadList() {
     const id = this.workspace.listId ?? this.lists[0]?.id
-    this.list = id === undefined ? null : await api.editList(id, { do: 'read' }).catch(() => null)
+    const read = id === undefined ? null : await api.editList(id, { do: 'read' }).catch(() => null)
+    this.list = read?.list ?? null
   }
 
   /** Shows another tag list. The selection goes back to what the files have. */
@@ -403,8 +553,14 @@ class App {
 
   async editList(edit: ListEdit): Promise<boolean> {
     if (!this.list) return false
+    const { id } = this.list
     try {
-      this.list = await api.editList(this.list.id, edit)
+      const { list, label } = await api.editList(id, edit)
+      if (this.list?.id === id) this.list = list
+      if (label) {
+        this.say(label)
+        await this.#readUndoable()
+      }
       if (edit.do === 'rename') this.lists = await api.lists()
       return true
     } catch (e) {
@@ -413,44 +569,59 @@ class App {
     }
   }
 
-  /** Adds tags to the list, making one first if there is none yet. */
-  async addTags(names: string[], group: number | null) {
+  /** Makes the first list, for tags that need one. */
+  async #haveList() {
     if (!this.list) await this.openList(await api.addList('My tags'))
+  }
+
+  async addTags(names: string[], group: number | null) {
+    await this.#haveList()
     const before = this.list?.tags.length ?? 0
     if (!(await this.editList({ do: 'addTags', names, group }))) return
     const added = (this.list?.tags.length ?? 0) - before
     const known = names.length - added
     if (names.length > 1) {
-      this.say({
-        text: `Added ${plural(added, 'tag')}${known ? `, ${number(known)} already in the list` : ''}`
-      })
+      this.say(`Added ${plural(added, 'tag')}${known ? `, ${number(known)} already in the list` : ''}`)
     }
   }
 
+  async deleteList(id: number) {
+    await api.deleteList(id)
+    await this.openList(null)
+    // What was deleted from it cannot come back any more.
+    await this.#readUndoable()
+  }
+
   async deleteTags(tags: Tag[]) {
-    const order = this.list?.tags.map((t) => t.id) ?? []
-    if (!(await this.editList({ do: 'deleteTags', ids: tags.map((t) => t.id) }))) return
+    if (await this.editList({ do: 'deleteTags', ids: tags.map((t) => t.id) })) this.#deselect(tags)
+  }
+
+  /** Makes the list look like a text. */
+  async rewriteList(sections: Section[]): Promise<boolean> {
+    await this.#haveList()
+    const before = this.list?.tags ?? []
+    if (!(await this.editList({ do: 'rewrite', sections }))) return false
+    const kept = new Set(this.list?.tags.map((t) => t.id))
+    this.#deselect(before.filter((t) => !kept.has(t.id)))
+    return true
+  }
+
+  #deselect(tags: Tag[]) {
     this.choice = drop(
       this.choice,
       tags.map((t) => t.name),
       this.known
     )
-    const what = tags.length === 1 ? tags[0]!.name : plural(tags.length, 'tag')
-    this.say({
-      text: `Deleted ${what} from the list. Files keep their tags.`,
-      undo: () => this.editList({ do: 'restoreTags', tags, order })
-    })
   }
 
-  async deleteGroup(group: Named) {
-    const { groups = [], tags = [] } = this.list ?? {}
-    const before = groups[groups.findIndex((g) => g.id === group.id) + 1]?.id ?? null
-    const own = tags.filter((t) => t.group === group.id).map((t) => t.id)
-    if (!(await this.editList({ do: 'deleteGroup', id: group.id }))) return
-    this.say({
-      text: `Deleted the group ${group.name}. Its tags are still in the list.`,
-      undo: () => this.editList({ do: 'restoreGroup', group, before, tags: own })
-    })
+  /** Opens the copy, because that is the one to change. */
+  async duplicateList({ id, name }: TagList) {
+    try {
+      await this.openList(await api.duplicateList(id))
+      this.say(`Duplicated ${named(name)} as ${named(this.list!.name)}`)
+    } catch (e) {
+      this.fail(e)
+    }
   }
 
   async lock(tags: Tag[], locked: boolean) {
@@ -480,9 +651,14 @@ class App {
   }
 
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
-  tag = () =>
-    this.#work(async () => {
+  tag = () => {
+    const { filter } = this
+    return this.#changeFiles(async () => {
       await this.#queue
+      // It is about the files of this filter, which can fail or change meanwhile.
+      if (this.filter !== filter) {
+        return this.say('Nothing was tagged, because the filter changed', { kind: 'note' })
+      }
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
       await this.#apply({
@@ -490,9 +666,10 @@ class App {
         moveFiles: this.workspace.moveOn && this.workspace.moveTo !== null
       })
     })
+  }
 
   /** Goes on with a change after its questions were answered. */
-  answer = (change: Change) => this.#work(() => this.#apply(change))
+  answer = (change: Change) => this.#changeFiles(() => this.#apply(change))
 
   async #apply(change: Change) {
     const result = await api.apply(change)
@@ -504,30 +681,111 @@ class App {
     await this.go(result.failed || result.cancelled ? { to: 'stay' } : { to: 'next' })
   }
 
-  undo = () =>
-    this.#work(async () => {
-      const { label, errors } = await api.undo()
-      this.say({
-        text: errors.length
-          ? `Not everything could be undone: ${label}. If a file is open in another program, close it and undo again.`
-          : `Undone: ${label}`,
-        errors: errors.length ? errors : undefined
-      })
+  undo = () => {
+    // While files are being changed, it is about that. If that comes to nothing, what was before it stays.
+    const change = this.#change
+    return this.#work(async () => {
+      if (change && !(await change)) return
+      if (!this.undoable) return this.say('Nothing to undo', { kind: 'note' })
+      const { label, errors, part, list } = await api.undo()
+      if (list !== null && list === this.list?.id) await this.editList({ do: 'read' })
+      if (errors.length) {
+        const help = 'If a file is open in another program, close it and undo again.'
+        this.say(`Not everything could be undone: ${label}`, { kind: 'problem', errors: [...errors, help] })
+      } else if (part) this.say(`Undone in ${part}`, { kind: 'undone' })
+      else this.say(`Undone: ${label}`, { kind: 'undone' })
+      await this.go({ to: 'stay' })
+    })
+  }
+
+  returnFile = (file: Row) =>
+    this.#changeFiles(async () => {
+      this.#report(await api.returnFile(file))
       await this.go({ to: 'stay' })
     })
 
-  returnFile = (id: number) =>
-    this.#work(async () => {
-      this.#report(await api.returnFile(id))
+  // Saving and copying
+
+  /** The file that the keyboard saves and copies. */
+  get target(): Row | null {
+    const { file, selected } = this.focus
+    return file && this.canExport(file) && (!this.grid || selected <= 1) ? file : null
+  }
+
+  canExport = (file: Row) => isPicture(file) || isDocument(file) || (isPlayed(file) && this.boot.clips)
+
+  /** The time in a video, if its picture is on screen. */
+  frameOf(file: Row): number | null {
+    if (this.grid || file.kind !== 'video' || !this.canExport(file)) return null
+    return this.playing?.path === file.path && this.playing.width > 0 ? this.playing.time : null
+  }
+
+  /** What can be saved of a file with one click. The first one is what Ctrl+S does. */
+  quick = (file: Row): Quick[] => {
+    if (!this.canExport(file)) return []
+    if (isDocument(file)) return quickPage(this.pageOf(file))
+    if (isPicture(file)) return [quickView(file, layers.view(file.path))]
+    const time = this.frameOf(file)
+    if (time !== null) return [quickFrame(time)]
+    return file.kind === 'audio' ? [quickSound(file.name)] : []
+  }
+
+  /** The page in view, or the first one if the document is not on screen. */
+  pageOf = (file: Row) => (this.page?.path === file.path ? this.page.now : 1)
+
+  /** Saves what is chosen of a file. The file on screen stays the same. */
+  save = (file: Row, { files, note }: Omit<Quick, 'text'>, place: Place = 'beside') =>
+    this.#save((ask) => api.save(file, files, place, ask), note)
+
+  /** Saves what `every` says for the selected files. */
+  saveEvery = (every: Every, place: Place) => this.#save((ask) => api.saveEvery(every, place, ask), null)
+
+  #save = (task: Parameters<typeof drawing<Saved>>[0], note: string | null) =>
+    this.#changeFiles(async () => {
+      const saved = await drawing(task)
+      const { label, failed, errors, cancelled, path } = saved
+      const missed = failed && (failed === 1 ? errors[0] : `Could not save ${plural(failed, 'file')}`)
+      const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
+      if (text.length) {
+        this.say(text.join('. '), {
+          kind: failed ? 'problem' : 'done',
+          show: path ? () => this.show(path) : undefined,
+          errors: failed > 1 ? errors : undefined
+        })
+      } else if (cancelled) this.say('Cancelled, nothing was saved', { kind: 'note' })
       await this.go({ to: 'stay' })
     })
+
+  /** What is seen of a file and can be copied. */
+  seenOf(file: Row): Seen | null {
+    if (isDocument(file)) return seenPage(this.pageOf(file))
+    if (isPicture(file)) return all(layers.numbers(file.path))
+    const time = this.frameOf(file)
+    return time === null ? null : seenFrame(time)
+  }
+
+  /** Copies a picture, the picture of a video, or a page of a document. */
+  copy = (file: Row, seen: Seen) =>
+    this.#work(async () => {
+      await drawing((ask) => api.copy(file, seen, ask))
+      this.say('Copied, paste it in any app')
+    })
+
+  /** Goes to a file, also if the filter hides it, or if it is in a folder that is not open any more. */
+  show = async (path: string) => {
+    if (!(await api.hasFile(path))) return api.showInFolder(path).catch(this.fail)
+    await this.go({ to: 'file', path })
+    if (this.focus.file?.path === path) return
+    await this.clearFilter()
+    await this.go({ to: 'file', path })
+  }
 
   autoTag = async () => {
     if (!this.workspace.autoTag.trim()) {
       this.dialog = { kind: 'autoTag' }
       return
     }
-    await this.#work(async () => {
+    await this.#changeFiles(async () => {
       this.#report(await api.autoTag())
       await this.go({ to: 'stay' })
     })
@@ -535,16 +793,16 @@ class App {
 
   /** Renames or removes a tag in every listed file, after saying how many that are. */
   changeTagInFiles = (tag: string, to: string | null) =>
-    this.#work(async () => {
+    this.#changeFiles(async () => {
       const count = await api.countWithTag(tag)
-      if (count === 0) return this.say({ text: `No file here has the tag ${tag}.` })
+      if (count === 0) return this.say(`No file here has the tag ${named(tag)}`, { kind: 'note' })
       const files = plural(count, 'file')
       this.dialog = {
         kind: 'confirm',
         title: to === null ? `Remove ${tag} from ${files}?` : `Rename ${tag} to ${to} in ${files}?`,
         text: 'This changes the tag files in this folder. You can undo it.',
         button: to === null ? 'Remove' : 'Rename',
-        done: () => this.#work(() => this.#tagChanged(api.changeTag(tag, to)))
+        done: () => this.#changeFiles(() => this.#tagChanged(api.changeTag(tag, to)))
       }
     })
 
@@ -556,23 +814,29 @@ class App {
 
   // Updates
 
-  checkUpdate = async (quiet = false) => {
+  checkUpdate = async () => {
+    this.updateAnswer = ''
     try {
       const found = await api.checkUpdate()
       this.update = found && { ...found, progress: null }
-      if (!quiet && !found) this.say({ text: 'This is the newest version.' })
+      if (!found) this.updateAnswer = 'This is the newest version.'
     } catch (e) {
-      if (!quiet) this.fail(e)
+      this.updateAnswer = String(e)
     }
   }
 
   installUpdate = async () => {
     if (!this.update) return
+    this.updateAnswer = ''
     if (this.update.installs) this.update = { ...this.update, progress: 0 }
-    await api.installUpdate().catch((e) => {
+    try {
+      await api.installUpdate()
+    } catch (e) {
+      this.updateAnswer = String(e)
+      if (this.dialog?.kind !== 'settings' || this.dialog.page !== 'about') this.fail(e)
+    } finally {
       this.update = this.update && { ...this.update, progress: null }
-      this.fail(e)
-    })
+    }
   }
 }
 

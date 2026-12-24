@@ -50,7 +50,7 @@ jobs:
         if: runner.os == 'Linux'
         run: >
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
-          libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb
+          libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb xclip mpv
           gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 
       - name: Get mpv
@@ -69,12 +69,16 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The ignored tests use the real Recycle Bin, which macOS does not let the app restore from.
       - run: cargo test --workspace --no-fail-fast -- ${{ runner.os != 'macOS' && '--include-ignored' || '' }}
-      - name: Test the bundled video player
-        if: runner.os == 'Windows'
-        run: cargo test -p tag-appender plays_a_file
+      # Windows has its own encoders. What they make is uploaded with the screens, to look at it.
+      - name: Test with a real video player
+        if: runner.os != 'macOS'
+        run: cargo test -p tag-appender with_a_real_player
         env:
-          MPV: ${{ github.workspace }}/src-tauri/mpv/mpv.exe
-          MPV_FILE: ${{ github.workspace }}/e2e/media/old.avi
+          MPV: ${{ runner.os == 'Windows' && format('{0}/src-tauri/mpv/mpv.exe', github.workspace) || '/usr/bin/mpv' }}
+          CLIPS: ${{ github.workspace }}/e2e/screens
+      # The cache can hold installers of an older version.
+      - run: rm -rf target/debug/bundle
+        shell: bash
       - name: Build the app
         id: build
         if: ${{ !cancelled() }}
@@ -142,7 +146,15 @@ jobs:
       # The cache can hold installers of an older version.
       - run: rm -rf target/release/bundle target/*/release/bundle
         shell: bash
-      - run: npx tauri build ${{ matrix.args }}
+      - run: npx tauri build ${{ matrix.args }} ${{ runner.os == 'macOS' && '--no-bundle' || '' }}
+      # Sometimes, macOS itself still looks at the new disk image when it should be closed.
+      - if: runner.os == 'macOS'
+        run: |
+          for try in 1 2 3; do
+            npx tauri bundle ${{ matrix.args }} && exit
+            sleep 5
+          done
+          exit 1
 
       - name: Install it and see that it starts
         if: runner.os == 'Windows'

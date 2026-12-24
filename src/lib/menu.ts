@@ -2,13 +2,15 @@
 export interface Place {
   x: number
   y: number
+  /** The menu ends at `x` instead of starting there. */
+  end?: boolean
   /** The button that opened it, which closes it again. */
   button?: HTMLElement
 }
 
-/** Under the clicked button, in line with its left side, or with its right side for a menu of the given width. */
-export function below(e: MouseEvent, width?: number): Place {
-  const button = e.currentTarget as HTMLElement
+/** Under a button, in line with its left side or, for a button at the end of a bar, with its right side. */
+export function below(button: HTMLElement, side: 'start' | 'end' = 'start'): Place {
   const { left, right, bottom } = button.getBoundingClientRect()
-  return { x: width === undefined ? left : right - width, y: bottom + 4, button }
+  const end = side === 'end'
+  return { x: end ? right : left, y: bottom + 4, end, button }
 }

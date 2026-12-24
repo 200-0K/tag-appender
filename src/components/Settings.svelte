@@ -1,132 +1,195 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
+  import Choice from './Choice.svelte'
   import Dialog from './Dialog.svelte'
+  import Select from './Select.svelte'
 
-  const choices = {
-    theme: [
-      ['dark', 'Dark'],
-      ['light', 'Light'],
-      ['system', 'Same as the system']
+  const PAGES = [
+    ['general', 'General'],
+    ['keys', 'Shortcuts'],
+    ['about', 'About']
+  ] as const
+  const { page }: { page: (typeof PAGES)[number][0] } = $props()
+
+  const themes = [
+    ['dark', 'Dark'],
+    ['light', 'Light'],
+    ['system', 'System']
+  ] as const
+  const clash = [
+    [null, 'Ask every time'],
+    ['keepBoth', 'Keep both'],
+    ['replace', 'Replace', !app.boot.canReplace],
+    ['skip', 'Do not move']
+  ] as const
+  const shared = [
+    [null, 'Ask every time'],
+    ['rename', 'Rename them'],
+    ['share', 'Keep sharing tags']
+  ] as const
+
+  const keys: [string, [string, string][]][] = [
+    [
+      'Files',
+      [
+        ['← →', 'Previous and next, with Ctrl 5 at a time'],
+        ['G', 'Switch between one file and the grid'],
+        ['Ctrl+A, Esc', 'Select all or nothing in the grid'],
+        ['L', 'Show or hide the file list'],
+        ['F', 'Filter files'],
+        ['B', 'Bookmark'],
+        ['O', 'Open in its own app'],
+        ['F5', 'Read the folder again']
+      ]
     ],
-    clash: [
-      [null, 'Ask every time'],
-      ['keepBoth', 'Keep both'],
-      ['replace', 'Replace'],
-      ['skip', 'Do not move']
+    [
+      'Tags',
+      [
+        ['Enter', 'Tag and go to the next file'],
+        ['T', 'Find or add a tag'],
+        ['Ctrl+Z', 'Undo the last change'],
+        ['Ctrl+Shift+Del', 'Clear history']
+      ]
     ],
-    shared: [
-      [null, 'Ask every time'],
-      ['rename', 'Rename them'],
-      ['share', 'Keep sharing tags']
+    [
+      'Save and export',
+      [
+        ['Ctrl+S', 'Save what you see as a new picture'],
+        ['Ctrl+C', 'Copy the picture'],
+        ['Ctrl+E', 'Export a part, some pages, another size or format'],
+        ['Y', 'Show or hide the layers of a Photoshop file']
+      ]
+    ],
+    [
+      'Video and sound',
+      [
+        ['Space', 'Play or pause, like a click on the video'],
+        ['Shift+← →', 'Back and forward 5 seconds'],
+        ['R', 'Loop'],
+        ['M', 'Sound on or off']
+      ]
     ]
-  } as const
-
-  const keys = [
-    ['← →', 'Previous and next, with Ctrl 5 at a time'],
-    ['Enter', 'Tag and go to the next file'],
-    ['Ctrl+Z', 'Undo the last change'],
-    ['Space', 'Play or pause, like a click on the video'],
-    ['Shift+← →', 'Back and forward 5 seconds'],
-    ['R, M', 'Loop, sound on or off'],
-    ['G', 'Switch between one file and the grid'],
-    ['L', 'Show or hide the file list'],
-    ['T, F', 'Find a tag, filter files'],
-    ['B', 'Bookmark'],
-    ['O', 'Open in its own app'],
-    ['Ctrl+A, Esc', 'Select all, select nothing (grid)'],
-    ['F5', 'Read the folder again'],
-    ['Ctrl+Shift+Del', 'Clear history']
   ]
 </script>
 
-{#snippet setting(key: keyof typeof choices, label: string, usual: string | null)}
-  <label for="set-{key}">{label}</label>
-  <select
-    id="set-{key}"
-    value={app.settings[key] ?? usual}
-    onchange={(e) => app.set(key, choices[key][e.currentTarget.selectedIndex]![0])}
-  >
-    {#each choices[key] as [value, name] (name)}
-      <option {value} disabled={value === 'replace' && !app.boot.canReplace}>{name}</option>
-    {/each}
-  </select>
-{/snippet}
-
-<Dialog title="Settings" width={560} submit={() => (app.dialog = null)}>
-  <section>
-    {@render setting('theme', 'Theme', 'dark')}
-    {@render setting('clash', 'A moved file has a name that is taken', null)}
-    {@render setting('shared', 'Several files share one tag file', null)}
-    <span>Auto tagging program</span>
-    <button class="button" type="button" onclick={() => (app.dialog = { kind: 'autoTag' })}>
-      {app.workspace.autoTag ? 'Change' : 'Set up'}
-    </button>
-    <span>History of viewed files, moves and changes</span>
-    <button class="button" type="button" onclick={() => (app.dialog = { kind: 'history' })}>Clear</button>
-  </section>
-
-  <section>
-    <span>
-      Version {app.boot.version}
-      {#if app.update}<small>
-          Version {app.update.version} is available.
-        </small>{:else if !app.boot.updates}<small>This build does not update itself.</small>{/if}
-    </span>
-    {#if app.update?.progress != null}
-      <progress value={app.update.progress} aria-label="Download"></progress>
-    {:else if app.update}
-      <button class="button primary" type="button" onclick={app.installUpdate}>
-        {app.update.installs ? 'Update and restart' : 'Open the download page'}
-      </button>
+<Dialog title="Settings" wide submit={() => (app.dialog = null)}>
+  <Choice
+    label="Page"
+    options={PAGES}
+    value={page}
+    choose={(page) => (app.dialog = { kind: 'settings', page })}
+  />
+  <div class="page">
+    {#if page === 'general'}
+      <section>
+        <span>Theme</span>
+        <Choice
+          label="Theme"
+          options={themes}
+          value={(app.settings.theme ?? 'dark') as (typeof themes)[number][0]}
+          choose={(theme) => app.set('theme', theme)}
+        />
+      </section>
+      <section>
+        <label for="set-clash">A moved file has a name that is taken</label>
+        <Select
+          id="set-clash"
+          options={clash}
+          value={(app.settings.clash ?? null) as (typeof clash)[number][0]}
+          choose={(answer) => app.set('clash', answer)}
+        />
+        <label for="set-shared">Several files share one tag file</label>
+        <Select
+          id="set-shared"
+          options={shared}
+          value={(app.settings.shared ?? null) as (typeof shared)[number][0]}
+          choose={(answer) => app.set('shared', answer)}
+        />
+      </section>
+      <section>
+        <span>Auto tagging<small>Your own program that tags files</small></span>
+        <button class="button" type="button" onclick={() => (app.dialog = { kind: 'autoTag' })}>
+          {app.workspace.autoTag ? 'Change' : 'Set up'}
+        </button>
+        <span>History<small>Viewed and moved files, changes and bookmarks</small></span>
+        <button class="button" type="button" onclick={() => (app.dialog = { kind: 'history' })}>Clear</button>
+      </section>
+    {:else if page === 'keys'}
+      {#each keys as [title, some] (title)}
+        <section class="keys">
+          <h2>{title}</h2>
+          {#each some as [key, what] (key)}<kbd>{key}</kbd><span>{what}</span>{/each}
+        </section>
+      {/each}
     {:else}
-      <button class="button" type="button" disabled={!app.boot.updates} onclick={() => app.checkUpdate()}>
-        Check for updates
-      </button>
+      <section>
+        <span>
+          Tag Appender {app.boot.version}
+          {#if app.update}<small>Version {app.update.version} is available.</small>
+          {:else if !app.boot.updates}<small>This build does not update itself.</small>{/if}
+          {#if app.updateAnswer}<small role="status">{app.updateAnswer}</small>{/if}
+        </span>
+        {#if app.update?.progress != null}
+          <progress value={app.update.progress} aria-label="Download"></progress>
+        {:else if app.update}
+          <button class="button primary" type="button" onclick={app.installUpdate}>
+            {app.update.installs ? 'Update and restart' : 'Open the download page'}
+          </button>
+        {:else}
+          <button class="button" type="button" disabled={!app.boot.updates} onclick={app.checkUpdate}>
+            Check for updates
+          </button>
+        {/if}
+      </section>
+      <section>
+        <span class="path">
+          Tag lists, settings and history are kept in<small>{app.boot.dataFile}</small>
+        </span>
+      </section>
     {/if}
-    <span>Lists, settings and history are kept in<small class="path">{app.boot.dataFile}</small></span>
-  </section>
-
-  <section class="keys">
-    {#each keys as [key, what] (key)}<kbd>{key}</kbd><span class="mute">{what}</span>{/each}
-  </section>
+  </div>
 
   {#snippet buttons()}
-    <button class="button primary" type="submit">Close</button>
+    <button class="button" type="submit">Close</button>
   {/snippet}
 </Dialog>
 
 <style>
+  .page {
+    /* The same for every page, so that nothing moves when one goes to another. */
+    height: min(370px, 100vh - 2 * var(--bar) - 176px);
+    overflow: auto;
+  }
   section {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 190px;
+    grid-template-columns: minmax(0, 1fr) 200px;
     align-items: center;
     gap: 10px 16px;
-    padding: 4px 0 16px;
+    padding: 14px 0;
     border-bottom: 1px solid var(--line);
   }
-  section:last-of-type {
+  section:first-child {
+    padding-top: 2px;
+  }
+  section:last-child {
     border: 0;
-    padding-bottom: 0;
   }
   .keys {
     grid-template-columns: 110px 1fr;
     gap: 6px 16px;
   }
-  small {
-    display: block;
+  h2 {
+    grid-column: 1 / -1;
     color: var(--mute);
     font-size: 12px;
+    font-weight: 400;
   }
   .path {
     grid-column: 1 / -1;
     overflow-wrap: anywhere;
     user-select: text;
   }
-  kbd {
-    font: inherit;
-  }
   progress {
     width: 100%;
-    accent-color: var(--blue);
   }
 </style>

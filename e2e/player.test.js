@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import { Key, openApp } from './app.js'
-import { wav } from './samples.js'
+import { media, wav } from './samples.js'
 
 describe('playing', () => {
   let app
@@ -10,22 +12,24 @@ describe('playing', () => {
   })
   after(() => app.close())
 
-  /** What the controls show. */
+  /** What the controls show, once there are any. */
   const now = () =>
     app.run(() => {
       const position = document.querySelector('[aria-label="Position"]')
-      return {
-        name: document.querySelector('.title b').textContent,
-        time: Number(position.value),
-        length: Number(position.max),
-        left: Number(position.max) - Number(position.value),
-        plays: document.querySelector('.controls button').title.startsWith('Pause')
-      }
+      return (
+        position && {
+          name: document.querySelector('.title b').textContent,
+          time: Number(position.value),
+          length: Number(position.max),
+          left: Number(position.max) - Number(position.value),
+          plays: document.querySelector('.controls button').title.startsWith('Pause')
+        }
+      )
     })
   const until = (check, what) =>
     app.until(async () => {
       const state = await now()
-      return check(state) && state
+      return state && check(state) && state
     }, what)
   const open = async (name) => {
     await app.click(`.row:nth-child(${'abc'.indexOf(name) + 1}) button[role=option]`)
@@ -67,6 +71,42 @@ describe('playing', () => {
     await until((s) => s.plays, 'the space bar to work')
   })
 
+  it('does what was pressed last, also after a longer pause', async () => {
+    const press = (times) =>
+      app.run((n) => {
+        const space = { key: ' ', code: 'Space', bubbles: true, cancelable: true }
+        for (let i = 0; i < n; i++) document.body.dispatchEvent(new KeyboardEvent('keydown', space))
+      }, times)
+    const later = () => new Promise((done) => setTimeout(done, 800))
+    await press(1)
+    await until((s) => !s.plays, 'the pause')
+    await later()
+    await press(2)
+    await later()
+    assert.equal((await now()).plays, false)
+    await press(1)
+    await until((s) => s.plays, 'the sound to go on')
+  })
+
+  it('starts every video, however fast one goes through them', async () => {
+    const colours = media('colours.webm')
+    const names = [...Array(9).keys()].map((i) => `v${i + 1}.webm`)
+    // Something without a meaning at the end, so that not all of it is loaded at once.
+    const nothing = Buffer.alloc(15 << 20)
+    nothing.writeBigUInt64BE((1n << 56n) + BigInt(nothing.length - 9), 1)
+    nothing[0] = 0xec
+    const large = Buffer.concat([colours, nothing])
+    names.forEach((name) => fs.writeFileSync(path.join(app.root, name), large))
+    await app.key(Key.F5)
+    await app.waitForText('of 12', '.title')
+    for (let nth = 0; nth < 27; nth++) {
+      const name = names[(nth * 4) % 9]
+      await app.click(`.row:nth-child(${4 + ((nth * 4) % 9)}) button[role=option]`)
+      await until((s) => s.name === name && s.time > 0.05 && s.time < 3, `${name} to play`)
+    }
+    await open('c')
+  })
+
   it('fits into a small window', async () => {
     const small = app.driver.manage().window()
     const before = await small.getRect()
@@ -99,11 +139,14 @@ describe('playing', () => {
     await app.until(() => app.has('.controls [title^="Loop"][aria-pressed=true]'), 'the loop')
     const { time } = await now()
     await until((s) => s.name === 'c.wav' && s.plays && s.time > time + 0.2, 'it to go on meanwhile')
-    await app.run(() => {
-      const select = document.querySelector('[aria-label="Speed"]')
-      select.value = '2'
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await app.click('[aria-label^="Speed"]')
+    const [button, menu] = await app.run(() =>
+      ['[aria-label^="Speed"]', '.menu'].map((s) =>
+        document.querySelector(s).getBoundingClientRect().toJSON()
+      )
+    )
+    assert.ok(Math.abs(menu.left - button.left) < 2 && menu.bottom <= button.top, 'the menu is at its button')
+    await app.choose('2×')
     await open('b')
     await until((s) => s.name === 'b.wav' && s.plays && s.time > 2, 'the first round')
     for (let i = 0; i < 2; i++) {

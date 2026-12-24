@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clip;
 mod commands;
+mod drawings;
+mod hdr;
 mod media;
 mod player;
 #[cfg(windows)]
@@ -9,6 +12,7 @@ mod state;
 #[cfg(target_os = "linux")]
 mod stream;
 mod updates;
+mod waves;
 
 use anyhow::{ensure, Context, Result};
 use commands::plural;
@@ -72,30 +76,43 @@ fn main() {
             commands::open_workspace,
             commands::pick_folder,
             commands::go,
+            commands::include,
+            commands::has_file,
             commands::selection_tags,
             commands::rows,
+            commands::rows_on_screen,
             commands::set_filter,
             commands::count_with_tag,
             commands::set_bookmark,
             commands::history,
             commands::clear_history,
             commands::read_text,
+            commands::layers,
             commands::open_file,
             commands::apply,
             commands::change_tag,
             commands::undoable,
             commands::undo,
             commands::return_file,
+            commands::save,
+            commands::save_every,
+            commands::count_selected,
+            commands::deliver,
+            commands::show_in_folder,
+            commands::copy,
+            commands::copy_text,
             commands::auto_tag,
             commands::cancel,
             commands::edit_list,
             commands::lists,
             commands::add_list,
+            commands::duplicate_list,
             commands::delete_list,
             commands::import_lists,
             commands::play,
             commands::player_bounds,
             commands::player_set,
+            commands::waves,
             commands::stop_player,
             commands::maximize_button,
             updates::check_update,
@@ -221,6 +238,8 @@ fn start(app: &AppHandle, own_data: Option<&Path>, folder: Option<&Path>) -> Res
             center(&window)?;
         }
         snap::create(app)?;
+        // Videos are below the web view. What it leaves out shows the window's own colour otherwise.
+        window.as_ref().set_background_color(Some(Color(0, 0, 0, 0)))?;
     }
     let app = app.clone();
     window.clone().on_window_event(move |event| {

@@ -1,10 +1,12 @@
 /** The commands and events of the app's core. Mirrors `src-tauri/src/commands.rs`. */
 
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
 export type Viewer = 'picture' | 'player' | 'pdf' | 'text' | 'details'
+/** What kind of picture it is. Drawings have no pixels, and those with layers are from Photoshop. */
+export type Nature = 'plain' | 'photo' | 'drawing' | 'animation' | 'layers'
 
 export interface Workspace {
   id: number
@@ -40,11 +42,14 @@ export interface Row {
   path: string
   kind: Kind
   viewer: Viewer
+  nature: Nature
   tagged: boolean
   moved: boolean
   bookmarked: boolean
   seen: boolean
   selected: boolean
+  /** Made here and not looked at yet. */
+  new: boolean
 }
 
 export interface FileInfo extends Row {
@@ -54,6 +59,28 @@ export interface FileInfo extends Row {
   /** Where the file was before it was moved. */
   movedFrom: string | null
 }
+
+/** A layer of a Photoshop file. */
+export interface LayerRow {
+  name: string
+  what: 'group' | 'picture' | 'adjustment'
+  visible: boolean
+  /** From 0 to 255. */
+  opacity: number
+  clipped: boolean
+  /** What cannot be drawn like Photoshop does. */
+  inexact: string | null
+  group: number | null
+}
+
+export interface LayerList {
+  /** From the bottom to the top. A group comes after the layers in it. */
+  rows: LayerRow[]
+  /** Whether Photoshop saved the finished picture too. */
+  finished: boolean
+}
+
+export type Size = [width: number, height: number]
 
 export interface TagCounts {
   total: number
@@ -83,7 +110,8 @@ export interface Library {
 
 export interface Filter {
   text: string
-  kind: Kind | null
+  /** All of them if there are none here. */
+  kinds: readonly Kind[]
   tagged: boolean | null
   bookmarked: boolean
   tag: string | null
@@ -94,6 +122,7 @@ export type Target =
   | { to: 'step'; by: number }
   | { to: 'at' | 'toggle' | 'range'; position: number }
   | { to: 'bookmark'; forward: boolean }
+  | { to: 'file'; path: string }
 
 /** One value for each kind of history. */
 export type History<T> = Record<'viewed' | 'moved' | 'changes' | 'bookmarks', T>
@@ -118,7 +147,6 @@ export interface Questions {
 
 export interface Summary {
   label: string
-  canUndo: boolean
   failed: number
   errors: string[]
   untaggable: number
@@ -128,18 +156,23 @@ export interface Summary {
 
 export type Changed = { state: 'ask'; questions: Questions } | ({ state: 'done' } & Summary)
 
+/** A group with its tags as they are written in a text, or the tags without a group. */
+export interface Section {
+  group: string | null
+  tags: string[]
+}
+
 export type ListEdit =
   | { do: 'read' }
   | { do: 'rename' | 'addGroup'; name: string }
   | { do: 'addTags'; names: string[]; group: number | null }
   | { do: 'deleteTags'; ids: number[] }
-  | { do: 'restoreTags'; tags: Tag[]; order: number[] }
   | { do: 'renameTag' | 'renameGroup'; id: number; name: string }
   | { do: 'lockTags'; ids: number[]; locked: boolean }
   | { do: 'moveTags'; ids: number[]; group: number | null; before: number | null }
   | { do: 'deleteGroup'; id: number }
-  | { do: 'restoreGroup'; group: Named; before: number | null; tags: number[] }
   | { do: 'moveGroup'; id: number; before: number | null }
+  | { do: 'rewrite'; sections: Section[] }
 
 export interface Boot {
   version: string
@@ -150,6 +183,8 @@ export interface Boot {
   lists: Named[]
   messages: string[]
   player: boolean
+  /** Whether parts of video and sound can be saved. */
+  clips: boolean
   /** Where the web view has to get video and sound from, if not from `media:`. */
   stream: string | null
   updates: boolean
@@ -170,7 +205,97 @@ export interface Update {
 export interface Job {
   label: string
   done: number
+  /** Is 0 until it is known. */
   total: number
+  /** The numbers are hundredths of one file, not files. */
+  percent: boolean
+}
+
+/** The part of a picture that is wanted, and its size. */
+export interface Cut {
+  /** What is cut out, from a picture `of` this size. */
+  area: { at: Size; size: Size; of: Size } | null
+  /** How many pixels the longer side gets. Only a drawing can get more than it has. */
+  longest: number | null
+  /** How many it gets at most, also for a drawing. */
+  limit?: number | null
+}
+
+/** How a file is seen, and which part of it. */
+export interface Seen extends Cut {
+  /** For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture. */
+  looks: readonly number[] | null
+  /** For the picture of a video at this time. */
+  at?: number
+  /** For a document. */
+  page?: Page
+}
+
+/** A page of a document, and how many pixels an inch of it gets. */
+export interface Page {
+  number: number
+  dpi: number
+}
+
+export type Format = 'png' | 'jpg' | 'webp'
+
+export interface Picture extends Seen {
+  format: Format
+  /** For a JPG, up to 100. */
+  quality: number
+}
+
+export type ClipFormat = 'mp4' | 'gif' | 'm4a' | 'mp3' | 'wav'
+
+/** A part of a video or sound. */
+export interface Clip {
+  format: ClipFormat
+  /** In seconds. Without them, it is all of the file. */
+  start: number | null
+  end: number | null
+  /** How many pixels the longer side of a GIF gets at most. */
+  longest: number
+}
+
+/** Is added to the name of the file, or is all of the new name. */
+export type Name = { added: string } | { whole: string }
+
+/** A new file to be made from another one. `pages` of a PDF become one of their own. */
+export type Wanted = { name: Name } & (
+  ({ kind: 'picture' } & Picture) | { kind: 'pages'; pages: readonly number[] } | ({ kind: 'clip' } & Clip)
+)
+
+/** What becomes of the selected files, by what they are. */
+export interface Every {
+  picture: Wanted | null
+  video: Wanted | null
+  sound: Wanted | null
+  /** One picture of each page. */
+  document: { format: Format; quality: number; dpi: number } | null
+}
+
+export interface Pixels {
+  width: number
+  /** Four bytes for each pixel. */
+  pixels: Uint8Array
+}
+
+/** What of the selected files can be exported. */
+export interface Counted {
+  pictures: number
+  /** How many of the pictures are from Photoshop. */
+  layered: number
+  videos: number
+  sounds: number
+  documents: number
+}
+
+/** Where new files go. `exports` is a folder of this name in the opened one. */
+export type Place = 'beside' | 'exports' | { at: string }
+
+export interface Saved extends Summary {
+  /** The first new file. */
+  path: string | null
 }
 
 export interface Bounds {
@@ -186,8 +311,12 @@ export interface Playing {
   duration: number
   paused: boolean
   ended: boolean
+  /** How often it was told to pause, to play or to go somewhere. News with a lower number is older than that. */
+  asked: number
   /** Nothing is open, because the file is being moved or was let go of. */
   idle: boolean
+  /** Whether there is something to see, which is a video or a cover. `null` until that is known. */
+  picture: boolean | null
   width: number
   height: number
   error: string | null
@@ -195,6 +324,26 @@ export interface Playing {
 
 /** All but the first two stay as they are for the next file. */
 export type PlayerSetting = 'pause' | 'time' | 'volume' | 'muted' | 'loop' | 'speed'
+
+/** Numbers change when files come and go, so the path goes along to be sure. */
+const known = ({ id, path }: Row) => ({ id, path })
+
+/** What the app asks for while it saves or copies. */
+export type Ask = { id: number } & (
+  | { kind: 'svg'; address: string; cut: Cut }
+  | ({ kind: 'page'; path: string } & Page)
+  | { kind: 'pages'; path: string; pages: number[] }
+  | { kind: 'count'; path: string }
+)
+
+/** The answer: the picture, the file, how many pages there are, or why there is nothing. */
+export type Made = Pixels | Uint8Array | { count: number } | { error: string }
+
+export function deliver(id: number, made: Made) {
+  const headers: Record<string, string> = { id: String(id) }
+  if ('width' in made) headers.width = String(made.width)
+  return invoke<void>('deliver', 'pixels' in made ? made.pixels : made, { headers })
+}
 
 export const api = {
   boot: () => invoke<Boot>('boot'),
@@ -207,37 +356,61 @@ export const api = {
   pickFolder: () => invoke<string | null>('pick_folder'),
 
   go: (target: Target) => invoke<Focus>('go', { target }),
+  hasFile: (path: string) => invoke<boolean>('has_file', { path }),
+  /** `null` if the file was selected already. */
+  include: (position: number) => invoke<Focus | null>('include', { position }),
   selectionTags: () => invoke<TagCounts | null>('selection_tags'),
-  /** Pictures are made from the row at `visible` on. */
-  rows: (start: number, count: number, visible: number) => invoke<Row[]>('rows', { start, count, visible }),
+  rows: (start: number, count: number) => invoke<Row[]>('rows', { start, count }),
+  /** Says which rows are there. Their thumbnails are made first, beginning with the row at `visible`. */
+  rowsOnScreen: (start: number, count: number, visible: number) =>
+    invoke<void>('rows_on_screen', { start, count, visible }),
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
-  setBookmark: (id: number, on: boolean) => invoke<void>('set_bookmark', { id, on }),
+  setBookmark: (file: Row, on: boolean) => invoke<void>('set_bookmark', { file: known(file), on }),
   /** How much there is from the last `minutes`, or from all time. */
   history: (minutes: number | null) => invoke<History<number>>('history', { minutes }),
   clearHistory: (what: History<boolean>, minutes: number | null) =>
     invoke<void>('clear_history', { what, minutes }),
-  readText: (id: number) => invoke<[string, boolean]>('read_text', { id }),
-  openFile: (id: number, inFolder: boolean) => invoke<void>('open_file', { id, inFolder }),
+  readText: (file: Row) => invoke<[string, boolean]>('read_text', { file: known(file) }),
+  layers: (file: Row, screen: Size) => invoke<LayerList>('layers', { file: known(file), screen }),
+  openFile: (file: Row, inFolder: boolean) => invoke<void>('open_file', { file: known(file), inFolder }),
+
+  save: (file: Row, wanted: Wanted[], place: Place, ask: Channel<Ask>) =>
+    invoke<Saved>('save', { file: known(file), wanted, place, ask }),
+  /** Saves what `every` says for the selected files. */
+  saveEvery: (every: Every, place: Place, ask: Channel<Ask>) =>
+    invoke<Saved>('save_every', { every, place, ask }),
+  countSelected: () => invoke<Counted>('count_selected'),
+  copy: (file: Row, seen: Seen, ask: Channel<Ask>) => invoke<void>('copy', { file: known(file), seen, ask }),
+  copyText: (text: string) => invoke<void>('copy_text', { text }),
+  showInFolder: (path: string) => invoke<void>('show_in_folder', { path }),
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
-  undoable: () => invoke<string | null>('undoable'),
-  undo: () => invoke<{ label: string; errors: string[] }>('undo'),
-  returnFile: (id: number) => invoke<Summary>('return_file', { id }),
+  undoable: () => invoke<{ id: number; label: string } | null>('undoable'),
+  /** Also returns the tag list that something was put back into. */
+  undo: () => invoke<{ label: string; errors: string[]; part: string | null; list: number | null }>('undo'),
+  returnFile: (file: Row) => invoke<Summary>('return_file', { file: known(file) }),
   autoTag: () => invoke<Summary>('auto_tag'),
   cancel: () => invoke<void>('cancel'),
 
-  editList: (list: number, edit: ListEdit) => invoke<TagList>('edit_list', { list, edit }),
+  /** Returns how the list looks now, and what was done if that can be undone. */
+  editList: (list: number, edit: ListEdit) =>
+    invoke<{ list: TagList; label: string | null }>('edit_list', { list, edit }),
   lists: () => invoke<Named[]>('lists'),
   addList: (name: string) => invoke<number>('add_list', { name }),
+  /** Returns the copy. */
+  duplicateList: (list: number) => invoke<number>('duplicate_list', { list }),
   deleteList: (id: number) => invoke<void>('delete_list', { id }),
   importLists: () => invoke<number | null>('import_lists'),
 
-  play: (id: number) => invoke<void>('play', { id }),
+  play: (file: Row) => invoke<void>('play', { file: known(file) }),
   playerBounds: (bounds: Bounds | null) => invoke<void>('player_bounds', { bounds }),
   playerSet: (name: PlayerSetting, value: number | boolean) => invoke<void>('player_set', { name, value }),
   stopPlayer: () => invoke<void>('stop_player'),
+  /** Tells how loud each part is, from 0 to 255, and tells it again as more is known. */
+  waves: (file: Row, duration: number, tell: (levels: number[]) => void) =>
+    invoke<void>('waves', { file: known(file), duration, tell: new Channel(tell) }),
   maximizeButton: (bounds: Bounds) => invoke<void>('maximize_button', { bounds }),
 
   checkUpdate: () => invoke<Update | null>('check_update'),
@@ -248,8 +421,6 @@ interface Events {
   library: Library
   job: Job | null
   player: Playing
-  /** A click on the video, which is a window of its own above the interface. */
-  tap: null
   update: number
   /** What the mouse does on the maximize button, where only Windows can see it. */
   maximize: 'over' | 'out' | 'click'
@@ -266,5 +437,5 @@ export function boundsOf(node: Element): Bounds {
 }
 
 /** The address of a file (`file`) or of a picture of it. `src-tauri/src/media.rs` answers. */
-export const url = (path: string, as: 'file' | 'view' | 'quick' | 'part' | 'thumb') =>
+export const url = (path: string, as: 'file' | 'view' | 'quick' | 'part' | 'thumb' | 'layers' | 'layer') =>
   convertFileSrc(`${as}/${path}`, 'media')

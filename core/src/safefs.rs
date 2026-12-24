@@ -1,10 +1,12 @@
 //! File operations that never overwrite and never leave a half-written file behind.
 
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 /// Renames within one drive. Fails with `AlreadyExists` instead of replacing anything.
 #[cfg(windows)]
@@ -99,6 +101,56 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&partial);
     }
     written
+}
+
+/// A new file that is still being written. Until it is finished, it has another name, and nothing of it stays when
+/// something goes wrong.
+pub struct Draft {
+    path: PathBuf,
+}
+
+impl Draft {
+    pub fn beside(target: &Path) -> io::Result<Self> {
+        let path = temp_beside(target);
+        File::create_new(&path)?;
+        Ok(Draft { path })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Gives it its name, unless another file has that by now.
+    pub fn finish(self, target: &Path) -> io::Result<()> {
+        rename_new(&self.path, target)
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        // After it got its name, there is nothing left to remove.
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Tells whether a file is still the one that was written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Stamp {
+    size: u64,
+    modified: SystemTime,
+}
+
+impl Stamp {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let about = fs::metadata(path)?;
+        Ok(Stamp { size: about.len(), modified: about.modified()? })
+    }
+
+    pub fn fits(&self, path: &Path) -> bool {
+        // Some drives only keep the time to two seconds.
+        let near = |a: SystemTime, b: SystemTime| a.duration_since(b).unwrap_or_else(|e| e.duration()).as_secs() <= 2;
+        Stamp::of(path).is_ok_and(|now| now.size == self.size && near(now.modified, self.modified))
+    }
 }
 
 /// Whether two paths lead to the same folder. The same one can be written in many ways, for example through a

@@ -2,7 +2,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
   import { folderName, number, plural } from '../lib/format'
-  import { difference } from '../lib/tags'
+  import { difference, isReset } from '../lib/tags'
   import Icon from './Icon.svelte'
 
   const count = $derived(app.focus.selected || (app.focus.file ? 1 : 0))
@@ -53,10 +53,10 @@
     <Icon name="left" />
   </button>
   <button
-    class="button primary"
+    class="button primary large"
     id="tag"
     title="Save the tags and go to the next file (Enter)"
-    disabled={count === 0 || app.job !== null || (textFile && !moves)}
+    disabled={count === 0 || app.occupied || (textFile && !moves)}
     onclick={app.tag}
   >
     {count > 1 ? `Tag ${number(count)} files` : 'Tag'}
@@ -71,7 +71,12 @@
     <Icon name="right" />
   </button>
 </div>
-<div class="sum" aria-live="polite">{summary}</div>
+<div class="sum">
+  <span aria-live="polite">{summary}</span>
+  {#if !textFile && !isReset(app.choice, app.known, app.list?.tags ?? [])}
+    <button title="Back to the tags in the file" onclick={app.resetTags}>Reset</button>
+  {/if}
+</div>
 
 <style>
   .destination {
@@ -118,17 +123,17 @@
   .switch[aria-checked='true']::after {
     translate: 12px;
   }
+  .sum button {
+    margin-left: 4px;
+    color: var(--blue);
+    font-weight: 600;
+  }
   .go {
     display: grid;
     grid-template-columns: 38px 1fr 38px;
     gap: 6px;
   }
   .go .button {
-    height: 38px;
     padding: 0;
-    outline-offset: 2px;
-  }
-  .go .primary {
-    font-size: 14px;
   }
 </style>

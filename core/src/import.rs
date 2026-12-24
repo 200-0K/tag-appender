@@ -137,10 +137,7 @@ pub fn list(store: &mut Store, file: &Path) -> Result<i64> {
         plain => OldList { tags: tagfile::split(plain).into_iter().map(OldTag::Name).collect(), groups: vec![] },
     };
 
-    let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let used: Vec<String> = store.lists()?.into_iter().map(|l| l.name).collect();
-    let name =
-        std::iter::once(stem.clone()).chain((2..).map(|n| format!("{stem} ({n})"))).find(|n| !used.contains(n)).unwrap_or(stem);
+    let name = store.free_list_name(&file.file_stem().unwrap_or_default().to_string_lossy())?;
     let id = store.add_list(&name)?;
     let mut groups = HashMap::new();
     for group in old.groups {

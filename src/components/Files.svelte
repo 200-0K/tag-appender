@@ -1,16 +1,20 @@
-<!-- Shows any number of files as rows or tiles. Only the visible ones exist, read from the core as needed. -->
+<!--
+  Shows any number of files as rows or tiles. Only the visible ones exist. Many more are known on both sides of them, so
+  scrolling does not have to wait for the core.
+-->
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import { api, type Row } from '../lib/api'
   import { app } from '../lib/app.svelte'
-  import { Scale } from '../lib/scroll'
+  import { missing, nearest, Scale, type Part } from '../lib/scroll'
 
   interface Props {
     /** Narrowest width of a tile. Leave it out for a single column. */
     tile?: number
     height: (columnWidth: number) => number
     label: string
-    item: Snippet<[Row, number]>
+    /** Gets the file, its position, and whether it only flies by. */
+    item: Snippet<[Row, number, boolean]>
     columns?: number
   }
   let { tile, height, label, item, columns = $bindable(1) }: Props = $props()
@@ -26,8 +30,9 @@
   let top = $state(0)
   /** Where the scroll bar is, which differs from `top` in a very long list. */
   let bar = $state(0)
-  let files = $state.raw<Row[]>([])
-  let first = $state(0)
+  let known = $state.raw<Part<Row>>({ first: 0, rows: [] })
+  /** Too fast to see any pictures, so it is not worth making them. */
+  let hurried = $state(false)
 
   const count = $derived(app.library.shown)
   const across = $derived(tile ? Math.max(1, Math.floor((width - 2 * PADDING) / tile)) : 1)
@@ -36,21 +41,43 @@
   const visible = $derived(Math.floor(top / rowHeight) * across)
   const from = $derived(Math.max(0, visible - SPARE * across))
   const wanted = $derived((Math.ceil(view / rowHeight) + 2 * SPARE + 1) * across)
+  const files = $derived(nearest(known, from, wanted, count, across))
+  const tall = $derived(Math.ceil(files.rows.length / across) * rowHeight + 2 * PADDING)
+  /** Where it ends up by itself, as long as it does not have to stick to the edge. */
+  const place = $derived(Math.floor(files.first / across) * rowHeight - top + bar)
 
   $effect(() => {
     columns = across
   })
 
-  let asked = 0
+  let reading = false
+  let version = -1
+  let last = ''
+  /** Reads one part after the other until enough is known. Each one counts, even if the list has moved on. */
+  async function read() {
+    if (reading) return
+    reading = true
+    try {
+      while (view) {
+        const next = missing(version === app.version ? known : { first: 0, rows: [] }, from, wanted, count)
+        // The list may have just become shorter, which is not known here yet. Asking again would not help.
+        if (!next || last === (last = `${next} ${app.version}`)) break
+        const newest = app.version
+        known = { first: next[0], rows: await api.rows(...next) }
+        version = newest
+      }
+    } finally {
+      reading = false
+    }
+  }
+  $effect(() => {
+    void [app.version, from, wanted, count, view]
+    untrack(read)
+  })
+
   $effect(() => {
     void app.version
-    const [start, amount, request] = [from, wanted, ++asked]
-    if (!view) return
-    api.rows(start, amount, visible).then((rows) => {
-      if (request !== asked) return
-      files = rows
-      first = start
-    })
+    if (!hurried) api.rowsOnScreen(from, wanted, visible)
   })
 
   /**
@@ -60,7 +87,8 @@
   const key = (file: Row) => (file.path.includes('\uFFFD') ? file.id : file.path)
 
   let settle = 0
-  $effect(() => () => clearTimeout(settle))
+  let rest = 0
+  $effect(() => () => [settle, rest].forEach(clearTimeout))
   function scrolled() {
     // The browser may report the last movement after the list has gone.
     if (!box) return
@@ -72,6 +100,9 @@
       Math.min(scale.end, Math.abs(by) <= view * 1.5 && scale.shortened ? top + by : scale.toFull(now))
     )
     bar = now
+    if (Math.abs(by) > view / 5) hurried = true
+    clearTimeout(rest)
+    if (hurried) rest = setTimeout(() => (hurried = false), 80)
     clearTimeout(settle)
     if (scale.shortened) settle = setTimeout(() => scrollTo(top), 160)
   }
@@ -90,10 +121,18 @@
     const key = `${position} ${across} ${app.focus.file?.path}`
     if (position === null || !view || key === shown) return
     shown = key
-    const y = Math.floor(position / across) * rowHeight + PADDING
-    if (y < top) scrollTo(y - PADDING)
-    else if (y + rowHeight > top + view) scrollTo(y + rowHeight + PADDING - view)
+    // The size may have been measured only just now. Until the page has the height that follows from it, it cannot
+    // scroll that far.
+    tick().then(() => reveal(position))
   })
+
+  function reveal(position: number) {
+    const y = Math.floor(position / across) * rowHeight + PADDING
+    const [above, below] = [top - y, y + rowHeight - top - view]
+    if (above <= 0 && below <= 0) return
+    if (Math.max(above, below) > view) scrollTo(y - (view - rowHeight) / 2)
+    else scrollTo(above > 0 ? y - PADDING : y + rowHeight + PADDING - view)
+  }
 </script>
 
 <div
@@ -108,14 +147,16 @@
   onscroll={scrolled}
 >
   <div style:height="{scale.height}px">
+    <!-- Not a margin of the window, because that would keep it from sticking to the lower edge. -->
+    <div style:height="{Math.max(0, Math.min(place, scale.height - tall))}px"></div>
     <div
       class="window"
-      style:transform="translateY({Math.floor(first / across) * rowHeight + PADDING - top + bar}px)"
+      style:inset-block="{Math.min(0, view - tall)}px"
       style:grid-template-columns="repeat({across}, minmax(0, 1fr))"
       style:grid-auto-rows="{rowHeight}px"
     >
-      {#each files as file, i (key(file))}
-        {@render item(file, first + i)}
+      {#each files.rows as file, i (key(file))}
+        {@render item(file, files.first + i, hurried)}
       {/each}
     </div>
   </div>
@@ -132,10 +173,14 @@
     outline: 0;
   }
   .files > div {
-    overflow: hidden;
+    /* Not `hidden`, because the window would stick to this box then. */
+    overflow: clip;
   }
+  /* It is taller than the view, and sticks to it with its far edge. So it never leaves the view empty, even if the web
+     view scrolls faster than this can follow. */
   .window {
+    position: sticky;
     display: grid;
-    padding: 0 6px;
+    padding: 6px;
   }
 </style>

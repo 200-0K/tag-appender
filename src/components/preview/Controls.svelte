@@ -1,11 +1,17 @@
 <!-- Everything around a playing video or sound, whichever player does the playing. -->
 <script lang="ts">
-  import type { Snippet } from 'svelte'
+  import { untrack, type Snippet } from 'svelte'
   import type { FileInfo, PlayerSetting, Playing } from '../../lib/api'
   import { app } from '../../lib/app.svelte'
+  import { exporting } from '../../lib/exporting.svelte'
   import { clock } from '../../lib/format'
   import { keyName } from '../../lib/keys'
+  import { exact } from '../../lib/time'
   import Icon from '../Icon.svelte'
+  import Select from '../Select.svelte'
+  import Slider from '../Slider.svelte'
+  import Crop from './Crop.svelte'
+  import Timeline from './Timeline.svelte'
 
   interface Props {
     file: FileInfo
@@ -26,11 +32,59 @@
   const muted = $derived(app.settings.muted === true)
   const loop = $derived(app.settings.loop === true)
 
-  export function toggle() {
-    if (!now) return
-    if (now.ended) set('time', 0)
-    set('pause', playing)
+  /** The part to export. Playing stops at its end, so that one hears and sees what one gets. */
+  const part = $derived(exporting.isTrimming && exporting.path === file.path ? exporting.part : null)
+  const inPart = $derived(part !== null && time >= part.start && time <= part.end)
+  /** Whoever goes behind the part looks for a better end, so it does not stop there. */
+  let isBehind = false
+
+  function goTo(time: number) {
+    isBehind = part !== null && time > part.end
+    set('time', time)
   }
+
+  const restart = () => goTo(part?.start ?? 0)
+
+  function toggle() {
+    if (!now || cropping) return
+    const pause = playing
+    if (now.ended || (part && Math.abs(time - part.end) < 0.05)) restart()
+    set('pause', pause)
+  }
+
+  $effect(() => {
+    if (!part || !playing || isBehind || time < part.end) return
+    if (loop) restart()
+    else cut(part.end)
+  })
+
+  function cut(time: number) {
+    if (playing) set('pause', true)
+    goTo(time)
+  }
+  exporting.cut = cut
+
+  // A menu is about what one sees when it opens, so the video waits for as long as that takes.
+  let waiting = false
+  const menu = $derived(app.menu?.file.path === file.path)
+  $effect(() => {
+    if (menu) {
+      if (!untrack(() => playing)) return
+      waiting = true
+      set('pause', true)
+    } else if (waiting) {
+      waiting = false
+      app.done().then(() => exporting.open || set('pause', false))
+    }
+  })
+
+  let [width, height] = $state([0, 0])
+  const size = $derived(exporting.path === file.path && exporting.isStill ? exporting.size : null)
+  /** One chooses a part of a picture that stands still. */
+  const cropping = $derived(size !== null && exporting.area !== null)
+  $effect(() => {
+    if (cropping && playing) set('pause', true)
+  })
 
   /** Changes something that also counts for the next file. */
   function keep(name: PlayerSetting, value: number | boolean) {
@@ -44,13 +98,12 @@
   }
 
   function skip(seconds: number) {
-    if (now?.duration) set('time', Math.min(Math.max(time + seconds, 0), now.duration))
+    if (now?.duration) goTo(Math.min(Math.max(time + seconds, 0), now.duration))
   }
 
   function key(e: KeyboardEvent) {
     const target = e.target as HTMLElement
-    if (app.overlays || e.ctrlKey || e.metaKey || e.altKey || target.matches('input, select, textarea'))
-      return
+    if (app.overlays || e.ctrlKey || e.metaKey || e.altKey || target.matches('input, textarea')) return
     const keys: Record<string, () => void> = {
       ' ': toggle,
       r: () => keep('loop', !loop),
@@ -69,66 +122,66 @@
 
 <div class="player">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="screen" onclick={toggle}>
-    {#if file.kind === 'audio' || now?.width === 0}<span class="mute">
+  <div class="screen" onclick={toggle} bind:clientWidth={width} bind:clientHeight={height}>
+    {@render children?.()}
+    {#if !(now?.picture ?? file.kind === 'video')}<span class="mute">
         <Icon name="audio" size={72} weight={1.25} />
       </span>{/if}
-    {@render children?.()}
+    {#if cropping}<Crop area={exporting.area!} of={size!} place={[width, height]} enlarged />{/if}
   </div>
-  <div class="controls numbers">
-    <button class="icon-button" onclick={toggle} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
-      <Icon name={playing ? 'pause' : 'play'} />
-    </button>
-    <span>{clock(time)}</span>
-    <input
-      class="timeline"
-      type="range"
-      aria-label="Position"
-      title="Back and forward 5 seconds with Shift+← →"
-      min="0"
-      max={now?.duration || 1}
-      step="any"
-      value={time}
-      oninput={(e) => set('time', (held = e.currentTarget.valueAsNumber))}
-      onchange={() => (held = null)}
+  <div class="below">
+    <Timeline
+      {file}
+      {time}
+      duration={now?.duration ?? 0}
+      {part}
+      seek={(time) => goTo((held = time))}
+      release={() => (held = null)}
     />
-    <span class="mute length">{clock(now?.duration ?? 0)}</span>
-    <button
-      class={['icon-button', 'loop', { on: loop }]}
-      onclick={() => keep('loop', !loop)}
-      title="Loop (R)"
-      aria-pressed={loop}
-    >
-      <Icon name="loop" />
-    </button>
-    <select
-      aria-label="Speed"
-      title="Speed"
-      value={Number(app.settings.speed ?? 1)}
-      onchange={(e) => {
-        keep('speed', Number(e.currentTarget.value))
-        // The keyboard goes back to the player.
-        e.currentTarget.blur()
-      }}
-    >
-      {#each SPEEDS as speed (speed)}<option value={speed}>{speed}×</option>{/each}
-    </select>
-    <button
-      class="icon-button"
-      onclick={() => keep('muted', !muted)}
-      title={muted ? 'Sound on (M)' : 'Sound off (M)'}
-    >
-      <Icon name={muted ? 'muted' : 'volume'} />
-    </button>
-    <input
-      class="volume"
-      type="range"
-      aria-label="Volume"
-      min="0"
-      max="100"
-      value={muted ? 0 : Number(app.settings.volume ?? 100)}
-      oninput={(e) => setVolume(e.currentTarget.valueAsNumber)}
-    />
+    <div class="controls numbers">
+      <button
+        class="icon-button"
+        onclick={toggle}
+        disabled={cropping}
+        title={playing ? 'Pause (Space)' : 'Play (Space)'}
+      >
+        <Icon name={playing ? 'pause' : 'play'} />
+      </button>
+      <span>
+        {exporting.open ? exact(time, 1) : clock(time)}
+        <span class="mute">of {clock(now?.duration ?? 0)}</span>
+      </span>
+      <span class="mute ellipsis hint">
+        {inPart && exporting.isTrimmed ? 'Plays only the chosen part' : ''}
+      </span>
+      <button
+        class={['icon-button', 'loop', { on: loop }]}
+        onclick={() => keep('loop', !loop)}
+        title="Loop (R)"
+        aria-pressed={loop}
+      >
+        <Icon name="loop" />
+      </button>
+      <div class="speed">
+        <Select
+          label="Speed"
+          title="Speed"
+          options={SPEEDS.map((speed) => [speed, `${speed}×`] as const)}
+          value={Number(app.settings.speed ?? 1)}
+          choose={(speed) => keep('speed', speed)}
+        />
+      </div>
+      <button
+        class="icon-button"
+        onclick={() => keep('muted', !muted)}
+        title={muted ? 'Sound on (M)' : 'Sound off (M)'}
+      >
+        <Icon name={muted ? 'muted' : 'volume'} />
+      </button>
+      <div class="volume">
+        <Slider label="Volume" value={muted ? 0 : Number(app.settings.volume ?? 100)} change={setVolume} />
+      </div>
+    </div>
   </div>
 </div>
 
@@ -141,6 +194,7 @@
     container-type: inline-size;
   }
   .screen {
+    position: relative;
     display: grid;
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
@@ -149,40 +203,31 @@
   .screen > :global(*) {
     grid-area: 1 / 1;
   }
+  .below {
+    display: grid;
+    row-gap: 10px;
+    min-width: 0;
+    padding-top: 10px;
+    background: var(--bg);
+  }
   .controls {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding-top: 8px;
+    white-space: nowrap;
   }
-  input {
+  .hint {
     flex: 1;
-    min-width: 0;
-    accent-color: var(--blue);
+    text-align: right;
   }
-  select {
+  .speed {
     flex: none;
     width: 74px;
-    height: 30px;
-    padding: 0 8px;
   }
   .volume {
     flex: none;
+    display: grid;
     width: 90px;
-  }
-  /* In a small window, the timeline gets its own row. */
-  @container (width < 500px) {
-    .controls {
-      flex-wrap: wrap;
-      row-gap: 4px;
-    }
-    .timeline {
-      order: -1;
-      flex-basis: 100%;
-    }
-    .loop {
-      margin-left: auto;
-    }
   }
   @container (width < 380px) {
     .volume {
