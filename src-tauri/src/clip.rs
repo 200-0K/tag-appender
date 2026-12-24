@@ -1,12 +1,18 @@
 //! Makes new files from parts of video and sound. This is done by a mpv of its own, which writes instead of playing.
+//! Only the MP3 is made here.
 
 use crate::player::reachable;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use mp3lame_encoder::{
+    max_required_buffer_size, Bitrate, BuildError, Builder, EncodeError, FlushGap, InterleavedPcm, MonoPcm, Quality,
+};
 use serde::Deserialize;
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,11 +58,29 @@ const H264: &[&str] = if cfg!(windows) {
 } else {
     &["--ovc=libx264", "--ovcopts-add=preset=fast,crf=19"]
 };
-const MP3: &str = if cfg!(windows) { "--oac=mp3_mf" } else { "--oac=libmp3lame" };
+/// Samples for each second of an MP3.
+const RATE: u32 = 44_100;
 
 /// What a video has to be for the encoder of Windows: at most this many pixels, and an even number on each side.
 const FITTING: &str = "scale=w='2*trunc(iw*min(1,min(4096/max(iw,ih),2304/min(iw,ih)))/2)'\
                        :h='2*trunc(ih*min(1,min(4096/max(iw,ih),2304/min(iw,ih)))/2)':flags=bicubic";
+
+/// A file that is removed in the end.
+pub struct Temporary(pub PathBuf);
+
+impl Temporary {
+    pub fn new(extension: &str) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let name = format!("tag-appender-{}-{}.{extension}", std::process::id(), COUNT.fetch_add(1, Relaxed));
+        Self(std::env::temp_dir().join(name))
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 /// A mpv that does one thing and ends. It ends early when this is dropped, or when the app ends.
 pub struct Task {
@@ -95,6 +119,12 @@ pub fn command(mpv: &Path) -> Command {
 /// Writes a clip into a file that is there already. `progress` gets the share that is done and can end it.
 pub fn save(mpv: &Path, file: &Path, clip: &Clip, to: &Path, progress: &dyn Fn(f64) -> Result<()>) -> Result<()> {
     ensure!(clip.start.zip(clip.end).is_none_or(|(start, end)| end > start), "The end has to come after the start.");
+    if clip.format == Format::Mp3 {
+        // mpv cannot use the encoder of Windows, and does not come with another one.
+        let sound = Temporary::new("wav");
+        write(mpv, file, clip, &sound.0, &|share| progress(share * 0.2), None)?;
+        return encode(&sound.0, to, &|share| progress(0.2 + share * 0.8));
+    }
     match write(mpv, file, clip, to, progress, None)? {
         None => Ok(()),
         // HDR. Without this note, it would look dull in the new file.
@@ -144,13 +174,12 @@ fn write(
             command.arg(output("--o=")).args(["--of=ipod", "--ofopts=movflags=+faststart", "--no-video"]);
             command.args(["--oac=aac", "--oacopts=b=192k", "--audio-channels=stereo,mono"]);
         }
-        Format::Mp3 => {
-            command.arg(output("--o=")).args(["--of=mp3", MP3, "--oacopts=b=192k", "--no-video"]);
-            command.args(["--audio-channels=stereo,mono", "--audio-samplerate=44100"]);
-        }
-        // The encoder would fill up the last block with silence. This way, it ends where it should.
-        Format::Wav => {
+        // An encoder would fill up the last block with silence. This way, it ends where it should.
+        Format::Wav | Format::Mp3 => {
             command.arg(output("--ao-pcm-file=")).args(["--ao=pcm", "--audio-format=s16", "--vo=null", "--no-video"]);
+            if format == Format::Mp3 {
+                command.args(["--audio-channels=stereo,mono", &format!("--audio-samplerate={RATE}")]);
+            }
         }
     }
     command.arg("--").arg(reachable(file));
@@ -193,6 +222,57 @@ fn write(
     }
 }
 
+/// Makes an MP3 out of a WAV of 16 bits.
+fn encode(wav: &Path, to: &Path, progress: &dyn Fn(f64) -> Result<()>) -> Result<()> {
+    let mut from = BufReader::new(File::open(wav)?);
+    let all = wav.metadata()?.len() as f64;
+    let mut header = [0; 128];
+    from.read_exact(&mut header).context("There is no sound in it.")?;
+    let channels = header[22];
+    let start = header.windows(4).position(|w| w == b"data").context("The sound cannot be read.")? as u64 + 8;
+    from.seek(SeekFrom::Start(start))?;
+
+    let failed = |e: BuildError| anyhow!("The sound cannot be saved: {e}");
+    let mut encoder = Builder::new().context("There is not enough memory.")?;
+    encoder.set_num_channels(channels).map_err(failed)?;
+    encoder.set_sample_rate(RATE).map_err(failed)?;
+    encoder.set_brate(Bitrate::Kbps192).map_err(failed)?;
+    encoder.set_quality(Quality::Good).map_err(failed)?;
+    // This says how much silence the format adds at both ends, so that players leave it out.
+    encoder.set_to_write_vbr_tag(true).map_err(failed)?;
+    let mut encoder = encoder.build().map_err(failed)?;
+
+    let mut to = File::options().write(true).truncate(true).open(to)?;
+    let (mut done, mut out) = (start, vec![]);
+    let failed = |e: EncodeError| anyhow!("The sound cannot be saved: {e}");
+    loop {
+        let mut bytes = vec![];
+        from.by_ref().take(1 << 18).read_to_end(&mut bytes)?;
+        let samples: Vec<i16> = bytes.as_chunks().0.iter().map(|v| i16::from_le_bytes(*v)).collect();
+        out.clear();
+        out.reserve(max_required_buffer_size(samples.len()));
+        match channels {
+            _ if samples.is_empty() => encoder.flush_to_vec::<FlushGap>(&mut out),
+            1 => encoder.encode_to_vec(MonoPcm(&samples), &mut out),
+            _ => encoder.encode_to_vec(InterleavedPcm(&samples), &mut out),
+        }
+        .map_err(failed)?;
+        to.write_all(&out)?;
+        if samples.is_empty() {
+            break;
+        }
+        done += bytes.len() as u64;
+        progress(done as f64 / all)?;
+    }
+    out.clear();
+    out.reserve(encoder.lame_tag_size());
+    if encoder.lame_tag_encode_to_vec(&mut out).is_some() {
+        to.rewind()?;
+        to.write_all(&out)?;
+    }
+    Ok(())
+}
+
 /// The numbers for how HDR stores brightness and colours.
 fn hdr(gamma: &str, primaries: &str) -> Option<String> {
     let gamma = match gamma {
@@ -226,7 +306,6 @@ pub fn frame(mpv: &Path, file: &Path, at: f64) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::path::PathBuf;
 
     #[test]
     fn hdr_is_noted() {
@@ -267,7 +346,10 @@ mod tests {
             assert!(share > 0.5, "{share}");
         }
         assert_eq!(&make("old.avi", clip(Format::M4a, None, None)).unwrap().0[4..8], b"ftyp");
-        assert!(make("old.avi", clip(Format::Mp3, None, None)).unwrap().0.len() > 10_000);
+        let (mp3, share) = make("old.avi", clip(Format::Mp3, None, None)).unwrap();
+        assert!(mp3.len() > 70_000, "{}", mp3.len());
+        assert_eq!((&mp3[..2], share), (&[0xff, 0xfb][..], 1.0));
+        assert!(mp3[..60].windows(4).any(|w| w == b"Info"), "{:?}", &mp3[..60]);
         // No silence at the start or the end.
         let (wav, _) = make("old.avi", clip(Format::Wav, Some(0.25), Some(1.0))).unwrap();
         let number = |at: usize| u32::from_le_bytes(wav[at..at + 4].try_into().unwrap());

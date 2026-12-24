@@ -106,4 +106,4 @@ To try a version before that, open the run of its commit under *Actions* and dow
 
 ## License
 
-[GPL-3.0](LICENSE). The Windows version comes with [mpv](https://mpv.io), which plays video and sound. Icons are from [Tabler](https://tabler.io/icons).
+[GPL-3.0](LICENSE). The Windows version comes with [mpv](https://mpv.io), which plays video and sound. MP3 files are made with [LAME](https://lame.sourceforge.io). Icons are from [Tabler](https://tabler.io/icons).

@@ -1,6 +1,6 @@
 //! How loud the sound of a file is over time, for the timeline.
 
-use crate::clip::{command, Task};
+use crate::clip::{command, Task, Temporary};
 use crate::player::reachable;
 use anyhow::{bail, Context, Result};
 use std::fs::{self, File};
@@ -30,15 +30,6 @@ pub struct Waves(Mutex<Option<Listening>>);
 struct Listening {
     path: PathBuf,
     task: Task,
-}
-
-/// Files for mpv, which are removed in the end.
-struct Temporary(PathBuf);
-
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 impl Waves {
@@ -73,10 +64,7 @@ impl Waves {
         with_picture: bool,
         tell: &impl Fn(Vec<u8>),
     ) -> Result<bool> {
-        let name = format!("tag-appender-{}-{:?}", std::process::id(), Instant::now());
-        let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-        let sound = Temporary(std::env::temp_dir().join(format!("{name}.pcm")));
-        let list = Temporary(std::env::temp_dir().join(format!("{name}.edl")));
+        let (sound, list) = (Temporary::new("pcm"), Temporary::new("edl"));
         File::create(&sound.0)?;
         if !all {
             fs::write(&list.0, parts(&reachable(path).to_string_lossy(), duration))?;
