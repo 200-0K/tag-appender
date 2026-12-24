@@ -53,7 +53,9 @@ impl Waves {
     /// Tells how loud each part is, from 0 to 255, and tells it again as it hears more. Ends early when another file is
     /// wanted.
     pub fn listen(&self, mpv: &Path, path: &Path, duration: f64, tell: impl Fn(Vec<u8>)) -> Result<()> {
-        let all = duration <= LONG && path.metadata()?.len() <= LARGE;
+        // The parts of a short file would be all of it.
+        let is_short = duration <= COUNT as f64 * PART;
+        let all = is_short || (duration <= LONG && path.metadata()?.len() <= LARGE);
         if !self.hear(mpv, path, duration, all, false, &tell)? {
             // In some MKV files, mpv does not find its way without the picture.
             self.hear(mpv, path, duration, all, true, &tell)?;
@@ -76,9 +78,8 @@ impl Waves {
         let sound = Temporary(std::env::temp_dir().join(format!("{name}.pcm")));
         let list = Temporary(std::env::temp_dir().join(format!("{name}.edl")));
         File::create(&sound.0)?;
-        let part = PART.min(duration / COUNT as f64);
         if !all {
-            fs::write(&list.0, parts(&reachable(path).to_string_lossy(), duration, part))?;
+            fs::write(&list.0, parts(&reachable(path).to_string_lossy(), duration))?;
         }
         let mut command = command(mpv);
         command.args(["--no-terminal", "--vo=null", "--ao=pcm", "--ao-pcm-waveheader=no", "--untimed"]);
@@ -88,6 +89,8 @@ impl Waves {
         command.arg(to);
         if with_picture {
             command.args(["--audio-display=no", "--vd-lavc-skipframe=nonkey", "--hwdec=auto-copy"]);
+            // Otherwise, the sound before the first picture is left out, and everything after it moves.
+            command.arg("--initial-audio-sync=no");
         } else {
             command.arg("--no-video");
         }
@@ -103,7 +106,7 @@ impl Waves {
             *now = Some(Listening { path: path.to_owned(), task });
             id
         };
-        let (part, start) = if all { (duration / COUNT as f64, 0.0) } else { (part, START) };
+        let (part, start) = if all { (duration / COUNT as f64, 0.0) } else { (PART, START) };
         let mut heard = Heard { part, start, ..Default::default() };
         let mut from = File::open(&sound.0).context("The sound is gone")?;
         loop {
@@ -138,11 +141,11 @@ impl Waves {
 }
 
 /// A list of short parts from all over a file, which mpv plays like one file.
-fn parts(path: &str, duration: f64, part: f64) -> String {
+fn parts(path: &str, duration: f64) -> String {
     let mut list = String::from("# mpv EDL v0\n");
     for at in 0..COUNT {
-        let start = duration * (at as f64 + 0.5) / COUNT as f64 - part / 2.0;
-        list += &format!("%{}%{path},start={start:.4},length={part:.4}\n", path.len());
+        let start = duration * (at as f64 + 0.5) / COUNT as f64 - PART / 2.0;
+        list += &format!("%{}%{path},start={start:.4},length={PART}\n", path.len());
     }
     list
 }
@@ -219,9 +222,9 @@ mod tests {
     fn listens_with_a_real_player() {
         let Some(mpv) = std::env::var_os("MPV").map(PathBuf::from) else { return };
         let folder = tempfile::tempdir().unwrap();
-        // Silent, loud, silent, loud, and so on, for a quarter of a second each.
-        let sound: Vec<u8> = (0..32_000i32)
-            .map(|at| if at / 2000 % 2 == 1 && at % 20 < 10 { 20_000 } else { 0i16 })
+        // Silent, loud, silent, loud, and so on, for four seconds each.
+        let sound: Vec<u8> = (0..512_000i32)
+            .map(|at| if at / 32_000 % 2 == 1 && at % 20 < 10 { 20_000 } else { 0i16 })
             .flat_map(i16::to_le_bytes)
             .collect();
         let path = folder.path().join("音 ملف, 1;%.wav");
@@ -230,24 +233,31 @@ mod tests {
         let riff = (sound.len() as u32 + 36).to_le_bytes();
         fs::write(&path, [&b"RIFF"[..], &riff, b"WAVEfmt ", &numbers, b"data", &length, &sound].concat()).unwrap();
         let waves = Waves::default();
-        for (all, with_picture) in [(true, false), (false, false), (false, true)] {
-            let last = Mutex::new(vec![]);
-            assert!(waves.hear(&mpv, &path, 4.0, all, with_picture, &|levels| *last.lock().unwrap() = levels).unwrap());
-            let levels = last.into_inner().unwrap();
+        let last = Mutex::new(vec![]);
+        let tell = |levels| *last.lock().unwrap() = levels;
+        let is_loud = || {
+            let levels = last.lock().unwrap();
             assert!(levels.len().abs_diff(COUNT) < 4, "{}", levels.len());
-            let middles: Vec<bool> = (0..16).map(|at| levels[at * 16 + 8] > 100).collect();
-            assert_eq!(middles, [false, true].repeat(8), "{all} {with_picture} {levels:?}");
+            (0..16).map(|at| levels[at * 16 + 8] > 100).collect::<Vec<bool>>()
+        };
+        for (all, with_picture) in [(true, false), (false, false), (false, true)] {
+            assert!(waves.hear(&mpv, &path, 64.0, all, with_picture, &tell).unwrap());
+            assert_eq!(is_loud(), [false, true].repeat(8), "{all} {with_picture}");
         }
+        // In the video, it is a second each.
+        let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../e2e/media/colours.webm");
+        waves.listen(&mpv, &video, 4.0, tell).unwrap();
+        assert_eq!(is_loud(), [[false; 4], [true; 4]].concat().repeat(2));
         assert!(waves.0.lock().unwrap().is_none());
         fs::remove_file(&path).unwrap();
     }
 
     #[test]
     fn the_parts_are_spread_over_the_file() {
-        let list = parts("/動画, 1;%.mkv", 2560.0, 0.1);
+        let list = parts("/動画, 1;%.mkv", 2560.0);
         let lines: Vec<&str> = list.lines().collect();
         assert_eq!(lines.len(), COUNT + 1);
-        assert_eq!(lines[1], "%16%/動画, 1;%.mkv,start=4.9500,length=0.1000");
-        assert_eq!(lines[256], "%16%/動画, 1;%.mkv,start=2554.9500,length=0.1000");
+        assert_eq!(lines[1], "%16%/動画, 1;%.mkv,start=4.9000,length=0.2");
+        assert_eq!(lines[256], "%16%/動画, 1;%.mkv,start=2554.9000,length=0.2");
     }
 }

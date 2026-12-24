@@ -239,6 +239,7 @@ mod tests {
         let media = Path::new(env!("CARGO_MANIFEST_DIR")).join("../e2e/media");
         let home = tempfile::tempdir().unwrap();
         let folder = std::env::var_os("CLIPS").map_or(home.path().to_owned(), PathBuf::from);
+        std::fs::create_dir_all(&folder).unwrap();
         let make = |name: &str, clip: Clip| {
             let to = folder.join(format!("{name} 切り抜き.{}", clip.format.extension()));
             std::fs::File::create(&to).unwrap();
