@@ -43,7 +43,7 @@ Click the name of a tag to select only that one. Its **checkbox** adds or remove
 
 **Many files**: open the grid (G) and select files with Ctrl, Shift or Ctrl+A. A click on the name of a tag replaces the tags of all selected files, and its checkbox changes only that tag.
 
-**Only some files**: the funnel above the files shows images and videos with one click, or any kinds you tick. Going to the next file then skips the others.
+**Only some files**: the filter button above the files shows images and videos with one click, or any kinds you tick. Going to the next file then skips the others.
 
 <p align="center"><img src="docs/grid.webp" width="850" alt="Several photos selected in the grid"></p>
 
