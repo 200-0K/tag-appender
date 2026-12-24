@@ -392,6 +392,8 @@ class Driven {
       return fs.readFileSync(path.join(this.root, name), 'utf8')
     } catch (error) {
       if (error.code === 'ENOENT') return null
+      // Windows is still removing it.
+      if (error.code === 'EPERM' && windows) return undefined
       throw error
     }
   }

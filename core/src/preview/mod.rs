@@ -11,16 +11,18 @@ mod svg;
 use crate::formats;
 use crate::tagfile::split_name;
 use anyhow::{ensure, Context, Result};
-use decode::{is_large, within, Open, Packed, Size};
+use decode::{is_large, Open, Packed};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 use layers::{Area, Layers, OnScreen};
 use std::fs::{self, File};
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 use svg::Drawing;
+
+pub(crate) use decode::{within, Shrinking, Size};
 
 /// A picture in a format the web view knows.
 #[derive(Debug)]
@@ -119,6 +121,13 @@ pub fn whole(path: &Path) -> Result<Whole> {
         Source::Turned(picture, turn) => Packed::new(&picture.bytes)?.open(None, turn)?,
         Source::Open(open) => open,
     }))
+}
+
+/// How large a picture is. Only its start is read, so this is not known for every kind of file.
+pub fn size(path: &Path) -> Option<Size> {
+    let mut start = vec![];
+    File::open(path).ok()?.take(26).read_to_end(&mut start).ok()?;
+    psd::size(&start).or_else(|| ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok())
 }
 
 impl Whole {

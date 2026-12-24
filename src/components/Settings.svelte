@@ -27,6 +27,7 @@
     ['Ctrl+Z', 'Undo the last change'],
     ['Ctrl+S', 'Save what you see as a new picture'],
     ['Ctrl+C', 'Copy the picture'],
+    ['Ctrl+E', 'Export: cut out a part, or change the size or format'],
     ['Space', 'Play or pause, like a click on the video'],
     ['Shift+← →', 'Back and forward 5 seconds'],
     ['R, M', 'Loop, sound on or off'],

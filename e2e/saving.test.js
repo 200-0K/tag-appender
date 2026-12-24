@@ -85,6 +85,7 @@ describe('saving', () => {
     assert.deepEqual(await menu(), [
       'Save as PNG Ctrl+S',
       'Copy picture Ctrl+C',
+      'Export… Ctrl+E',
       'Open in its own app O',
       'Show in folder',
       'Bookmark B'

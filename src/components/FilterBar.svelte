@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
   import type { Kind } from '../lib/api'
+  import { exporting } from '../lib/exporting.svelte'
   import { number } from '../lib/format'
   import { below, type Place } from '../lib/menu'
   import { keyName } from '../lib/keys'
@@ -59,6 +60,17 @@
   {/if}
   {#if app.grid}
     <button class="text-button" onclick={() => app.go({ to: 'all' })}>Select all</button>
+  {/if}
+  {#if app.grid}
+    <button
+      class={['icon-button', { on: exporting.open }]}
+      title="Export (Ctrl+E)"
+      aria-pressed={exporting.open}
+      disabled={!exporting.open && app.focus.selected === 0}
+      onclick={exporting.toggle}
+    >
+      <Icon name="export" />
+    </button>
   {/if}
   <button
     class={['icon-button', { on: app.filtered }]}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Dialogs from './components/Dialogs.svelte'
+  import ExportPanel from './components/ExportPanel.svelte'
   import FileMenu from './components/FileMenu.svelte'
   import FileList from './components/FileList.svelte'
   import Grid from './components/Grid.svelte'
@@ -8,9 +9,11 @@
   import Viewer from './components/Viewer.svelte'
   import WindowButtons from './components/WindowButtons.svelte'
   import { app } from './lib/app.svelte'
+  import { exporting } from './lib/exporting.svelte'
   import { keyName } from './lib/keys'
   import { hasLayers } from './lib/layers'
   import { layers } from './lib/layers.svelte'
+  import { all } from './lib/saving'
 
   /** There the system draws its own buttons over the header. */
   const mac = navigator.userAgent.includes('Mac')
@@ -33,7 +36,7 @@
 
   function key(e: KeyboardEvent) {
     const target = e.target as HTMLElement
-    if (!app.ready || app.overlays > 0 || target.matches('input:not([type=range]), textarea, select')) return
+    if (!app.ready || app.overlays > 0 || target.matches('input:not([type=range]), textarea')) return
     const ctrl = e.ctrlKey || e.metaKey
     const step = (by: number) => app.go({ to: 'step', by })
     const clearHistory = () => e.shiftKey && (app.dialog = { kind: 'history' })
@@ -42,8 +45,8 @@
       ArrowLeft: () => step(ctrl ? -5 : -1),
       ArrowDown: () => step(app.grid ? columns : 1),
       ArrowUp: () => step(app.grid ? -columns : -1),
-      Enter: () => document.getElementById('tag')?.click(),
-      Escape: () => app.grid && app.go({ to: 'none' }),
+      Enter: () => document.getElementById(exporting.open ? 'export' : 'tag')?.click(),
+      Escape: () => (exporting.open ? exporting.toggle() : app.grid && app.go({ to: 'none' })),
       F5: app.refresh,
       b: () => app.focus.file && app.bookmark(app.focus.file),
       f: () => field('filter')?.focus(),
@@ -56,24 +59,28 @@
     const { picture } = app
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),
-      c: () => picture && app.copy(picture, layers.numbers(picture.path)),
+      c: () =>
+        picture && app.copy(picture, exporting.open ? exporting.seen : all(layers.numbers(picture.path))),
       Delete: clearHistory,
       // The delete key of a Mac.
       Backspace: clearHistory,
+      e: exporting.toggle,
       f: () => field('filter')?.focus(),
       r: app.refresh,
-      s: () => picture && app.save(picture, app.quickView(picture)),
+      // What is seen, which in the panel can be a part of the picture.
+      s: () => (exporting.open ? exporting.save() : picture && app.save(picture, app.quickView(picture))),
       z: app.undo
     }
     const name = keyName(e)
     // Holding a key down moves through the files, but never changes one after another.
     if (e.repeat && !name.startsWith('Arrow')) return e.preventDefault()
-    // Range inputs use the arrow keys themselves, and a focused button uses Enter.
-    if (target.matches('input') || (name === 'Enter' && target.matches('button'))) return
+    // Sliders and lists use the other keys themselves, and a focused button uses Enter.
+    if (target.matches('input, select') && name !== 'Escape' && (!ctrl || name.startsWith('Arrow'))) return
+    if (name === 'Enter' && target.matches('button')) return
     const action = ctrl && !name.startsWith('Arrow') ? withCtrl[name] : plain[name]
-    // With Shift, the arrow keys belong to the player.
     // Text that is selected is copied by the web view.
     if (ctrl && name === 'c' && !getSelection()?.isCollapsed) return
+    // With Shift, the arrow keys belong to the player.
     if (!action || e.altKey || (e.shiftKey && name.startsWith('Arrow'))) return
     e.preventDefault()
     action()
@@ -106,7 +113,7 @@
         {#if app.showList}<FileList />{/if}
         <Viewer />
       {/if}
-      <TagPanel />
+      {#if exporting.open}<ExportPanel />{:else}<TagPanel />{/if}
     </main>
   </div>
   <Dialogs />

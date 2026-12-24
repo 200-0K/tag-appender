@@ -15,6 +15,7 @@ fast_image_resize = { version = "5", features = ["image", "rayon"] }
 hayro-jpeg2000 = "0.6.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "png", "qoi", "rayon", "tga", "tiff", "webp"] }
 jpeg-decoder = "0.3"
+jpeg-encoder = { version = "0.7", features = ["simd"] }
 jxl-oxide = { version = "0.12.6", features = ["image"] }
 miniz_oxide = "0.9"
 moxcms = "0.8"

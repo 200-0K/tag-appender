@@ -14,9 +14,12 @@ import {
   type Library,
   type ListEdit,
   type Named,
+  type Place,
   type Playing,
   type Questions,
   type Row,
+  type Saved,
+  type Seen,
   type Summary,
   type Tag,
   type TagCounts,
@@ -28,9 +31,9 @@ import {
   type Workspaces
 } from './api'
 import { number, plural } from './format'
-import type { Picks } from './layers'
+import { note, type Picks } from './layers'
 import { layers } from './layers.svelte'
-import type { Place } from './menu'
+import type { Place as Spot } from './menu'
 import { forget, prepare } from './pictures'
 import { isPicture, quickView, type Quick } from './saving'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
@@ -62,7 +65,7 @@ export type Dialog =
 
 /** The menu for a file, or for some layers of the one on screen. */
 export interface FileMenu {
-  at: Place
+  at: Spot
   file: Row
   picks?: Picks
 }
@@ -111,6 +114,8 @@ class App {
   dialog = $state.raw<Dialog | null>(null)
   menu = $state.raw<FileMenu | null>(null)
   playing = $state.raw<Playing | null>(null)
+  /** The size of the picture or video on screen. */
+  measured = $state.raw<{ path: string; width: number; height: number } | null>(null)
   /** Open menus and dialogs. The video is hidden meanwhile, because it lies above everything else. */
   overlays = $state(0)
   /** For the time that a menu or dialog is open. Whoever calls this must not depend on the number it changes. */
@@ -558,27 +563,37 @@ class App {
     return file && isPicture(file) && (!this.grid || selected <= 1) ? file : null
   }
 
-  quickView = (file: Row) => quickView(file, layers.changed(file.path))
+  quickView = (file: Row): Quick => {
+    const quick = quickView(file, layers.changed(file.path))
+    // Without a finished picture, it is drawn from its layers in any case.
+    const drawn = layers.path === file.path && !layers.finished
+    return { ...quick, note: quick.note ?? (drawn ? note(layers.rows, layers.looks) : null) }
+  }
 
-  /** Saves pictures of a file beside it. The file on screen stays the same. */
-  save = (file: Row, { pictures, note }: Quick) =>
+  /** Saves pictures of a file. The file on screen stays the same. */
+  save = (file: Row, { pictures, note }: Pick<Quick, 'pictures' | 'note'>, place: Place = 'beside') =>
+    this.#save(() => api.save(file, pictures, place), note)
+
+  /** Saves one picture of each selected file. */
+  saveSelected = (picture: Wanted, place: Place) => this.#save(() => api.saveSelected(picture, place), null)
+
+  #save = (task: () => Promise<Saved>, note: string | null) =>
     this.#work(async () => {
-      if (!pictures.length) return
-      const { label, canUndo, failed, errors, cancelled, path } = await api.save(file, pictures)
+      const { label, canUndo, failed, errors, cancelled, path, listed } = await task()
       const missed = failed && (failed === 1 ? errors[0] : `${plural(failed, 'file')} could not be saved`)
       const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
       this.say({
         text: text.length ? text.join('. ') : cancelled ? 'Cancelled, nothing was saved' : '',
         undo: canUndo ? this.undo : undefined,
-        show: path ? () => this.show(path) : undefined,
+        show: path ? () => (listed ? this.show(path) : api.showInFolder(path).catch(this.fail)) : undefined,
         errors: failed ? (failed > 1 ? errors : []) : undefined
       })
       await this.go({ to: 'stay' })
     })
 
-  copy = (file: Row, looks: Wanted['looks']) =>
+  copy = (file: Row, seen: Seen) =>
     this.#work(async () => {
-      await api.copy(file, looks)
+      await api.copy(file, seen)
       this.say({ text: 'Copied. You can paste it in any app.' })
     })
 

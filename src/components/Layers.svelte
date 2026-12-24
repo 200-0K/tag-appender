@@ -3,6 +3,7 @@
   import type { FileInfo, Size } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { count, depth, fromPercent, missing, note, percent, seen } from '../lib/layers'
+  import { exporting } from '../lib/exporting.svelte'
   import { layers } from '../lib/layers.svelte'
   import Icon from './Icon.svelte'
   import LayerPicture from './LayerPicture.svelte'
@@ -18,14 +19,10 @@
   const total = $derived(count(layers.rows, layers.looks))
   /** Whether they are drawn here, instead of Photoshop's own picture. */
   const drawn = $derived(layers.isChanged || !layers.finished)
-  const problem = $derived(drawn ? note(layers.rows, layers.looks) : null)
+  /** The Export panel says it too. */
+  const problem = $derived(drawn && !exporting.open ? note(layers.rows, layers.looks) : null)
   const picked = $derived([...layers.picks])
   const allHidden = $derived(picked.every((at) => !layers.looks[at]!.visible))
-
-  $effect(() => {
-    // The place for the picture gets its size a moment later.
-    if (layers.path !== path && screen[0] > 0) void layers.open(file, screen)
-  })
 
   function press(e: PointerEvent, at: number) {
     if (e.button !== 0) return

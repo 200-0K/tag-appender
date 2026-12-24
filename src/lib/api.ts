@@ -200,18 +200,35 @@ export interface Job {
   percent: boolean
 }
 
-/** A picture to be made from a file. */
-export interface Wanted {
-  /** Is added to the name of the file. */
-  name: string
-  format: 'png' | 'jpg'
+/** How a file is seen, and which part of it. */
+export interface Seen {
   /** For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture. */
   looks: readonly number[] | null
+  /** What is cut out, from a picture `of` this size. */
+  area: { at: Size; size: Size; of: Size } | null
+  /** How many pixels the longer side gets at most. */
+  longest: number | null
 }
+
+export type Format = 'png' | 'jpg' | 'webp'
+
+/** A picture to be made from a file. */
+export interface Wanted extends Seen {
+  /** Is added to the name of the file, or is all of the new name. */
+  name: { added: string } | { whole: string }
+  format: Format
+  /** For a JPG, up to 100. */
+  quality: number
+}
+
+/** Where new files go. `exports` is a folder of this name in the opened one. */
+export type Place = 'beside' | 'exports' | { at: string }
 
 export interface Saved extends Summary {
   /** The first new file. */
   path: string | null
+  /** Whether it is in the list. */
+  listed: boolean
 }
 
 export interface Bounds {
@@ -265,8 +282,14 @@ export const api = {
   layers: (file: Row, screen: Size) => invoke<LayerList>('layers', { file: known(file), screen }),
   openFile: (file: Row, inFolder: boolean) => invoke<void>('open_file', { file: known(file), inFolder }),
 
-  save: (file: Row, pictures: Wanted[]) => invoke<Saved>('save', { file: known(file), pictures }),
-  copy: (file: Row, looks: Wanted['looks']) => invoke<void>('copy', { file: known(file), seen: { looks } }),
+  save: (file: Row, pictures: Wanted[], place: Place) =>
+    invoke<Saved>('save', { file: known(file), pictures, place }),
+  /** Saves one picture of each selected file that is one. */
+  saveSelected: (picture: Wanted, place: Place) => invoke<Saved>('save_selected', { picture, place }),
+  /** How many of the selected files are pictures, and how many of those are from Photoshop. */
+  countPictures: () => invoke<[number, number]>('count_pictures'),
+  copy: (file: Row, seen: Seen) => invoke<void>('copy', { file: known(file), seen }),
+  showInFolder: (path: string) => invoke<void>('show_in_folder', { path }),
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),

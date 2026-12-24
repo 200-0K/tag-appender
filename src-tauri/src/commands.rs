@@ -9,16 +9,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::thread;
 use std::time::SystemTime;
+use tag_core::create::{self, Name, New};
 use tag_core::edit::Edit;
-use tag_core::export::Format;
+use tag_core::export::{self, Cut, Format};
 use tag_core::formats::Viewer;
 use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::preview::layers::{Look, What};
 use tag_core::store::{Group, History, Tag, TagList, Workspace};
-use tag_core::{autotag, create, import, preview, tagfile};
+use tag_core::{autotag, import, preview, tagfile};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -481,6 +483,12 @@ pub async fn open_file(app: AppHandle, file: Known, in_folder: bool) -> Reply<()
     .await
 }
 
+/// Shows a new file that is not in the list.
+#[tauri::command]
+pub async fn show_in_folder(app: AppHandle, path: PathBuf) -> Reply<()> {
+    run(app, move |app| Ok(app.handle.opener().reveal_item_in_dir(path)?)).await
+}
+
 /// A file as the interface knows it. When files came or went since, its number may belong to another one by now.
 #[derive(Deserialize)]
 pub struct Known {
@@ -708,26 +716,42 @@ pub async fn return_file(app: AppHandle, file: Known) -> Reply<Summary> {
 // Saving and copying
 
 /// A picture to be made from a file.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Wanted {
-    /// Is added to the name of the file.
-    name: String,
+    name: Name,
     format: Format,
+    /// For a JPG, up to 100.
+    quality: u8,
     #[serde(flatten)]
     seen: Seen,
 }
 
-/// How a file is seen.
-#[derive(Deserialize)]
+/// How a file is seen, and which part of it.
+#[derive(Clone, Deserialize)]
 pub struct Seen {
     /// For the layers of a Photoshop file, from 0 for hidden to 255. Without them, it is the finished picture.
     looks: Option<Vec<u8>>,
+    #[serde(flatten)]
+    cut: Cut,
 }
 
 impl Seen {
-    fn looks(&self) -> Option<Vec<Look>> {
-        Some(self.looks.as_ref()?.iter().copied().map(Look::from).collect())
+    /// Lets something be done with these pixels.
+    fn of<T>(&self, app: &App, path: &Path, task: impl FnOnce(export::View) -> Result<T>) -> Result<T> {
+        let looks: Option<Vec<Look>> = self.looks.as_ref().map(|all| all.iter().copied().map(Look::from).collect());
+        app.media.seen(path, looks.as_deref(), |seen| task(export::View::new(seen, &self.cut)?))
     }
+}
+
+/// Where new files go.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// Next to the originals.
+    Beside,
+    /// A folder of this name in the opened one.
+    Exports,
+    At(PathBuf),
 }
 
 #[derive(Serialize)]
@@ -736,43 +760,91 @@ pub struct Saved {
     summary: Summary,
     /// The first new file.
     path: Option<String>,
+    /// Whether it is in the list.
+    listed: bool,
 }
 
-/// Writes pictures of a file beside it, with its tags.
+/// Writes pictures of one file, with its tags.
 #[tauri::command]
-pub async fn save(app: AppHandle, file: Known, pictures: Vec<Wanted>) -> Reply<Saved> {
+pub async fn save(app: AppHandle, file: Known, pictures: Vec<Wanted>, place: Place) -> Reply<Saved> {
     run(app, move |app| {
-        let library = app.view().library.clone();
-        let (_, original) = file.find(&library)?;
-        let new: Vec<_> = pictures.iter().map(|p| (p.name.clone(), p.format.extension())).collect();
-        let mut units = create::plan(&library, &original, &new)?;
-        drop(library);
-        let what = match units.as_slice() {
-            [Unit { made: Some((_, path)), .. }] => file_name(path),
-            many => plural(many.len(), "file"),
-        };
-        app.work(&format!("Saving {what}"), |job| {
-            let write = |at: usize, to: &Path| {
-                let mut out = BufWriter::new(File::options().write(true).open(to)?);
-                let progress = |done, all| {
-                    ensure!(!job.cancel.load(Relaxed), "Cancelled.");
-                    job.part(at, pictures.len(), done as f64 / all as f64);
-                    Ok(())
-                };
-                let looks = pictures[at].seen.looks();
-                app.media.seen(&original, looks.as_deref(), |seen| seen.write(pictures[at].format, &mut out, &progress))?;
-                Ok(out.flush()?)
+        let original = file.path(app)?;
+        save_all(app, pictures.into_iter().map(|p| (original.clone(), p)).collect(), &place, 1)
+    })
+    .await
+}
+
+/// Writes one picture of each selected file that is one.
+#[tauri::command]
+pub async fn save_selected(app: AppHandle, picture: Wanted, place: Place) -> Reply<Saved> {
+    run(app, move |app| {
+        let view = app.view();
+        let files = view.library.pictures(&view.chosen()).into_iter().filter_map(|id| view.library.path(id));
+        let files = files.map(|path| (path, picture.clone())).collect();
+        drop(view);
+        // The disk would hardly be faster with more.
+        let at_once = thread::available_parallelism().map_or(1, |n| n.get().min(4));
+        save_all(app, files, &place, at_once)
+    })
+    .await
+}
+
+fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, at_once: usize) -> Result<Saved> {
+    let library = app.view().library.clone();
+    let folder = match place {
+        Place::Beside => None,
+        Place::Exports => Some(library.root().join("Exports")),
+        Place::At(folder) => Some(folder.clone()),
+    };
+    let new = |(original, p): &(PathBuf, Wanted)| New {
+        original: original.clone(),
+        name: p.name.clone(),
+        extension: p.format.extension(),
+    };
+    let mut units = create::plan(&library, &files.iter().map(new).collect::<Vec<_>>(), folder.as_deref())?;
+    drop(library);
+    let what = match units.as_slice() {
+        [Unit { made: Some((_, path)), .. }] => file_name(path),
+        many => plural(many.len(), "file"),
+    };
+    let there = folder.map_or(String::new(), |f| format!(" in {}", file_name(&f)));
+    app.work(&format!("Saving {what}"), |job| {
+        let (done, turns) = (AtomicUsize::new(0), export::Turns::default());
+        let write = |at: usize, to: &Path| {
+            let (original, picture) = &files[at];
+            let _turn = turns.wait_for(original);
+            let mut out = BufWriter::new(File::options().write(true).open(to)?);
+            let progress = |rows, all| {
+                ensure!(!job.cancel.load(Relaxed), "Cancelled.");
+                job.part(done.load(Relaxed), files.len(), rows as f64 / all as f64);
+                Ok(())
             };
-            let summary = perform_by(
-                app,
-                &what,
-                |what| format!("Saved {what}"),
-                &mut units,
-                |units, id| create::run(units, &job.cancel, write, |at, step| app.store().note_step(id, at, step)),
-            )?;
-            let path = units.iter().filter_map(|u| u.made.as_ref()).find(|(_, path)| path.exists());
-            Ok(Saved { summary, path: path.map(|(_, path)| path.to_string_lossy().into_owned()) })
-        })
+            picture.seen.of(app, original, |view| view.write(picture.format, picture.quality, &mut out, &progress))?;
+            out.flush()?;
+            done.fetch_add(1, Relaxed);
+            Ok(())
+        };
+        let summary = perform_by(
+            app,
+            &what,
+            |what| format!("Saved {what}{there}"),
+            &mut units,
+            |units, id| create::run(units, at_once, &job.cancel, write, |at, n, step| app.store().note_step(id, at, n, step)),
+        )?;
+        let path = units.iter().filter_map(|u| u.made.as_ref()).map(|(_, path)| path).find(|path| path.exists());
+        let listed = path.is_some_and(|p| app.view().library.find(p).is_some());
+        Ok(Saved { summary, path: path.map(|p| p.to_string_lossy().into_owned()), listed })
+    })
+}
+
+/// How many of the selected files are pictures, and how many of those are from Photoshop.
+#[tauri::command]
+pub async fn count_pictures(app: AppHandle) -> Reply<(usize, usize)> {
+    run(app, |app| {
+        let view = app.view();
+        let pictures = view.library.pictures(&view.chosen());
+        let layered = pictures.iter().filter(|id| view.library.has_layers(**id)).count();
+        Ok((pictures.len(), layered))
     })
     .await
 }
@@ -788,7 +860,7 @@ pub async fn copy(app: AppHandle, file: Known, seen: Seen) -> Reply<()> {
                 job.part(0, 1, done as f64 / all as f64);
                 Ok(())
             };
-            let image = app.media.seen(&path, seen.looks().as_deref(), |seen| seen.pixels(&progress))?;
+            let image = seen.of(app, &path, |view| view.pixels(&progress))?;
             let (width, height) = (image.width() as usize, image.height() as usize);
             let mut clipboard = app.clipboard.lock().unwrap();
             if clipboard.is_none() {

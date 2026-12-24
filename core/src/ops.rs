@@ -32,6 +32,10 @@ pub enum Step {
     Recycle {
         path: PathBuf,
     },
+    /// A folder for new files. Undo removes it only if nothing else is in it.
+    Folder {
+        path: PathBuf,
+    },
     /// A new file that was made from another one. The stamp is there as soon as it is written.
     Create {
         path: PathBuf,
@@ -580,6 +584,7 @@ pub fn undo(units: &[Vec<Step>], progress: impl Fn(usize)) -> Undone {
                         },
                         Step::Write { path, .. } | Step::Recycle { path } => result.touched.push(path.clone()),
                         Step::Create { path, .. } => result.removed.push(path.clone()),
+                        Step::Folder { .. } => {}
                     }
                 }
                 result.touched.extend(trail.iter().flat_map(|(last, first)| [last.clone(), first.clone()]));
@@ -686,6 +691,7 @@ impl Step {
                 safefs::move_new(from, to).with_context(|| format!("Could not move {} to {}", file_name(from), to.display()))
             }
             Step::Recycle { path } => recycle(path),
+            Step::Folder { path } => make_folder(path),
             Step::Create { path, .. } => bail!("{} has to be saved again", file_name(path)),
         }
     }
@@ -701,6 +707,10 @@ impl Step {
                 safefs::move_new(to, from).with_context(|| format!("Could not move {} back to {}", file_name(to), from.display()))
             }
             Step::Recycle { path } => restore(path),
+            Step::Folder { path } => {
+                let _ = fs::remove_dir(path);
+                Ok(())
+            }
             Step::Create { path, stamp } => remove_created(path, stamp.as_ref()),
         }
     }
@@ -708,7 +718,9 @@ impl Step {
     /// The files it changes.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         let paths = match self {
-            Step::Write { path, .. } | Step::Recycle { path } | Step::Create { path, .. } => [Some(path), None],
+            Step::Write { path, .. } | Step::Recycle { path } | Step::Create { path, .. } | Step::Folder { path } => {
+                [Some(path), None]
+            }
             Step::Move { from, to } => [Some(from), Some(to)],
         };
         paths.into_iter().flatten().map(|p| p.as_path())
@@ -723,6 +735,7 @@ impl Step {
             Step::Write { path, after, .. } => fs::read_to_string(path).is_ok_and(|now| now == *after),
             Step::Move { from, to } => !from.exists() && to.exists(),
             Step::Recycle { path } => !path.exists(),
+            Step::Folder { path } => path.is_dir(),
             Step::Create { path, stamp } => stamp.as_ref().is_some_and(|s| s.fits(path)),
         }
     }
@@ -737,6 +750,7 @@ impl Step {
             Step::Write { path, before, after } => ("write", text(path)?, Some(serde_json::to_string(&(before, after))?)),
             Step::Move { from, to } => ("move", text(from)?, Some(text(to)?)),
             Step::Recycle { path } => ("recycle", text(path)?, None),
+            Step::Folder { path } => ("folder", text(path)?, None),
             Step::Create { path, stamp } => ("create", text(path)?, Some(serde_json::to_string(stamp)?)),
         })
     }
@@ -750,6 +764,7 @@ impl Step {
             }
             "move" => Step::Move { from: a, to: b.into() },
             "recycle" => Step::Recycle { path: a },
+            "folder" => Step::Folder { path: a },
             "create" => Step::Create { path: a, stamp: serde_json::from_str(&b)? },
             other => bail!("unknown step {other}"),
         })
@@ -765,6 +780,15 @@ fn expect_text(path: &Path, expected: &str) -> Result<()> {
 fn replace_text(path: &Path, from: &str, to: &str) -> Result<()> {
     expect_text(path, from)?;
     safefs::write_atomic(path, to.as_bytes()).with_context(|| format!("Could not write {}", file_name(path)))
+}
+
+fn make_folder(path: &Path) -> Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir(path)
+        .or_else(|e| if path.is_dir() { Ok(()) } else { Err(e) })
+        .with_context(|| format!("Could not make the folder {}", path.display()))
 }
 
 fn to_trash(path: &Path) -> std::result::Result<(), trash::Error> {

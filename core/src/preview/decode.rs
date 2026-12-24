@@ -1,7 +1,7 @@
 //! Turns pictures into pixels in the size they are shown in, as fast as the format allows.
 
 use anyhow::{ensure, Context, Result};
-use fast_image_resize::Resizer;
+use fast_image_resize::{MulDiv, ResizeOptions, Resizer};
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::metadata::Orientation;
@@ -123,6 +123,44 @@ pub fn shrink(image: DynamicImage, (w, h): Size) -> DynamicImage {
         Ok(()) => small,
         Err(_) => image.thumbnail_exact(w, h),
     }
+}
+
+/// Shrinks a picture that comes in parts, from the top to the bottom. Each part gets narrower at once, so that not all
+/// of it has to be kept. The result looks the same as that of shrinking it as a whole.
+pub struct Shrinking {
+    size: Size,
+    narrow: Vec<u8>,
+}
+
+impl Shrinking {
+    pub fn new(size: Size) -> Self {
+        Shrinking { size, narrow: vec![] }
+    }
+
+    pub fn add(&mut self, rows: RgbaImage) -> Result<()> {
+        // Transparency is taken into account at the start and at the end. Doing so for each part would lose some.
+        let mut rows = DynamicImage::from(rows);
+        MulDiv::new().multiply_alpha_inplace(&mut rows)?;
+        let narrow = resized(&rows, (self.size.0, rows.height()))?;
+        self.narrow.try_reserve(narrow.len()).ok().context("There is not enough memory for this picture.")?;
+        self.narrow.extend_from_slice(&narrow);
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<RgbaImage> {
+        let height = self.narrow.len() / 4 / self.size.0 as usize;
+        let narrow = RgbaImage::from_raw(self.size.0, height as u32, self.narrow).context("This picture is too large.")?;
+        let mut small = DynamicImage::from(resized(&narrow.into(), self.size)?);
+        MulDiv::new().divide_alpha_inplace(&mut small)?;
+        Ok(small.into_rgba8())
+    }
+}
+
+fn resized(image: &DynamicImage, (width, height): Size) -> Result<RgbaImage> {
+    let pixels = room(width as usize * height as usize * 4)?;
+    let mut small = DynamicImage::from(RgbaImage::from_raw(width, height, pixels).context("This picture is too large.")?);
+    Resizer::new().resize(image, &mut small, &ResizeOptions::new().use_alpha(false))?;
+    Ok(small.into_rgba8())
 }
 
 /// Screens are treated as sRGB, so colours described in another way are converted.

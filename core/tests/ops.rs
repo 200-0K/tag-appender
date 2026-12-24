@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use tag_core::create;
+use tag_core::create::{self, Name, New};
 use tag_core::edit::Edit;
 use tag_core::library::{
     mark::{self, SEEN, TAGGED},
@@ -112,16 +112,28 @@ impl World {
 
     /// Makes new files with their own name as the content, and lists them.
     fn save(&mut self, original: &str, new: &[(&str, &'static str)]) -> i64 {
-        let new: Vec<_> = new.iter().map(|(more, extension)| (more.to_string(), *extension)).collect();
-        let mut units = create::plan(&self.library, &self.root.join(original), &new).unwrap();
+        self.save_in(None, &new.iter().map(|(more, extension)| self.new_file(original, more, extension)).collect::<Vec<_>>())
+    }
+
+    fn new_file(&self, original: &str, more: &str, extension: &'static str) -> New {
+        New { original: self.root.join(original), name: Name::Added(more.into()), extension }
+    }
+
+    fn save_in(&mut self, folder: Option<&Path>, new: &[New]) -> i64 {
+        let mut units = create::plan(&self.library, new, folder).unwrap();
         let id = self.store.begin_operation("test", &units).unwrap();
         let names: Vec<String> = units.iter().map(|u| name_of(&u.made.as_ref().unwrap().1)).collect();
         let write = |at: usize, to: &Path| Ok(fs::write(to, &names[at])?);
-        let outcome = create::run(&mut units, &AtomicBool::new(false), write, |at, step| self.store.note_step(id, at, step));
+        let outcome = {
+            let store = std::sync::Mutex::new(&mut self.store);
+            create::run(&mut units, 4, &AtomicBool::new(false), write, |at, n, step| {
+                store.lock().unwrap().note_step(id, at, n, step)
+            })
+        };
         assert_eq!(outcome.failed, []);
         self.store.finish_operation(id, &[]).unwrap();
         let made: Vec<_> = units.into_iter().filter_map(|u| u.made).collect();
-        let made: Vec<_> = made.into_iter().map(|(from, to)| (self.library.find(&from).unwrap(), to)).collect();
+        let made: Vec<_> = made.into_iter().filter_map(|(from, to)| Some((self.library.find(&from)?, to))).collect();
         self.library.insert(&made, &mut Filter::default());
         id
     }
@@ -408,7 +420,7 @@ fn a_crash_at_any_step_can_be_undone() {
                 Step::Write { path, after, .. } => fs::write(path, after).unwrap(),
                 Step::Move { from, to } => fs::rename(from, to).unwrap(),
                 Step::Recycle { path } => fs::remove_file(path).unwrap(),
-                Step::Create { .. } => unreachable!("nothing is made here"),
+                Step::Create { .. } | Step::Folder { .. } => unreachable!("nothing is made here"),
             }
         }
         // Files it was still writing, in both folders, and similar ones that are none of its business.
@@ -619,7 +631,7 @@ fn a_crash_while_saving_can_be_undone() {
     let start = ["cat.jpg", "cat.txt=a"];
     for crash_after in 0..=4 {
         let mut w = World::new(&start);
-        let mut units = create::plan(&w.library, &w.root.join("cat.jpg"), &[("1".into(), "png")]).unwrap();
+        let mut units = create::plan(&w.library, &[w.new_file("cat.jpg", "1", "png")], None).unwrap();
         let id = w.store.begin_operation("test", &units).unwrap();
         let done = |step| crash_after >= step;
         let (new, half) = (w.root.join("cat - 1.png"), w.root.join(format!(".tag-appender-{}-9.tmp", std::process::id())));
@@ -628,7 +640,7 @@ fn a_crash_while_saving_can_be_undone() {
         }
         if done(2) {
             units[0].steps[0] = Step::Create { path: new.clone(), stamp: Some(Stamp::of(&half).unwrap()) };
-            w.store.note_step(id, 0, &units[0].steps[0]).unwrap();
+            w.store.note_step(id, 0, 0, &units[0].steps[0]).unwrap();
         }
         if done(3) {
             fs::rename(&half, &new).unwrap();
@@ -646,13 +658,14 @@ fn a_crash_while_saving_can_be_undone() {
 #[test]
 fn what_goes_wrong_while_saving_leaves_nothing_behind() {
     let w = World::new(&["cat.jpg", "cat.txt=a"]);
-    let plan = || create::plan(&w.library, &w.root.join("cat.jpg"), &[("1".into(), "png"), ("2".into(), "png")]).unwrap();
+    let new = [w.new_file("cat.jpg", "1", "png"), w.new_file("cat.jpg", "2", "png")];
+    let plan = || create::plan(&w.library, &new, None).unwrap();
     let write = |at: usize, to: &Path| {
         fs::write(to, "half")?;
         anyhow::ensure!(at > 0, "the disk is full");
         Ok(())
     };
-    let outcome = create::run(&mut plan(), &AtomicBool::new(false), write, |_, _| Ok(()));
+    let outcome = create::run(&mut plan(), 1, &AtomicBool::new(false), write, |_, _, _| Ok(()));
     assert_eq!((outcome.done, outcome.failed), (1, vec![(0, "Could not save cat - 1.png: the disk is full".into())]));
     w.expect(&["cat.jpg", "cat.txt=a", "cat - 2.png=half", "cat - 2.txt=a"]);
 
@@ -662,7 +675,7 @@ fn what_goes_wrong_while_saving_leaves_nothing_behind() {
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         anyhow::bail!("stopped")
     };
-    let outcome = create::run(&mut plan(), &cancel, write, |_, _| Ok(()));
+    let outcome = create::run(&mut plan(), 2, &cancel, write, |_, _, _| Ok(()));
     assert!(outcome.cancelled && outcome.done == 0 && outcome.failed.iter().all(|f| f.1 == "cancelled"));
     w.expect(&["cat.jpg", "cat.txt=a", "cat - 2.png=half", "cat - 2.txt=a"]);
 }
@@ -685,4 +698,74 @@ fn files_come_and_go_in_a_filtered_list() {
     assert_eq!(w.listed(), ["a.jpg", "d.jpg"]);
     w.library.set_filter(&Filter::default());
     assert_eq!(w.listed(), ["a.jpg", "b.jpg", "h.jpg", "c.gif", "d.jpg"]);
+}
+
+#[test]
+fn a_new_file_gets_the_name_that_was_typed() {
+    let mut w = World::new(&["cat.jpg", "cat.txt=a", "dog.gif"]);
+    let whole = |name: &str| New { original: w.root.join("cat.jpg"), name: Name::Whole(name.into()), extension: "png" };
+    let long = "я".repeat(300);
+    let typed = ["夏の夜", "two.PNG", "v1.5", "..hidden", "a/b", "  ", "cat", "dog", &long, "夏の夜"];
+    w.save_in(None, &typed.map(whole));
+    let mut made: Vec<String> = w.files().into_keys().filter(|n| n.ends_with(".png")).collect();
+    let long = made.iter().position(|n| n.starts_with("яяя")).map(|at| made.remove(at)).unwrap();
+    assert!(long.len() > 200, "{long}");
+    let expected = ["a-b", "cat (2)", "dog (2)", "hidden", "picture", "two", "v1.5", "夏の夜 (2)", "夏の夜"];
+    assert_eq!(made, expected.map(|n| format!("{n}.png")));
+}
+
+#[test]
+#[ignore = "touches the Recycle Bin"]
+fn new_files_can_go_to_another_folder_which_undo_removes_if_it_is_empty() {
+    let start = ["cat.jpg", "cat.txt=猫", "dog.jpg", "done/cat.jpg"];
+    let mut w = World::new(&start);
+    let exports = w.root.join("Exports");
+    let new = |w: &World| ["cat.jpg", "dog.jpg", "done/cat.jpg"].map(|name| w.new_file(name, "", "png"));
+    let first = w.save_in(Some(&exports), &new(&w));
+    // The names of the originals are free there.
+    let made = ["Exports/cat.png=cat.png", "Exports/cat.txt=猫", "Exports/dog.png=dog.png", "Exports/cat (2).png=cat (2).png"];
+    w.expect(&[start.as_slice(), &made].concat());
+    let second = w.save_in(Some(&exports), &[w.new_file("dog.jpg", "", "png")]);
+    w.undo(second);
+    w.expect(&[start.as_slice(), &made].concat());
+    w.undo(first);
+    w.expect(&start);
+    assert!(!exports.exists());
+
+    let third = w.save_in(Some(&exports), &new(&w));
+    fs::write(exports.join("mine.txt"), "x").unwrap();
+    w.undo(third);
+    w.expect(&[start.as_slice(), &["Exports/mine.txt=x"]].concat());
+}
+
+#[test]
+fn a_folder_that_cannot_be_used_is_a_problem_of_its_own() {
+    let w = World::new(&["cat.jpg", "taken"]);
+    let run = |folder: &Path, fail: bool| {
+        let mut units = create::plan(&w.library, &[w.new_file("cat.jpg", "", "png")], Some(folder)).unwrap();
+        let write = |_: usize, to: &Path| {
+            anyhow::ensure!(!fail, "the disk is full");
+            Ok(fs::write(to, "x")?)
+        };
+        let outcome = create::run(&mut units, 1, &AtomicBool::new(false), write, |_, _, _| Ok(()));
+        outcome.failed.into_iter().next().map(|f| f.1)
+    };
+    let gone = w.root.join("gone/deeper");
+    assert!(run(&gone, false).unwrap().starts_with(&format!("Could not make the folder {}", gone.display())));
+    assert!(run(&w.root.join("taken"), false).is_some(), "it is a file");
+    let new = w.root.join("Exports");
+    assert_eq!(run(&new, true).unwrap(), "Could not save cat.png: the disk is full");
+    assert!(!new.exists());
+}
+
+#[test]
+fn many_files_are_saved_at_once() {
+    let names: Vec<String> = (0..60).map(|n| format!("{n:02}.jpg")).collect();
+    let mut w = World::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let new: Vec<_> = names.iter().map(|n| w.new_file(n, "", "webp")).collect();
+    w.save_in(None, &new);
+    let made = w.files().into_iter().filter(|(n, _)| n.ends_with(".webp")).collect::<Vec<_>>();
+    assert_eq!(made.len(), 60);
+    assert!(made.iter().all(|(name, content)| name == content && name.ends_with(" - copy.webp")));
+    assert_eq!(w.listed()[..4], ["00.jpg", "00 - copy.webp", "01.jpg", "01 - copy.webp"]);
 }

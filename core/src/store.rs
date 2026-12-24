@@ -496,11 +496,11 @@ impl Store {
     }
 
     /// Replaces the first step of a unit, once more is known about it.
-    pub fn note_step(&self, id: i64, unit: usize, step: &Step) -> Result<()> {
+    pub fn note_step(&self, id: i64, unit: usize, at: usize, step: &Step) -> Result<()> {
         let (kind, a, b) = step.to_row()?;
         self.db.execute(
-            "UPDATE step SET kind = ?, a = ?, b = ? WHERE operation_id = ? AND unit = ? AND seq = 0",
-            params![kind, a, b, id, unit as i64],
+            "UPDATE step SET kind = ?, a = ?, b = ? WHERE operation_id = ? AND unit = ? AND seq = ?",
+            params![kind, a, b, id, unit as i64, at as i64],
         )?;
         Ok(())
     }

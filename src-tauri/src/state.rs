@@ -3,7 +3,7 @@
 use crate::media::Media;
 use anyhow::{anyhow, Result};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -43,6 +43,7 @@ pub struct View {
     /// The file the workspace was left at, until the scan finds it.
     wanted: Option<PathBuf>,
     pub scanning: bool,
+    subfolders: bool,
     /// What happened to files during the scan, which later results of the scan do not know about.
     news: Vec<News>,
     unreadable: Vec<String>,
@@ -130,6 +131,7 @@ impl App {
                 filter,
                 wanted: workspace.current.map(PathBuf::from).filter(|p| p.is_file()),
                 scanning: workspace.folder.is_some(),
+                subfolders: workspace.subfolders,
                 ..View::default()
             };
         }
@@ -297,10 +299,17 @@ impl View {
 
     /// Lists new files after the ones they were made from.
     pub fn add(&mut self, made: &[(PathBuf, PathBuf)]) {
+        // The others are in folders that are not open.
+        let listed = |(from, path): &&(PathBuf, PathBuf)| {
+            let root = self.library.root();
+            let open = |folder: &Path| if self.subfolders { folder.starts_with(root) } else { folder == root };
+            path.parent().is_some_and(|folder| open(folder) || from.parent() == Some(folder))
+        };
+        let made: Vec<_> = made.iter().filter(listed).collect();
         let new: Vec<_> = made.iter().filter_map(|(from, path)| Some((self.library.find(from)?, path.clone()))).collect();
         self.shift(0, |library, filter| library.insert(&new, filter));
         if self.scanning {
-            self.news.extend(made.iter().cloned().map(|(from, path)| News::Came { from, path }));
+            self.news.extend(made.into_iter().cloned().map(|(from, path)| News::Came { from, path }));
         }
     }
 

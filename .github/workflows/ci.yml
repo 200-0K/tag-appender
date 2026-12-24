@@ -50,7 +50,7 @@ jobs:
         if: runner.os == 'Linux'
         run: >
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
-          libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb
+          libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb xclip
           gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 
       - name: Get mpv

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { LayerRow, Row } from './api'
-import { isPicture, quickLayers, quickView } from './saving'
+import { all, isPicture, QUALITY, quickLayers, quickView } from './saving'
 
 const file = (name: string) => ({ name, viewer: 'picture' }) as Row
 const row = (name: string, more: Partial<LayerRow> = {}): LayerRow => ({
@@ -12,6 +12,12 @@ const row = (name: string, more: Partial<LayerRow> = {}): LayerRow => ({
   inexact: null,
   group: null,
   ...more
+})
+const wanted = (added: string, format: string, looks: number[] | null) => ({
+  name: { added },
+  format,
+  quality: QUALITY,
+  ...all(looks)
 })
 /** From the bottom to the top. */
 const rows = [
@@ -25,7 +31,7 @@ describe('a picture', () => {
   test('becomes a PNG, and a PNG becomes a JPG', () => {
     expect(quickView(file('a.jpg'), null)).toEqual({
       text: 'Save as PNG',
-      pictures: [{ name: 'copy', format: 'png', looks: null }],
+      pictures: [wanted('', 'png', null)],
       note: null
     })
     expect(quickView(file('a.PNG'), null).text).toBe('Save as JPG')
@@ -34,14 +40,14 @@ describe('a picture', () => {
 
   test('that moves says which one it is', () => {
     const { text, pictures } = quickView(file('a.gif'), null)
-    expect([text, pictures[0]!.name]).toEqual(['Save first picture as PNG', 'first picture'])
+    expect([text, pictures[0]!.name]).toEqual(['Save first picture as PNG', { added: 'first picture' }])
   })
 
   test('is saved with the layers that are seen', () => {
     const looks = rows.map((r) => ({ ...r, visible: r.name !== '空' }))
     expect(quickView(file('a.psd'), { rows, looks })).toEqual({
       text: 'Save this view as PNG',
-      pictures: [{ name: '3 layers', format: 'png', looks: [0, 128, 255, 255] }],
+      pictures: [wanted('3 layers', 'png', [0, 128, 255, 255])],
       note: '2 layers look different in Photoshop.'
     })
     const none = rows.map((r) => ({ ...r, visible: false }))
@@ -61,7 +67,7 @@ describe('layers', () => {
     expect(quick(2)).toEqual([
       {
         text: 'Save “عنوان” as PNG',
-        pictures: [{ name: 'عنوان', format: 'png', looks: [0, 0, 255, 0] }],
+        pictures: [wanted('عنوان', 'png', [0, 0, 255, 0])],
         note: 'The shadow of “عنوان” is not drawn.'
       }
     ])
@@ -71,13 +77,13 @@ describe('layers', () => {
     const [one, each] = quick(0, 1)
     expect(one).toEqual({
       text: 'Save 2 layers in one PNG',
-      pictures: [{ name: '2 layers', format: 'png', looks: [255, 128, 0, 0] }],
+      pictures: [wanted('2 layers', 'png', [255, 128, 0, 0])],
       note: null
     })
     expect(each!.text).toBe('Save as 2 separate PNGs')
     expect(each!.pictures.map((p) => [p.name, p.looks])).toEqual([
-      ['Луна', [0, 128, 0, 0]],
-      ['空', [255, 0, 0, 0]]
+      [{ added: 'Луна' }, [0, 128, 0, 0]],
+      [{ added: '空' }, [255, 0, 0, 0]]
     ])
   })
 

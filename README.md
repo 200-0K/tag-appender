@@ -8,6 +8,7 @@ Tag any file quickly, in folders of any size. Tags are saved in a small text fil
 
 - **Stays quick**, with a million files in the folder and with files of any size. Large photos, GIFs, videos and documents show something at once. Click a picture to see every pixel.
 - **Shows almost everything**: photos including camera raw, videos and sound of nearly any format, PDF, Photoshop, and other project files through the picture saved inside them. Files it cannot show can still be tagged, and open in their own app with one key.
+- **Saves pictures as PNG, JPG or WebP**, whole or a part of them, also many at once and with only some layers of a Photoshop file.
 - **Tags one file or many** with the same clicks. For many files it shows which tags they share.
 - **Keeps files safe**: it never overwrites a file without asking, and every change can be undone, also after a restart.
 - **Moves tagged files** to another folder if you want.

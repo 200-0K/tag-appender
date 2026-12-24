@@ -131,6 +131,28 @@ impl Library {
         std::iter::once(&self.root).chain(elsewhere).cloned().collect()
     }
 
+    /// The opened folder.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Those of the files that can be seen as a picture.
+    pub fn pictures(&self, ids: &[Id]) -> Vec<Id> {
+        let seen = |id: &Id| self.entries.get(*id as usize).is_some_and(|e| formats::of(self.extension(e)).1 == Viewer::Picture);
+        ids.par_iter().copied().filter(seen).collect()
+    }
+
+    /// Whether it is a file from Photoshop.
+    pub fn has_layers(&self, id: Id) -> bool {
+        self.entries
+            .get(id as usize)
+            .is_some_and(|e| [&b"psd"[..], b"psb"].iter().any(|x| self.extension(e).eq_ignore_ascii_case(x)))
+    }
+
+    fn extension(&self, entry: &Entry) -> &[u8] {
+        split_name(self.name(entry)).1
+    }
+
     pub fn marked(&self, mark: u8) -> Vec<Id> {
         (0..self.entries.len() as Id).into_par_iter().filter(|id| self.entries[*id as usize].flags & mark != 0).collect()
     }

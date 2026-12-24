@@ -17,6 +17,7 @@
   import document from '@tabler/icons/outline/file-text.svg?raw'
   import files from '@tabler/icons/outline/files.svg?raw'
   import other from '@tabler/icons/outline/file.svg?raw'
+  import exported from '@tabler/icons/outline/file-export.svg?raw'
   import filter from '@tabler/icons/outline/filter-2.svg?raw'
   import folder from '@tabler/icons/outline/folder.svg?raw'
   import grid from '@tabler/icons/outline/layout-grid.svg?raw'
@@ -59,6 +60,7 @@
     document,
     down,
     edit,
+    export: exported,
     files,
     filter,
     folder,

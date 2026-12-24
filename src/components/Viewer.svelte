@@ -1,13 +1,16 @@
 <!-- One file, with its details above and the right kind of preview below. -->
 <script lang="ts">
+  import { untrack } from 'svelte'
   import type { Size } from '../lib/api'
   import { app } from '../lib/app.svelte'
+  import { exporting } from '../lib/exporting.svelte'
   import { day, extension, moment, number, size } from '../lib/format'
   import { hasLayers } from '../lib/layers'
   import { layers } from '../lib/layers.svelte'
   import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
   import Layers from './Layers.svelte'
+  import Crop from './preview/Crop.svelte'
   import Details from './preview/Details.svelte'
   import Pdf from './preview/Pdf.svelte'
   import Picture from './preview/Picture.svelte'
@@ -16,11 +19,10 @@
   import WebPlayer from './preview/WebPlayer.svelte'
 
   const file = $derived(app.focus.file)
-  let measured = $state<{ path: string; width: number; height: number } | null>(null)
   let problem = $state<{ path: string; text: string } | null>(null)
 
   const dimensions = $derived(
-    measured && measured.path === file?.path && measured.width > 0 ? measured : null
+    app.measured && app.measured.path === file?.path && app.measured.width > 0 ? app.measured : null
   )
   const failed = $derived(problem && problem.path === file?.path ? problem.text : null)
 
@@ -30,6 +32,16 @@
   const looks = $derived(layered ? layers.numbers(path) : null)
   let [width, height] = $state([0, 0])
   const screen = $derived([width, height].map((side) => Math.round(side * devicePixelRatio)) as Size)
+
+  const isLayersNeeded = $derived(layered && (app.showLayers || exporting.open))
+  $effect(() => {
+    // The place for the picture gets its size a moment later.
+    if (isLayersNeeded && layers.path !== path && screen[0] > 0)
+      void layers.open(
+        untrack(() => file!),
+        screen
+      )
+  })
 
   const about = $derived(
     file
@@ -85,6 +97,16 @@
           <Icon name="layers" />
         </button>
       {/if}
+      {#if exporting.file || exporting.open}
+        <button
+          class={['icon-button', { on: exporting.open }]}
+          title="Export (Ctrl+E)"
+          aria-pressed={exporting.open}
+          onclick={exporting.toggle}
+        >
+          <Icon name="export" />
+        </button>
+      {/if}
       <button
         class={['icon-button', { on: file.bookmarked }]}
         title={file.bookmarked ? 'Remove bookmark (B)' : 'Bookmark (B)'}
@@ -111,28 +133,32 @@
         <Details {file} message={failed} />
       {:else if file.viewer === 'picture'}
         <Picture
+          fit={exporting.area !== null}
           {file}
           {screen}
           {looks}
           checks={layered}
-          onsize={(s) => (measured = { path: file.path, ...s })}
+          onsize={(s) => (app.measured = { path: file.path, width: s.width, height: s.height })}
           onproblem={(path, text) => (problem = { path, text })}
           onlayers={(error) => {
             layers.forget()
             app.fail(error)
           }}
         />
+        {#if exporting.area && exporting.size}
+          <Crop area={exporting.area} of={exporting.size} place={[width, height]} />
+        {/if}
       {:else if file.viewer === 'player' && app.boot.player}
         <Player
           {file}
-          onsize={(s) => (measured = { path: file.path, ...s })}
+          onsize={(s) => (app.measured = { path: file.path, width: s.width, height: s.height })}
           onproblem={(path, text) => (problem = { path, text })}
         />
       {:else if file.viewer === 'player'}
         {#key file.path}
           <WebPlayer
             {file}
-            onsize={(s) => (measured = { path: file.path, ...s })}
+            onsize={(s) => (app.measured = { path: file.path, width: s.width, height: s.height })}
             onproblem={(path, text) => (problem = { path, text })}
           />
         {/key}

@@ -1,6 +1,6 @@
 /** What can be saved of a file with one click, and what that is called. */
 
-import type { LayerRow, Row, Wanted } from './api'
+import type { Format, LayerRow, Row, Seen, Wanted } from './api'
 import { plural } from './format'
 import { count, note, numbers, only, type Look, type Picks } from './layers'
 
@@ -12,6 +12,19 @@ export interface Quick {
   note: string | null
 }
 
+/** For a JPG. More would only make the file larger. */
+export const QUALITY = 90
+
+/** All of what is seen, without cutting anything. */
+export const all = (looks: Seen['looks']): Seen => ({ looks, area: null, longest: null })
+
+const wanted = (added: string, format: Format, looks: Seen['looks']): Wanted => ({
+  name: { added },
+  format,
+  quality: QUALITY,
+  ...all(looks)
+})
+
 export const isPicture = (file: Row) => file.viewer === 'picture'
 
 /** The picture on screen. `changed` is there if the user has changed which layers are seen. */
@@ -22,14 +35,14 @@ export function quickView(
   if (changed) {
     const { rows, looks } = changed
     const { seen } = count(rows, looks)
-    const view: Wanted = { name: plural(seen, 'layer'), format: 'png', looks: numbers(looks) }
+    const view = wanted(plural(seen, 'layer'), 'png', numbers(looks))
     return { text: 'Save this view as PNG', pictures: seen ? [view] : [], note: note(rows, looks) }
   }
   const format = /\.png$/i.test(file.name) ? 'jpg' : 'png'
   const moves = /\.gif$/i.test(file.name)
   return {
     text: `Save ${moves ? 'first picture ' : ''}as ${format.toUpperCase()}`,
-    pictures: [{ name: moves ? 'first picture' : 'copy', format, looks: null }],
+    pictures: [wanted(moves ? 'first picture' : '', format, null)],
     note: null
   }
 }
@@ -39,11 +52,7 @@ export function quickLayers(rows: readonly LayerRow[], looks: readonly Look[], p
   // The others only change what is below them.
   const own = [...picks].filter((at) => rows[at]!.what !== 'adjustment').sort((a, b) => b - a)
   const alone = (picks: Picks) => only(rows, looks, picks)
-  const picture = (name: string, picks: Picks): Wanted => ({
-    name,
-    format: 'png',
-    looks: numbers(alone(picks))
-  })
+  const picture = (name: string, picks: Picks) => wanted(name, 'png', numbers(alone(picks)))
   const missing = note(rows, alone(new Set(own)))
   if (picks.size === 1) {
     const { name } = rows[[...picks][0]!]!

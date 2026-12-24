@@ -14,6 +14,8 @@
     screen: Size
     /** How to draw a picture with layers, if not like it was saved. */
     looks?: readonly number[] | null
+    /** Keeps all of it in view. */
+    fit?: boolean
     /** Shows where it is transparent. */
     checks?: boolean
     onsize: (size: { width: number; height: number }) => void
@@ -25,6 +27,7 @@
     file,
     screen,
     looks = null,
+    fit = false,
     checks = false,
     onsize,
     onproblem,
@@ -42,7 +45,8 @@
     looks: readonly number[] | null
   } | null>(null)
   let slow = $state(false)
-  let close = $state(false)
+  let wantsClose = $state(false)
+  const close = $derived(wantsClose && !fit)
   const path = $derived(file.path)
 
   function show(from: string, picture: Loaded, looks: readonly number[] | null, quick = false) {
@@ -61,7 +65,7 @@
 
   $effect(() => {
     void path
-    close = false
+    wantsClose = false
   })
 
   $effect(() => {
@@ -130,7 +134,7 @@
       (at - start - (room - side * scale) / 2) / scale
     const x = spot(event.clientX, left, width, shown.picture.width)
     const y = spot(event.clientY, top, height, shown.picture.height)
-    close = !close
+    wantsClose = !close
     if (!close) return
     // A press of the space bar has no position. Then the middle comes into view.
     const byKey = event.detail === 0
