@@ -88,7 +88,7 @@ export interface FileMenu {
   picks?: Picks
 }
 
-const NO_FILTER: Filter = { text: '', kinds: [], tagged: null, bookmarked: false, tag: null, search: 0 }
+const NO_FILTER: Filter = { text: '', kinds: [], tagged: null, bookmarked: false, tag: null }
 
 class App {
   boot = $state.raw<Boot>()!
@@ -126,13 +126,15 @@ class App {
   choice = $state.raw<Choice>(NOTHING)
 
   job = $state.raw<Job | null>(null)
+  /** Files are being changed or copied. */
+  #busy = $state(false)
   /** The user has cancelled it, but what is being written at this moment still has to come to an end. */
   stopping = $state(false)
   /**
-   * Whether a long task with many steps is running. What is pressed while a single file is slow, or while the task is
-   * about to end, waits its turn.
+   * Whether a long task with many steps is running. What is pressed while a single file is slow, or while a change to
+   * files is about to end, waits its turn.
    */
-  occupied = $derived((this.job?.total ?? 0) > 1 && !this.stopping)
+  occupied = $derived((this.job?.total ?? 0) > 1 && !(this.stopping && this.#busy))
   /** What undo would take back. */
   undoable = $state.raw<{ id: number; label: string } | null>(null)
 
@@ -170,12 +172,12 @@ class App {
    */
   #untouched = false
   #settling = false
-  #busy = false
   #last: Promise<unknown> = Promise.resolve()
   /** The change to files that was asked for last, until it ends. */
   #change: Promise<boolean> | null = null
   #steps = 0
-  #searches = 0
+  /** The filter that the list really has. */
+  #applied = NO_FILTER
   #queue: Promise<unknown> = Promise.resolve()
   #timer = 0
 
@@ -249,8 +251,6 @@ class App {
     if (this.occupied) return Promise.resolve(false)
     const work = this.#last.then(async () => {
       const before = this.undoable?.id ?? 0
-      // It is about the file and the list that come next.
-      await this.#queue
       this.#busy = true
       try {
         await task()
@@ -329,12 +329,23 @@ class App {
     this.#untouched = false
   }
 
-  #open(workspace: Workspace) {
+  async #open(workspace: Workspace) {
     this.#untouched = workspace.current === null
-    // Both were about the folder before.
+    // It was about the folder before.
     this.seen()
-    this.filter = { ...this.filter, tag: null }
-    return api.openWorkspace(workspace.id)
+    const opened = await api.openWorkspace(workspace.id)
+    // So were the files with a tag.
+    this.#applied = { ...this.#applied, tag: null }
+    if (this.filter.tag !== null) this.filter = this.#applied
+    return opened
+  }
+
+  /** Opens another workspace, without the filter of the one before. */
+  async #enter(workspace: Workspace) {
+    this.filter = NO_FILTER
+    await api.setFilter(NO_FILTER)
+    this.filter = this.#applied = NO_FILTER
+    return this.#open(workspace)
   }
 
   /** Requests are answered in order. Steps that pile up while one is running become a single one. */
@@ -387,23 +398,20 @@ class App {
     if (!unchanged) this.choice = carry(this.choice, this.known, this.list?.tags ?? [], this.grid)
   }
 
-  async setFilter(change: Partial<Omit<Filter, 'search'>>) {
+  async setFilter(change: Partial<Filter>) {
     const wanted = { ...this.filter, ...change }
-    if (change.tag) wanted.search = ++this.#searches
     this.filter = wanted
-    const apply = async () => this.#receive(await api.setFilter(this.filter))
     const next = this.#queue.then(async () => {
       if (this.filter !== wanted) return
-      try {
-        await apply()
-      } catch (e) {
-        this.fail(e)
-        // Only looking for a tag can fail or be cancelled. The rest still applies.
-        this.filter = { ...this.filter, tag: null }
-        await apply()
-      }
+      const focus = await api.setFilter(wanted)
+      this.#applied = wanted
+      await this.#receive(focus)
     })
-    this.#queue = next.catch(this.fail)
+    this.#queue = next.catch((e) => {
+      // Looking for the files with a tag can be cancelled. Never show another filter than the one the list has.
+      this.filter = this.#applied
+      this.fail(e)
+    })
     await this.#queue
   }
 
@@ -485,12 +493,10 @@ class App {
   }
 
   openWorkspace = (id: number) => {
-    this.filter = NO_FILTER
     this.choice = NOTHING
     return this.#switch(async () => {
       const { all } = await api.saveWorkspace($state.snapshot(this.workspace))
-      await api.setFilter(NO_FILTER)
-      return this.#open(all.find((w) => w.id === id)!)
+      return this.#enter(all.find((w) => w.id === id)!)
     })
   }
 
@@ -502,8 +508,7 @@ class App {
 
   deleteWorkspace = async () => {
     const { active } = await api.deleteWorkspace(this.workspace.id)
-    this.filter = NO_FILTER
-    await this.#switch(() => this.#open(active))
+    await this.#switch(() => this.#enter(active))
   }
 
   /** Changes the workspace and reads its folder again if that changed. */
@@ -648,6 +653,7 @@ class App {
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
   tag = () =>
     this.#changeFiles(async () => {
+      await this.#queue
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
       await this.#apply({

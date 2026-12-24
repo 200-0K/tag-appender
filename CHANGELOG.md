@@ -23,7 +23,6 @@
 - **Cancel** answers at once, also with hundreds of thousands of files, and Undo can follow right away.
 - Undo can be cancelled too. The next Undo takes back the rest.
 - Enter or the down key in the filter goes to the files and keeps the filter.
-- With only the files of one tag shown, typing in the filter answers at once. Before, every letter searched all tag files again.
 - Finding a tag starts at the first match, also in a long list that was scrolled down.
 - Every question and dialog can be typed into at once.
 - A paused video always looks paused. Before, it sometimes looked as if it still played on Windows.

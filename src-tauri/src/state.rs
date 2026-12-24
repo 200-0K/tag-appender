@@ -45,8 +45,6 @@ pub struct View {
     /// The file the workspace was left at, until the scan finds it.
     wanted: Option<PathBuf>,
     pub scanning: bool,
-    /// Which search for the files with a tag the filter of the library is from.
-    pub search: u32,
     /// What happened to files during the scan, which later results of the scan do not know about.
     news: Vec<News>,
     unreadable: Vec<String>,

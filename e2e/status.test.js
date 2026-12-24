@@ -263,7 +263,7 @@ describe('undo', () => {
     assert.deepEqual(app.files(), ['a.png'])
   })
 
-  it('narrows down the files with a tag while something runs', async () => {
+  it('shows the filter that the list has when another one has to wait', async () => {
     await app.click('#tag')
     await app.says('Tagged a.png')
     await app.clickOn(await app.tagRow('sea'), { right: true })
@@ -271,11 +271,11 @@ describe('undo', () => {
     await app.until(() => app.has('.chip'), 'the filter for the tag')
     await app.clickText('Auto tag')
     await app.says('Auto tagging a.png')
+    // The files with the tag cannot be looked for now.
     await app.type('#filter', 'x')
-    await app.waitForText('No file matches')
+    await app.until(() => app.run(() => document.querySelector('#filter').value === ''), 'the text to go')
     assert.equal(await app.text('.chip'), 'sea')
-    await app.driver.findElement(By.css('#filter')).sendKeys(Key.ESCAPE)
-    await app.waitForFile('a.png')
+    assert.equal(await app.title(), 'a.png')
     await app.click('.status .action')
     await app.says('Cancelled, nothing was changed')
     await app.click('.chip')

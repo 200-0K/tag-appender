@@ -115,8 +115,6 @@ export interface Filter {
   tagged: boolean | null
   bookmarked: boolean
   tag: string | null
-  /** Another number means that the files with the tag have to be looked for again. */
-  search: number
 }
 
 export type Target =
