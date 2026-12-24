@@ -171,11 +171,9 @@ class App {
   #untouched = false
   #settling = false
   #busy = false
-  /** Tasks that were asked for and have not ended. */
-  #waiting = 0
-  /** The last change to files among them came to nothing. It failed, was cancelled, or has a question first. */
-  #nothing = false
-  #last: Promise<void> = Promise.resolve()
+  #last: Promise<unknown> = Promise.resolve()
+  /** The change to files that was asked for last, until it ends. */
+  #change: Promise<boolean> | null = null
   #steps = 0
   #queue: Promise<unknown> = Promise.resolve()
   #timer = 0
@@ -243,12 +241,13 @@ class App {
 
   /**
    * Runs tasks that change files one after another, so that quick presses are not lost, and reports
-   * problems. During a long task with many steps, further ones are not taken.
+   * problems. During a long task with many steps, further ones are not taken. Returns whether there is
+   * something new to undo.
    */
-  #work(task: () => Promise<unknown>): Promise<void> {
-    if (this.occupied) return Promise.resolve()
-    if (this.#waiting++ === 0) this.#nothing = false
-    this.#last = this.#last.then(async () => {
+  #work(task: () => Promise<unknown>): Promise<boolean> {
+    if (this.occupied) return Promise.resolve(false)
+    const work = this.#last.then(async () => {
+      const before = this.undoable?.id ?? 0
       this.#busy = true
       try {
         await task()
@@ -258,10 +257,20 @@ class App {
         this.#busy = false
         this.#jobChanged(null)
         await this.#readUndoable()
-        this.#waiting--
       }
+      return (this.undoable?.id ?? 0) > before
     })
-    return this.#last
+    this.#last = work
+    return work
+  }
+
+  /** Does something that undo can take back. */
+  async #changeFiles(task: () => Promise<unknown>) {
+    if (this.occupied) return
+    const change = this.#work(task)
+    this.#change = change
+    await change
+    if (this.#change === change) this.#change = null
   }
 
   #jobChanged(job: Job | null) {
@@ -276,14 +285,6 @@ class App {
 
   /** Once everything is done that was asked for. */
   done = () => this.#last
-
-  /** Waits for a change to files. */
-  async #change<T extends Changed | Summary>(change: Promise<T>): Promise<T> {
-    this.#nothing = true
-    const result = await change
-    this.#nothing = !('label' in result && result.label)
-    return result
-  }
 
   #report(s: Summary) {
     const notes = [
@@ -389,8 +390,9 @@ class App {
       if (this.filter === wanted) await this.#receive(await api.setFilter(wanted))
     })
     this.#queue = next.catch((e) => {
-      if (change.tag) this.filter = { ...this.filter, tag: null }
       this.fail(e)
+      // Only looking for a tag can fail or be cancelled. The rest still applies.
+      if (this.filter === wanted && wanted.tag !== null) this.setFilter({ tag: null })
     })
     await this.#queue
   }
@@ -636,7 +638,7 @@ class App {
 
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
   tag = () =>
-    this.#work(async () => {
+    this.#changeFiles(async () => {
       await this.#queue
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
@@ -647,10 +649,10 @@ class App {
     })
 
   /** Goes on with a change after its questions were answered. */
-  answer = (change: Change) => this.#work(() => this.#apply(change))
+  answer = (change: Change) => this.#changeFiles(() => this.#apply(change))
 
   async #apply(change: Change) {
-    const result = await this.#change(api.apply(change))
+    const result = await api.apply(change)
     if (result.state === 'ask') {
       this.dialog = { kind: 'questions', questions: result.questions, change }
       return
@@ -661,9 +663,9 @@ class App {
 
   undo = () => {
     // While files are being changed, it is about that. If that comes to nothing, what was before it stays.
-    const about = this.#waiting > 0
+    const change = this.#change
     return this.#work(async () => {
-      if (about && this.#nothing) return
+      if (change && !(await change)) return
       if (!this.undoable) return this.say('Nothing to undo', { kind: 'note' })
       const { label, errors, part, list } = await api.undo()
       if (list !== null && list === this.list?.id) await this.editList({ do: 'read' })
@@ -677,8 +679,8 @@ class App {
   }
 
   returnFile = (file: Row) =>
-    this.#work(async () => {
-      this.#report(await this.#change(api.returnFile(file)))
+    this.#changeFiles(async () => {
+      this.#report(await api.returnFile(file))
       await this.go({ to: 'stay' })
     })
 
@@ -719,8 +721,8 @@ class App {
   saveEvery = (every: Every, place: Place) => this.#save((ask) => api.saveEvery(every, place, ask), null)
 
   #save = (task: Parameters<typeof drawing<Saved>>[0], note: string | null) =>
-    this.#work(async () => {
-      const saved = await this.#change(drawing(task))
+    this.#changeFiles(async () => {
+      const saved = await drawing(task)
       const { label, failed, errors, cancelled, path } = saved
       const missed = failed && (failed === 1 ? errors[0] : `Could not save ${plural(failed, 'file')}`)
       const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
@@ -763,15 +765,15 @@ class App {
       this.dialog = { kind: 'autoTag' }
       return
     }
-    await this.#work(async () => {
-      this.#report(await this.#change(api.autoTag()))
+    await this.#changeFiles(async () => {
+      this.#report(await api.autoTag())
       await this.go({ to: 'stay' })
     })
   }
 
   /** Renames or removes a tag in every listed file, after saying how many that are. */
   changeTagInFiles = (tag: string, to: string | null) =>
-    this.#work(async () => {
+    this.#changeFiles(async () => {
       const count = await api.countWithTag(tag)
       if (count === 0) return this.say(`No file here has the tag ${named(tag)}`, { kind: 'note' })
       const files = plural(count, 'file')
@@ -780,12 +782,12 @@ class App {
         title: to === null ? `Remove ${tag} from ${files}?` : `Rename ${tag} to ${to} in ${files}?`,
         text: 'This changes the tag files in this folder. You can undo it.',
         button: to === null ? 'Remove' : 'Rename',
-        done: () => this.#work(() => this.#tagChanged(api.changeTag(tag, to)))
+        done: () => this.#changeFiles(() => this.#tagChanged(api.changeTag(tag, to)))
       }
     })
 
   async #tagChanged(change: Promise<Changed>) {
-    const result = await this.#change(change)
+    const result = await change
     if (result.state === 'done') this.#report(result)
     await this.go({ to: 'stay' })
   }

@@ -263,6 +263,26 @@ describe('undo', () => {
     assert.deepEqual(app.files(), ['a.png'])
   })
 
+  it('brings back a tag that was deleted while something ran that came to nothing', async () => {
+    await app.addTags('wood')
+    await app.clickText('Auto tag')
+    await app.says('Auto tagging a.png')
+    await app.click('[title="Edit the tag list"]')
+    await app.clickTag('wood')
+    await app.clickText('Delete')
+    const gone = () =>
+      app.run(() => ![...document.querySelectorAll('.tag')].some((t) => /wood/.test(t.innerText)))
+    await app.until(gone, 'the tag to go')
+    await app.until(() => app.has('.undo[title*="Deleted"]'), 'something to undo')
+    await app.run(() => {
+      document.querySelector('.status .undo').click()
+      document.querySelector('.status .action').click()
+    })
+    await app.says('Undone: Deleted wood from the list')
+    await app.tagRow('wood')
+    await app.clickText('Done')
+  })
+
   it('brings deleted tags back, also after a restart', async () => {
     await app.click('[title="Edit the tag list"]')
     await app.clickTag('sea')
