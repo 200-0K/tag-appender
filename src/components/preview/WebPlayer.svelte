@@ -24,6 +24,8 @@
     else if (name === 'muted') media.muted = value === true
     else if (name === 'loop') loop = value === true
     else media.playbackRate = media.defaultPlaybackRate = Number(value)
+    // It counts from now on, and not only once the web view is done with it.
+    if ((name === 'pause' || name === 'time') && untrack(() => now)) tell()
   }
 
   function tell() {
@@ -35,6 +37,7 @@
       duration: known,
       paused,
       ended,
+      seeks: 0,
       idle: false,
       width,
       height,

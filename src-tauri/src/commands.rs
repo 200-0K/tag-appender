@@ -1239,8 +1239,9 @@ pub fn player_bounds(app: AppHandle, bounds: Option<Bounds>) {
     app.state::<Player>().place(bounds);
 }
 
+/// Not async, so that one comes after the other.
 #[tauri::command]
-pub async fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()> {
+pub fn player_set(app: AppHandle, name: String, value: Value) -> Reply<()> {
     app.state::<Player>().set(&name, value).map_err(|e| e.to_string())
 }
 

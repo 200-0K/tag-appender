@@ -37,6 +37,8 @@ pub struct Playing {
     duration: f64,
     paused: bool,
     ended: bool,
+    /// How often it was told to go somewhere, by which the interface recognises older news.
+    seeks: u64,
     /// Nothing is open, because the file is being moved or was let go of.
     idle: bool,
     /// The size of the video or of the cover, or 0 if there is nothing to see.
@@ -45,6 +47,22 @@ pub struct Playing {
     error: Option<String>,
     #[serde(skip)]
     picture: Picture,
+    #[serde(skip)]
+    going: Going,
+    #[serde(skip)]
+    seekable: bool,
+}
+
+/// How far mpv is with going to another time. Until it is there, it can still tell the old one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Going {
+    #[default]
+    There,
+    /// The number of the command.
+    Asked(u64),
+    /// An earlier one may have to end first.
+    Accepted,
+    Underway,
 }
 
 /// What mpv tells about the picture.
@@ -70,11 +88,24 @@ pub struct Player {
 }
 
 /// What mpv tells about.
-const OBSERVED: [&str; 9] =
-    ["time-pos", "pause", "eof-reached", "idle-active", "duration", "vid", "dwidth", "dheight", "video-out-params/rotate"];
+const OBSERVED: [&str; 10] = [
+    "time-pos",
+    "pause",
+    "eof-reached",
+    "idle-active",
+    "duration",
+    "seekable",
+    "vid",
+    "dwidth",
+    "dheight",
+    "video-out-params/rotate",
+];
 
 /// Those that can be the same for the next file. mpv only tells what has changed.
-const REPEATED: &[&str] = &["duration", "vid", "dwidth", "dheight", "video-out-params/rotate"];
+const REPEATED: &[&str] = &["duration", "seekable", "vid", "dwidth", "dheight", "video-out-params/rotate"];
+
+/// What does not count while mpv goes to another time.
+const PLACE: &[&str] = &["time-pos", "eof-reached"];
 
 /// How often the interface hears about the time, which is often enough for a smooth timeline.
 const TICK: Duration = Duration::from_millis(33);
@@ -88,6 +119,8 @@ struct Link {
     idle: watch::Receiver<bool>,
     /// Who waits for the answer to which command.
     asked: Asked,
+    /// Changes whenever there is news and mpv is not on its way to another time.
+    there: watch::Receiver<()>,
     /// Ends mpv when dropped.
     process: Child,
     #[cfg(windows)]
@@ -139,27 +172,48 @@ impl Player {
         self.start().await?;
         let file = reachable(path).to_string_lossy().into_owned();
         let path = path.to_string_lossy().into_owned();
-        *self.playing.lock().unwrap() = Playing { path, ..Default::default() };
+        {
+            let mut playing = self.playing.lock().unwrap();
+            *playing = Playing { path, seeks: playing.seeks, ..Default::default() };
+        }
         let usual = [("volume", json!(100)), ("muted", json!(false)), ("loop", json!(false)), ("speed", json!(1))];
         for (name, usual) in usual {
             self.set(name, settings.get(name).cloned().unwrap_or(usual))?;
         }
-        self.set("pause", false.into())?;
+        self.send(&["set_property".into(), "pause".into(), false.into()]);
         self.send(&["loadfile".into(), file.into(), "replace".into()]);
         Ok(())
     }
 
-    /// Changes how the file plays, or where.
+    /// Changes how the file plays, or where. A new time and a pause count at once, however long mpv takes.
     pub fn set(&self, name: &str, value: Value) -> Result<()> {
+        if name == "time" {
+            let time = value.as_f64().context("The time has to be a number")?;
+            let command = self.playing.lock().unwrap().go(time);
+            if let Some(link) = &*self.link.lock().unwrap() {
+                let _ = link.commands.send(command);
+            }
+            self.tell();
+            return Ok(());
+        }
         let (property, value) = match name {
             "pause" | "volume" | "speed" => (name, value),
-            "time" => ("time-pos", value),
             "muted" => ("mute", value),
             "loop" => ("loop-file", if value == true { "inf" } else { "no" }.into()),
             _ => bail!("Unknown player setting {name}"),
         };
+        let paused = (name == "pause").then_some(value == true);
         self.send(&["set_property".into(), property.into(), value]);
+        if let Some(paused) = paused {
+            self.playing.lock().unwrap().paused = paused;
+            self.tell();
+        }
         Ok(())
+    }
+
+    fn tell(&self) {
+        let playing = self.playing.lock().unwrap().clone();
+        let _ = self.app.emit("player", playing);
     }
 
     fn send(&self, command: &[Value]) {
@@ -184,11 +238,12 @@ impl Player {
     }
 
     async fn picture(&self, what: &str, format: &str) -> Result<Vec<u8>> {
-        let (commands, asked) = {
+        let (commands, asked, there) = {
             let link = self.link.lock().unwrap();
             let link = link.as_ref().context("There is no video.")?;
-            (link.commands.clone(), link.asked.clone())
+            (link.commands.clone(), link.asked.clone(), link.there.clone())
         };
+        arrive(&self.playing, there).await?;
         picture(&commands, &asked, what, format).await
     }
 
@@ -252,6 +307,17 @@ pub fn program<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf> {
     let name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
     let found = folders.into_iter().map(|folder| folder.join(name)).find(|path| path.is_file());
     found.context("The video player is missing from this installation.")
+}
+
+/// Waits until mpv shows the time it was last told to go to.
+async fn arrive(playing: &Mutex<Playing>, mut there: watch::Receiver<()>) -> Result<()> {
+    let arriving = async {
+        while playing.lock().unwrap().going != Going::There {
+            there.changed().await?;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(Duration::from_secs(10), arriving).await.context("The video takes too long to get there.")?
 }
 
 /// Lets mpv write what it shows into a file and reads it, which is the only way to get it.
@@ -336,6 +402,7 @@ async fn connect(
         }
     });
     let (now_idle, idle) = watch::channel(true);
+    let (now_there, there) = watch::channel(());
     let asked = Asked::default();
     let answers = asked.clone();
     tokio::spawn(async move {
@@ -357,6 +424,12 @@ async fn connect(
                 let mut playing = playing.lock().unwrap();
                 let before = playing.clone();
                 playing.update(&news);
+                if playing.going == Going::There {
+                    now_there.send_replace(());
+                    if before.going != Going::There {
+                        observe(&again, PLACE);
+                    }
+                }
                 (*playing != before).then(|| playing.clone())
             };
             if let Some(playing) = changed.filter(|_| !only_time || told.elapsed() >= TICK) {
@@ -371,6 +444,7 @@ async fn connect(
         commands,
         idle,
         asked,
+        there,
         process,
         #[cfg(windows)]
         _tie: tie,
@@ -397,7 +471,29 @@ pub fn tie_to_app(process: std::os::windows::io::RawHandle) -> Result<std::os::w
 }
 
 impl Playing {
+    /// Goes to another time, which counts from now on. Returns the command for mpv.
+    fn go(&mut self, time: f64) -> Value {
+        let id = stamp() >> 12;
+        self.seeks += 1;
+        // Otherwise it never gets there.
+        if self.seekable {
+            (self.time, self.ended, self.going) = (time, false, Going::Asked(id));
+        }
+        json!({ "command": ["set_property", "time-pos", time], "request_id": id })
+    }
+
     fn update(&mut self, news: &Value) {
+        self.going = match (self.going, news["event"].as_str()) {
+            (Going::Asked(id), _) if news["request_id"] == id && news["error"] == "success" => Going::Accepted,
+            (Going::Asked(id), _) if news["request_id"] == id => Going::There,
+            (Going::Asked(_), Some("seek")) => self.going,
+            (_, Some("seek")) => Going::Underway,
+            (Going::Underway, Some("playback-restart")) | (_, Some("start-file" | "end-file")) => Going::There,
+            (going, _) => going,
+        };
+        if self.going != Going::There && news["name"].as_str().is_some_and(|name| PLACE.contains(&name)) {
+            return;
+        }
         let data = &news["data"];
         let number = || data.as_u64().unwrap_or(0) as u32;
         match (news["event"].as_str(), news["name"].as_str()) {
@@ -405,6 +501,7 @@ impl Playing {
                 // At the start of a loop, the sound of the last round can still be on its way.
                 "time-pos" => self.time = data.as_f64().unwrap_or(self.time).max(0.0),
                 "duration" => self.duration = data.as_f64().unwrap_or(0.0),
+                "seekable" => self.seekable = data == true,
                 "pause" => self.paused = data == true,
                 "eof-reached" => self.ended = data == true,
                 "idle-active" => self.idle = data == true,
@@ -625,7 +722,10 @@ mod tests {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../e2e/media/old.avi");
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let playing = Arc::new(Mutex::new(Playing::default()));
-            let mut link = connect(Path::new(&mpv), None, playing.clone(), |_| {}).await.unwrap();
+            let told = Arc::new(Mutex::new(vec![]));
+            let hear = told.clone();
+            let tell = move |playing| hear.lock().unwrap().push(playing);
+            let mut link = connect(Path::new(&mpv), None, playing.clone(), tell).await.unwrap();
             link.commands.send(json!({ "command": ["loadfile", file, "replace"] })).unwrap();
             let wait = Duration::from_secs(10);
             tokio::time::timeout(wait, link.idle.wait_for(|i| !*i)).await.unwrap().unwrap();
@@ -640,6 +740,19 @@ mod tests {
             assert_eq!((&png[1..4], &png[18..20], &png[22..24]), (&b"PNG"[..], &[1, 64][..], &[0, 180][..]));
             assert!(picture(&link.commands, &link.asked, "nonsense", "png").await.is_err());
             assert!(link.asked.lock().unwrap().is_empty());
+            // A new time counts at once, and the old one does not come back.
+            told.lock().unwrap().clear();
+            for time in [0.6, 1.2, 2.4, 1.0, 2.0] {
+                let command = playing.lock().unwrap().go(time);
+                link.commands.send(command).unwrap();
+                assert_eq!(playing.lock().unwrap().time, time);
+                tokio::time::sleep(Duration::from_millis(3)).await;
+            }
+            arrive(&playing, link.there.clone()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let times = |told: &[Playing]| told.iter().filter(|p| p.seeks == 5).map(|p| p.time).collect::<Vec<_>>();
+            let times = times(&told.lock().unwrap());
+            assert!(times.len() > 2 && times.iter().all(|t| (1.9..2.6).contains(t)), "{times:?}");
             // Ending does not pause. That could hit the next file, which then would not start.
             link.commands.send(json!({ "command": ["seek", 99, "absolute-percent"] })).unwrap();
             let start = Instant::now();

@@ -295,6 +295,8 @@ export interface Playing {
   duration: number
   paused: boolean
   ended: boolean
+  /** How often it was told to go somewhere. News with a lower number is older than that. */
+  seeks: number
   /** Nothing is open, because the file is being moved or was let go of. */
   idle: boolean
   width: number

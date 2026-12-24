@@ -131,6 +131,13 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     assert.equal(app.read('1 夏の歌 - 0m01.5s.txt'), 'музыка, 歌')
     assert.equal(await app.title(), '1 夏の歌.webm', 'the video stays on the screen')
     await undo()
+
+    // Right after a jump, it is the picture from there.
+    await goTo(3.5)
+    await app.key(Key.CONTROL, 's')
+    await saved('1 夏の歌 - 0m03.5s.png')
+    looksLike(readPng(read('1 夏の歌 - 0m03.5s.png')).at(0.25, 0.5), COLOURS[3])
+    await undo()
   })
 
   it('waits while the menu is open', async () => {
@@ -189,9 +196,15 @@ describe('parts of video and sound', { skip: !hasPlayer() && 'mpv is not install
     assert.equal(await app.run(() => document.getElementById('end').value), '0:02.5')
     await type('end', '0:00.5')
     assert.deepEqual(await part(), [1, 1.05], 'the end stays behind the start')
-    await goTo(2)
-    await app.run(() => [...document.querySelectorAll('.time button')][1].click())
-    near((await part())[1], 2, 0.05, 'the end')
+    // The time one clicked on counts at once, even if the player needs a moment.
+    await app.run(() => {
+      const position = document.querySelector('[aria-label="Position"]')
+      position.value = 2
+      for (const type of ['input', 'change']) position.dispatchEvent(new Event(type, { bubbles: true }))
+      document.querySelectorAll('.time button')[1].click()
+    })
+    await app.until(async () => Math.abs((await part())[1] - 2) < 0.05, 'the end')
+    near(await time(), 2, 0.05, 'the time')
     await type('end', '2')
   })
 

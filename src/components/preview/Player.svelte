@@ -116,8 +116,13 @@
   {now}
   set={(name, value) => {
     // It was let go of to move it, but that did not work.
-    if (name === 'pause' && now?.idle) open(file)
-    else api.playerSet(name, value)
+    if (name === 'pause' && now?.idle) return open(file)
+    // It counts from now on, and not only once the player has heard of it.
+    if (now && name === 'pause') app.playing = { ...now, paused: value === true }
+    if (now && name === 'time') {
+      app.playing = { ...now, time: Number(value), ended: false, seeks: now.seeks + 1 }
+    }
+    api.playerSet(name, value)
   }}
 >
   <div class="area" {@attach follow}>

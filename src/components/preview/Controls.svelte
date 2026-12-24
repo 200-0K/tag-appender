@@ -35,31 +35,25 @@
   const inPart = $derived(part !== null && time >= part.start && time <= part.end)
   /** Whoever goes behind the part looks for a better end, so it does not stop there. */
   let isBehind = false
-  /** The way back to the start takes a moment, in which the time is still the old one. */
-  let returning = false
 
   function goTo(time: number) {
     isBehind = part !== null && time > part.end
-    returning = false
     set('time', time)
   }
 
-  function restart() {
-    goTo(part?.start ?? 0)
-    returning = true
-  }
+  const restart = () => goTo(part?.start ?? 0)
 
   export function toggle() {
     if (!now || cropping) return
+    const pause = playing
     if (now.ended || (part && Math.abs(time - part.end) < 0.05)) restart()
-    set('pause', playing)
+    set('pause', pause)
   }
 
   $effect(() => {
-    if (!part || !playing || isBehind) return
-    if (time < part.end) returning = false
-    else if (loop && !returning) restart()
-    else if (!returning) cut(part.end)
+    if (!part || !playing || isBehind || time < part.end) return
+    if (loop) restart()
+    else cut(part.end)
   })
 
   function cut(time: number) {

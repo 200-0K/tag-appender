@@ -159,7 +159,10 @@ class App {
     await Promise.all([
       on('library', (info) => this.#libraryChanged(info)),
       on('job', (job) => (this.job = job)),
-      on('player', (playing) => (this.playing = playing)),
+      on('player', (playing) => {
+        const now = this.playing
+        if (playing.path !== now?.path || playing.seeks >= now.seeks) this.playing = playing
+      }),
       on('update', (progress) => this.update && (this.update = { ...this.update, progress }))
     ])
     const boot = await api.boot()
