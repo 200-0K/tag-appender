@@ -58,6 +58,35 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(() => app.has('.controls [title^="Play"]'), 'the pause')
   })
 
+  it('stays paused, also when it was still telling where it is', async () => {
+    const wrong = await app.run(async () => {
+      const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+      const press = () =>
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }))
+      const isPaused = () => !!document.querySelector('.controls [title^="Play"]')
+      const wrong = []
+      // It is a short one, and must not end meanwhile.
+      const position = document.querySelector('[aria-label="Position"]')
+      position.value = 0
+      for (const type of ['input', 'change']) position.dispatchEvent(new Event(type, { bubbles: true }))
+      for (let round = 0; round < 30; round++) {
+        press()
+        await wait(25 + round)
+        if (isPaused()) wrong.push(`round ${round}: it did not play`)
+        press()
+        for (let look = 0; look < 6; look++) {
+          await wait(15)
+          if (!isPaused()) wrong.push(`round ${round}: it plays again`)
+        }
+      }
+      return wrong
+    })
+    assert.deepEqual(wrong, [])
+    const at = await seconds(app)
+    await new Promise((done) => setTimeout(done, 300))
+    assert.equal(await seconds(app), at)
+  })
+
   it('plays and pauses with a click on the picture', async () => {
     mouse(await app.middle('.screen'), 'click')
     await app.until(() => app.has('.controls [title^="Pause"]'), 'the video to play')

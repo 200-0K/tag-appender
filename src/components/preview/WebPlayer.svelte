@@ -37,7 +37,7 @@
       duration: known,
       paused,
       ended,
-      seeks: 0,
+      asked: 0,
       idle: false,
       picture: media.readyState ? width > 0 : null,
       width,

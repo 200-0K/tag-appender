@@ -21,6 +21,7 @@
 - **The grid opens where you are.** Before, it often stayed far above the file you had just looked at.
 - A folder opens at its first file every time. Before, it was sometimes the second one.
 - Every question and dialog can be typed into at once.
+- A paused video always looks paused. Before, it sometimes looked as if it still played on Windows.
 - If the video player crashes on a broken file, the next video plays right away. Before, it did not start on Windows.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
 - On Linux, every video starts by itself. Before, a large one sometimes did not.

@@ -177,7 +177,7 @@ class App {
       on('job', (job) => (this.job = job)),
       on('player', (playing) => {
         const now = this.playing
-        if (playing.path !== now?.path || playing.seeks >= now.seeks) this.playing = playing
+        if (playing.path !== now?.path || playing.asked >= now.asked) this.playing = playing
       }),
       on('update', (progress) => this.update && (this.update = { ...this.update, progress }))
     ])

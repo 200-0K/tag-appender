@@ -311,8 +311,8 @@ export interface Playing {
   duration: number
   paused: boolean
   ended: boolean
-  /** How often it was told to go somewhere. News with a lower number is older than that. */
-  seeks: number
+  /** How often it was told to pause, to play or to go somewhere. News with a lower number is older than that. */
+  asked: number
   /** Nothing is open, because the file is being moved or was let go of. */
   idle: boolean
   /** Whether there is something to see, which is a video or a cover. `null` until that is known. */
