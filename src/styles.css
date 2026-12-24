@@ -17,6 +17,8 @@
   --yellow-soft: #d9a4411a;
   --red: #e0655f;
   --mark: #101113;
+  /** The squares behind what is transparent. */
+  --check: #2b2d31;
   --shadow: 0 8px 28px #0008;
   /** The height of the title bar. */
   --bar: 48px;
@@ -40,6 +42,7 @@
   --yellow-soft: #9a6b0c1c;
   --red: #c23c36;
   --mark: #fff;
+  --check: #dcdde1;
   --shadow: 0 8px 28px #0003;
 }
 
@@ -177,6 +180,11 @@ button {
   background: var(--blue);
   color: var(--blue-text);
   font-weight: 600;
+}
+
+/* Shows that something is transparent. */
+.checks {
+  background: repeating-conic-gradient(var(--check) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px;
 }
 
 .mute {

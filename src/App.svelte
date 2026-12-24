@@ -8,6 +8,7 @@
   import WindowButtons from './components/WindowButtons.svelte'
   import { app } from './lib/app.svelte'
   import { keyName } from './lib/keys'
+  import { hasLayers } from './lib/layers'
 
   /** There the system draws its own buttons over the header. */
   const mac = navigator.userAgent.includes('Mac')
@@ -47,7 +48,8 @@
       g: () => app.showGrid(!app.grid),
       l: app.toggleList,
       o: () => app.openFile(),
-      t: () => field('tags')?.focus()
+      t: () => field('tags')?.focus(),
+      y: () => !app.grid && app.focus.file && hasLayers(app.focus.file) && app.toggleLayers()
     }
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),

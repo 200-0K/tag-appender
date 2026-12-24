@@ -1,9 +1,13 @@
 <!-- One file, with its details above and the right kind of preview below. -->
 <script lang="ts">
+  import type { Size } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { day, extension, moment, number, size } from '../lib/format'
+  import { hasLayers } from '../lib/layers'
+  import { layers } from '../lib/layers.svelte'
   import Empty from './Empty.svelte'
   import Icon from './Icon.svelte'
+  import Layers from './Layers.svelte'
   import Details from './preview/Details.svelte'
   import Pdf from './preview/Pdf.svelte'
   import Picture from './preview/Picture.svelte'
@@ -20,6 +24,13 @@
   )
   const failed = $derived(problem && problem.path === file?.path ? problem.text : null)
 
+  // Not from the file itself, which is another object after every step.
+  const path = $derived(file?.path ?? '')
+  const layered = $derived(!!file && hasLayers(file) && failed === null)
+  const looks = $derived(layered ? layers.numbers(path) : null)
+  let [width, height] = $state([0, 0])
+  const screen = $derived([width, height].map((side) => Math.round(side * devicePixelRatio)) as Size)
+
   const about = $derived(
     file
       ? [
@@ -32,7 +43,7 @@
   )
 </script>
 
-<section>
+<section class={{ layered: layered && app.showLayers }}>
   {#if file}
     <div class="title">
       <button
@@ -64,6 +75,16 @@
           ? 'Not in this filter'
           : `${number(app.focus.position + 1)} of ${number(app.focus.shown)}`}
       </span>
+      {#if layered}
+        <button
+          class={['icon-button', 'layers', { on: app.showLayers, changed: looks }]}
+          title="Layers (Y)"
+          aria-pressed={app.showLayers}
+          onclick={app.toggleLayers}
+        >
+          <Icon name="layers" />
+        </button>
+      {/if}
       <button
         class={['icon-button', { on: file.bookmarked }]}
         title={file.bookmarked ? 'Remove bookmark (B)' : 'Bookmark (B)'}
@@ -78,14 +99,21 @@
         <Icon name="open" />
       </button>
     </div>
-    <div class="stage">
+    <div class="stage" bind:clientWidth={width} bind:clientHeight={height}>
       {#if failed !== null}
         <Details {file} message={failed} />
       {:else if file.viewer === 'picture'}
         <Picture
           {file}
+          {screen}
+          {looks}
+          checks={layered}
           onsize={(s) => (measured = { path: file.path, ...s })}
           onproblem={(path, text) => (problem = { path, text })}
+          onlayers={(error) => {
+            layers.forget()
+            app.fail(error)
+          }}
         />
       {:else if file.viewer === 'player' && app.boot.player}
         <Player
@@ -111,6 +139,7 @@
         <Details {file} />
       {/if}
     </div>
+    {#if layered && app.showLayers}<Layers {file} {screen} />{/if}
   {:else}
     <div class="nothing"><Empty /></div>
   {/if}
@@ -123,7 +152,17 @@
     min-width: 0;
     min-height: 0;
   }
+  .layered {
+    grid-template-columns: minmax(0, 1fr) 240px;
+  }
+  /* In a small window, the layers go below the picture. */
+  @media (width < 1140px) {
+    .layered {
+      grid-template: 56px minmax(0, 3fr) minmax(0, 2fr) / minmax(0, 1fr);
+    }
+  }
   .title {
+    grid-column: 1 / -1;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -155,6 +194,19 @@
     padding: 0 6px;
     color: var(--green);
     white-space: nowrap;
+  }
+  .layers {
+    position: relative;
+  }
+  .changed::after {
+    content: '';
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--blue);
   }
   .stage {
     position: relative;

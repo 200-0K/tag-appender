@@ -55,6 +55,21 @@ export interface FileInfo extends Row {
   movedFrom: string | null
 }
 
+/** A layer of a Photoshop file. */
+export interface LayerRow {
+  name: string
+  what: 'group' | 'picture' | 'adjustment'
+  visible: boolean
+  /** From 0 to 255. */
+  opacity: number
+  clipped: boolean
+  /** What cannot be drawn like Photoshop does. */
+  inexact: string | null
+  group: number | null
+}
+
+export type Size = [width: number, height: number]
+
 export interface TagCounts {
   total: number
   tags: [string, number][]
@@ -218,6 +233,8 @@ export const api = {
   clearHistory: (what: History<boolean>, minutes: number | null) =>
     invoke<void>('clear_history', { what, minutes }),
   readText: (id: number) => invoke<[string, boolean]>('read_text', { id }),
+  /** From the bottom to the top. A group comes after the layers in it. */
+  layers: (id: number, screen: Size) => invoke<LayerRow[]>('layers', { id, screen }),
   openFile: (id: number, inFolder: boolean) => invoke<void>('open_file', { id, inFolder }),
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),
@@ -266,5 +283,5 @@ export function boundsOf(node: Element): Bounds {
 }
 
 /** The address of a file (`file`) or of a picture of it. `src-tauri/src/media.rs` answers. */
-export const url = (path: string, as: 'file' | 'view' | 'quick' | 'part' | 'thumb') =>
+export const url = (path: string, as: 'file' | 'view' | 'quick' | 'part' | 'thumb' | 'layers' | 'layer') =>
   convertFileSrc(`${as}/${path}`, 'media')

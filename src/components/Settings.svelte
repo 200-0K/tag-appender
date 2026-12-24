@@ -30,6 +30,7 @@
     ['R, M', 'Loop, sound on or off'],
     ['G', 'Switch between one file and the grid'],
     ['L', 'Show or hide the file list'],
+    ['Y', 'Show or hide the layers of a Photoshop file'],
     ['T, F', 'Find a tag, filter files'],
     ['B', 'Bookmark'],
     ['O', 'Open in its own app'],

@@ -1,7 +1,7 @@
 /** Gets pictures from the app and loads those around the current file early, so that they show at once. */
 
 import { canPlay, play } from './animation'
-import { url, type Row } from './api'
+import { url, type Row, type Size } from './api'
 import { pdfReader } from './pdf'
 import { pieces } from './pieces'
 
@@ -86,9 +86,32 @@ export function picture(file: Row): Promise<Picture | null> {
 export const quickPicture = (file: Row) =>
   load(file, `${url(file.path, 'quick')}?screen=${screenSize()}`).catch(() => null)
 
-/** Every pixel of a part. */
-export const part = (file: Row, area: [x: number, y: number, width: number, height: number]) =>
-  load(file, `${url(file.path, 'part')}?area=${area}`)
+/** Every pixel of a part. `looks` are for the layers, if they were changed. */
+export const part = (
+  file: Row,
+  area: [x: number, y: number, width: number, height: number],
+  looks: readonly number[] = []
+) => load(file, `${url(file.path, 'part')}?area=${[...area, ...looks]}`)
+
+let drawing: Promise<unknown> = Promise.resolve()
+let latest = 0
+
+/**
+ * The picture drawn from its layers. There is a number from 0, for hidden, to 255 for each layer. One is drawn at a
+ * time, and those that were overtaken meanwhile give nothing.
+ */
+export async function drawn(file: Row, screen: Size, looks: readonly number[]): Promise<Picture | null> {
+  const turn = ++latest
+  await drawing
+  if (turn !== latest) return null
+  const loading = load(file, `${url(file.path, 'layers')}?looks=${[...screen, ...looks]}`)
+  drawing = loading.catch(() => {})
+  return loading
+}
+
+/** A little picture of one layer, if it has one. */
+export const layerPicture = (file: Row, screen: Size, layer: number, side: number) =>
+  load(file, `${url(file.path, 'layer')}?at=${[...screen, layer, side]}`).catch(() => null)
 
 /** Prepares the files around the current one and lets go of all others. */
 export function prepare(current: Row | null, near: readonly Row[]) {

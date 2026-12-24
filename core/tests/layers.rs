@@ -1,7 +1,7 @@
 //! Photoshop files made here, with one colour for each layer.
 
 use std::path::PathBuf;
-use tag_core::preview::layers::{Area, Layers, Look, What};
+use tag_core::preview::layers::{Area, Layers, Look, OnScreen, What};
 use tempfile::TempDir;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -12,6 +12,7 @@ const HIGH: i32 = 4;
 const ALL: Area = Area { left: 0, top: 0, right: WIDE, bottom: HIGH };
 const LEFT: Area = Area { right: 4, ..ALL };
 
+#[derive(Clone)]
 struct Made {
     name: &'static str,
     area: Area,
@@ -233,9 +234,92 @@ fn what_cannot_be_drawn_is_said() {
         (layers.layers[0].what, layers.layers[0].inexact)
     };
     assert_eq!(with(b"levl", &[0; 4]), (What::Adjustment, Some("Adjustment")));
-    assert_eq!(with(b"lfx2", b"....enabbool\x01..."), (What::Picture, Some("Effects")));
-    assert_eq!(with(b"lfx2", b"....enabbool\x00..."), (What::Picture, None), "they are switched off");
+    let effect = |kind: &str, on: u8| [kind.as_bytes(), &[0, 0, 0, 15, 0, 0, 0, 0], b"enabbool", &[on]].concat();
+    assert_eq!(with(b"lfx2", &effect("DrSh", 1)), (What::Picture, Some("Shadow")));
+    assert_eq!(with(b"lfx2", &effect("DrSh", 0)), (What::Picture, None), "it is switched off");
+    assert_eq!(with(b"lfx2", &[effect("DrSh", 0), effect("FrFX", 1)].concat()).1, Some("Stroke"));
+    assert_eq!(with(b"lmfx", &[effect("DrSh", 1), effect("FrFX", 1)].concat()).1, Some("Effects"));
+    assert_eq!(with(b"lfx2", &[b"masterFXSwitchbool\0".to_vec(), effect("DrSh", 1)].concat()).1, None);
+    assert_eq!(with(b"lfx2", b"enabbool\x01").1, Some("Effects"));
     assert_eq!(with(b"iOpa", &[255, 0, 0, 0]), (What::Picture, None));
+}
+
+/// The colours of a row of the picture on the screen.
+fn seen(layers: &OnScreen, looks: &[Look], y: u32) -> Vec<[u8; 4]> {
+    let image = layers.draw(looks).unwrap();
+    (0..image.width()).map(|x| image.get_pixel(x, y).0).collect()
+}
+
+#[test]
+fn on_a_smaller_screen_pixels_are_averages() {
+    // From the second column to the fifth, so that both ends cover a half of a pixel on the screen.
+    let part = Area { left: 1, right: 5, ..ALL };
+    let made = || [layer("white", ALL, WHITE), layer("red", part, RED)];
+    // A half of 255, rounded once for the copy and once for the picture.
+    let half = [255, 127, 127, 255];
+
+    let (_file, layers) = open(&made());
+    let on = OnScreen::new(layers, (4, 2));
+    let mut looks = on.all.looks();
+    assert_eq!(on.draw(&looks).unwrap().dimensions(), (4, 2));
+    assert_eq!(seen(&on, &looks, 1), [half, RED, half, WHITE]);
+    looks[0].visible = false;
+    assert_eq!(seen(&on, &looks, 0), [[255, 0, 0, 128], RED, [255, 0, 0, 128], [0; 4]], "colours stay pure where they end");
+
+    // With every pixel, it is the same as the picture itself.
+    let (_file, layers) = open(&made());
+    let on = OnScreen::new(layers, (100, 100));
+    assert_eq!(on.draw(&looks).unwrap(), on.all.draw(&looks, ALL).unwrap());
+
+    // The last pixel stands for fewer than the others.
+    let (_file, layers) = open(&made());
+    let on = OnScreen::new(layers, (2, 2));
+    assert!(!on.is_enough_for((8, 4)) && on.is_enough_for((2, 1)));
+    looks[0].visible = true;
+    assert!(seen(&on, &looks, 0).iter().all(|c| c[3] == 255));
+}
+
+#[test]
+fn masks_and_groups_on_a_smaller_screen() {
+    let mask = Some(Area { right: 2, ..ALL });
+    let made = [
+        layer("white", ALL, WHITE),
+        end(),
+        Made { mask, ..layer("red", ALL, RED) },
+        Made { mask: Some(LEFT), ..group("g", b"norm") },
+        layer("grey", Area { left: 6, right: 100, bottom: 100, ..ALL }, GREY),
+    ];
+    let (_file, layers) = open(&made);
+    let on = OnScreen::new(layers, (4, 2));
+    let looks = on.all.looks();
+    assert_eq!(seen(&on, &looks, 0), [RED, WHITE, WHITE, GREY]);
+}
+
+#[test]
+fn each_layer_has_a_little_picture() {
+    let made = [layer("white", ALL, WHITE), end(), layer("red", LEFT, RED), group("g", b"norm")];
+    let (_file, layers) =
+        open(&[made, [layer("a", Area { left: 50, right: 60, ..ALL }, RED), end(), layer("b", ALL, RED), end()]].concat());
+    let on = OnScreen::new(layers, (100, 100));
+    let little = |at: usize, size| on.little(at, size).unwrap();
+    let red = little(1, (2, 2)).unwrap();
+    assert_eq!((red.dimensions(), red.get_pixel(1, 1).0), ((2, 2), RED), "without what is empty around it");
+    assert_eq!(little(0, (100, 100)).unwrap().dimensions(), (8, 4));
+    assert!(little(2, (2, 2)).is_none(), "a group");
+    assert!(little(3, (2, 2)).is_none(), "outside of the picture");
+    assert!(on.little(100, (2, 2)).is_err());
+}
+
+#[test]
+fn a_file_that_was_changed_is_not_mixed_up_with_the_old_one() {
+    let (file, layers) = open(&[layer("white", ALL, WHITE)]);
+    let on = OnScreen::new(layers, (100, 100));
+    let looks = on.all.looks();
+    assert!(on.all.is_current());
+    assert!(on.prepare(&looks, &|| false).is_err(), "not needed any more");
+    std::fs::write(&file.path, photoshop(&[layer("red", ALL, RED), layer("a", LEFT, RED)], false, false)).unwrap();
+    assert!(!on.all.is_current());
+    assert!(on.draw(&looks).is_err() && on.all.draw(&looks, ALL).is_err());
 }
 
 #[test]
@@ -246,7 +330,15 @@ fn damaged_files_give_an_error_instead_of_a_crash() {
         let whole = photoshop(&made, deep, big);
         let tried = |content: &[u8]| {
             let file = file(content);
-            Layers::open(&file.path).and_then(|l| l.draw(&l.looks(), ALL)).is_ok()
+            Layers::open(&file.path)
+                .and_then(|l| {
+                    let image = l.draw(&l.looks(), ALL)?;
+                    let on = OnScreen::new(l, (4, 4));
+                    (0..on.all.layers.len()).try_for_each(|at| on.little(at, (2, 2)).map(drop))?;
+                    on.draw(&on.all.looks())?;
+                    Ok(image)
+                })
+                .is_ok()
         };
         assert!(tried(&whole));
         for cut in (0..whole.len() - 8).step_by(3) {

@@ -80,6 +80,7 @@ fn main() {
             commands::history,
             commands::clear_history,
             commands::read_text,
+            commands::layers,
             commands::open_file,
             commands::apply,
             commands::change_tag,

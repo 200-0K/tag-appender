@@ -13,6 +13,7 @@ use tag_core::edit::Edit;
 use tag_core::formats::Viewer;
 use tag_core::library::{mark, Filter, Id, Row};
 use tag_core::ops::{self, Clash, Questions, Request, Shared, Step, TagCounts, Unit};
+use tag_core::preview::layers::What;
 use tag_core::store::{Group, History, Tag, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
 use tauri::{AppHandle, Manager};
@@ -409,6 +410,43 @@ pub async fn clear_history(app: AppHandle, what: History<bool>, minutes: Option<
 #[tauri::command]
 pub async fn read_text(app: AppHandle, id: Id) -> Reply<(String, bool)> {
     run(app, move |app| preview::text(&path_of(app, id)?)).await
+}
+
+/// A layer of a Photoshop file. The outermost ones have no group.
+#[derive(Serialize)]
+pub struct LayerRow {
+    name: String,
+    what: What,
+    visible: bool,
+    opacity: u8,
+    /// Only shows where the layer below it does.
+    clipped: bool,
+    /// What cannot be drawn like Photoshop does.
+    inexact: Option<&'static str>,
+    group: Option<usize>,
+}
+
+/// From the bottom to the top. A group comes after the layers in it. `screen` is how large the picture is seen.
+#[tauri::command]
+pub async fn layers(app: AppHandle, id: Id, screen: (u32, u32)) -> Reply<Vec<LayerRow>> {
+    run(app, move |app| {
+        let layers = &app.media.layers(&path_of(app, id)?, Some(screen))?.all.layers;
+        let mut group = vec![None; layers.len()];
+        for (at, layer) in layers.iter().enumerate() {
+            layer.children.iter().for_each(|child| group[*child] = Some(at));
+        }
+        let rows = layers.iter().zip(group).map(|(l, group)| LayerRow {
+            name: l.name.clone(),
+            what: l.what,
+            visible: l.visible,
+            opacity: l.opacity,
+            clipped: l.clipped,
+            inexact: l.inexact,
+            group,
+        });
+        Ok(rows.collect())
+    })
+    .await
 }
 
 #[tauri::command]

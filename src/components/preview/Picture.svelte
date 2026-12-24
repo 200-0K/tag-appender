@@ -4,28 +4,50 @@
 -->
 <script lang="ts">
   import { untrack } from 'svelte'
-  import type { FileInfo } from '../../lib/api'
+  import type { FileInfo, Size } from '../../lib/api'
   import { lookClosely } from '../../lib/closeup'
-  import { drop, picture, quickPicture, release, type Picture as Loaded } from '../../lib/pictures'
+  import { drawn, drop, picture, quickPicture, release, type Picture as Loaded } from '../../lib/pictures'
 
   interface Props {
     file: FileInfo
+    /** The size of the place for it, in real pixels. */
+    screen: Size
+    /** How to draw a picture with layers, if not like it was saved. */
+    looks?: readonly number[] | null
+    /** Shows where it is transparent. */
+    checks?: boolean
     onsize: (size: { width: number; height: number }) => void
     onproblem: (path: string, text: string) => void
+    /** The layers could not be drawn. */
+    onlayers?: (error: unknown) => void
   }
-  const { file, onsize, onproblem }: Props = $props()
+  const {
+    file,
+    screen,
+    looks = null,
+    checks = false,
+    onsize,
+    onproblem,
+    onlayers = () => {}
+  }: Props = $props()
 
   let box: HTMLElement
   let view: HTMLElement
   let parts: HTMLElement
   /** What is on screen: the file it belongs to, and whether it is only there until the picture is. */
-  let shown = $state.raw<{ path: string; picture: Loaded; quick: boolean } | null>(null)
+  let shown = $state.raw<{
+    path: string
+    picture: Loaded
+    quick: boolean
+    looks: readonly number[] | null
+  } | null>(null)
   let slow = $state(false)
   let close = $state(false)
   const path = $derived(file.path)
 
-  function show(from: string, picture: Loaded, quick = false) {
-    shown = { path: from, picture, quick }
+  function show(from: string, picture: Loaded, looks: readonly number[] | null, quick = false) {
+    shown = { path: from, picture, quick, looks }
+    picture.element.classList.toggle('checks', checks)
     box.replaceChildren(picture.element)
     release()
     onsize(picture)
@@ -38,30 +60,45 @@
   }
 
   $effect(() => {
-    const wanted = path
-    let current = true
+    void path
     close = false
+  })
+
+  $effect(() => {
+    const [wanted, drawing] = [path, looks]
+    let current = true
     const patience = setTimeout(() => {
       slow = true
       if (shown && shown.path !== wanted) clear()
     }, 250)
-    const ready = untrack(() => picture(file))
+    const ready = untrack(() => (drawing ? drawn(file, screen, drawing) : picture(file)))
     let done = false
     ready
       .then((found) => {
         done = true
-        if (current && found) show(wanted, found)
+        if (!found) return
+        // While a slider moves, this one is late, but still newer than what is on screen.
+        const late = drawing && looks && path === wanted
+        if (current || late) show(wanted, found, drawing)
+        // It is only for now, while the picture itself may be needed again.
+        if (drawing) drop(found)
       })
-      .catch(() => current && onproblem(wanted, 'This picture cannot be shown.'))
+      .catch((error) => {
+        if (!current) return
+        if (drawing) onlayers(error)
+        else onproblem(wanted, 'This picture cannot be shown.')
+      })
       .finally(() => {
         clearTimeout(patience)
         if (current) slow = false
       })
-    untrack(() => quickPicture(file)).then((found) => {
-      if (!found) return
-      if (current && !done) show(wanted, found, true)
-      drop(found)
-    })
+    if (!drawing && untrack(() => shown?.path) !== wanted) {
+      untrack(() => quickPicture(file)).then((found) => {
+        if (!found) return
+        if (current && !done) show(wanted, found, null, true)
+        drop(found)
+      })
+    }
     return () => {
       current = false
       clearTimeout(patience)
@@ -75,7 +112,8 @@
       untrack(() => file),
       shown.picture,
       view,
-      parts
+      parts,
+      shown.looks ?? undefined
     )
   })
 
@@ -111,11 +149,13 @@
 
 <button
   bind:this={view}
-  class={['picture', { close, reduced: shown && isReduced(shown.picture) }]}
+  class={['picture', { close, checked: checks, reduced: shown && isReduced(shown.picture) }]}
   style:--width="{shown?.picture.width ?? 0}px"
   style:--height="{shown?.picture.height ?? 0}px"
+  style:--ratio={shown ? shown.picture.width / shown.picture.height : 1}
   data-path={shown?.path}
   data-quick={shown?.quick || undefined}
+  data-looks={shown?.looks || undefined}
   onclick={toggle}
   title={close ? 'Fit to window' : 'Show at full size'}
 >
@@ -147,6 +187,17 @@
   .reduced .fitted > :global(*) {
     object-fit: contain;
   }
+  /* Exactly as large as the picture, because the squares would show beside it. */
+  .checked {
+    display: grid;
+    place-items: center;
+    container-type: size;
+  }
+  .checked .fitted > :global(*) {
+    width: min(var(--width), 100cqw, 100cqh * var(--ratio));
+    height: auto;
+    aspect-ratio: var(--ratio);
+  }
   .close {
     display: grid;
     overflow: auto;
@@ -160,12 +211,21 @@
     margin: auto;
   }
   .close .fitted > :global(*) {
+    width: 100%;
+    height: 100%;
     object-fit: fill;
   }
   .close .parts {
     position: absolute;
     inset: 0;
     display: block;
+  }
+  /* They must hide what is below them where they are transparent. */
+  .parts > :global(*) {
+    background: var(--bg);
+  }
+  .checked .parts > :global(*) {
+    background: repeating-conic-gradient(var(--check) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px;
   }
   .loading {
     position: absolute;

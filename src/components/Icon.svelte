@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import warning from '@tabler/icons/outline/alert-triangle.svg?raw'
   import back from '@tabler/icons/outline/arrow-back-up.svg?raw'
   import moved from '@tabler/icons/outline/arrow-right.svg?raw'
   import bolt from '@tabler/icons/outline/bolt.svg?raw'
@@ -9,6 +10,8 @@
   import right from '@tabler/icons/outline/chevron-right.svg?raw'
   import up from '@tabler/icons/outline/chevron-up.svg?raw'
   import more from '@tabler/icons/outline/dots.svg?raw'
+  import shown from '@tabler/icons/outline/eye.svg?raw'
+  import hidden from '@tabler/icons/outline/eye-off.svg?raw'
   import document from '@tabler/icons/outline/file-text.svg?raw'
   import other from '@tabler/icons/outline/file.svg?raw'
   import filter from '@tabler/icons/outline/filter-2.svg?raw'
@@ -32,6 +35,7 @@
   import search from '@tabler/icons/outline/search.svg?raw'
   import single from '@tabler/icons/outline/rectangle.svg?raw'
   import settings from '@tabler/icons/outline/settings.svg?raw'
+  import layers from '@tabler/icons/outline/stack-2.svg?raw'
   import trash from '@tabler/icons/outline/trash.svg?raw'
   import video from '@tabler/icons/outline/video.svg?raw'
   import muted from '@tabler/icons/outline/volume-off.svg?raw'
@@ -54,7 +58,9 @@
     filter,
     folder,
     grid,
+    hidden,
     image,
+    layers,
     left,
     lock,
     loop,
@@ -74,13 +80,15 @@
     right,
     search,
     settings,
+    shown,
     sidebar,
     single,
     trash,
     unlock,
     up,
     video,
-    volume
+    volume,
+    warning
   }
   export type IconName = keyof typeof icons
 </script>

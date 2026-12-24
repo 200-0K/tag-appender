@@ -27,6 +27,7 @@ import {
   type Update
 } from './api'
 import { number, plural } from './format'
+import { layers } from './layers.svelte'
 import { forget, prepare } from './pictures'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
 
@@ -298,9 +299,16 @@ class App {
 
   toggleList = () => this.set('list', !this.showList)
 
+  get showLayers() {
+    return this.settings.layers !== false
+  }
+
+  toggleLayers = () => this.set('layers', !this.showLayers)
+
   /** Reads the folder again. */
   refresh = async () => {
     forget()
+    layers.forget()
     this.filter = { ...this.filter, tag: null }
     await this.change({ subfolders: this.workspace.subfolders })
   }

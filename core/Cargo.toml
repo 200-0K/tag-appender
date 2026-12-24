@@ -12,11 +12,11 @@ bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 chardetng = "1"
 encoding_rs = "0.8"
 fast_image_resize = { version = "5", features = ["image", "rayon"] }
-flate2 = "1"
 hayro-jpeg2000 = "0.6.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "png", "qoi", "rayon", "tga", "tiff", "webp"] }
 jpeg-decoder = "0.3"
 jxl-oxide = { version = "0.12.6", features = ["image"] }
+miniz_oxide = "0.9"
 moxcms = "0.8"
 rayon = "1"
 resvg = { version = "0.51", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
@@ -37,4 +37,5 @@ rustix = { version = "1", features = ["fs", "process"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [dev-dependencies]
+flate2 = "1"
 tempfile = "3"

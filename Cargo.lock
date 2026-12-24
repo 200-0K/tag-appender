@@ -4603,6 +4603,7 @@ dependencies = [
  "image",
  "jpeg-decoder",
  "jxl-oxide",
+ "miniz_oxide 0.9.1",
  "moxcms",
  "rayon",
  "resvg",

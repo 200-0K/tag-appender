@@ -33,7 +33,8 @@ export function lookClosely(
   file: Row,
   size: { width: number; height: number },
   view: HTMLElement,
-  layer: HTMLElement
+  layer: HTMLElement,
+  looks?: readonly number[]
 ) {
   /** Every square that was asked for, and its picture once it is there. */
   const parts = new Map<string, Picture | null>()
@@ -62,7 +63,7 @@ export function lookClosely(
     parts.set(key, null)
     loading++
     // Without it, the picture below stays as sharp as it is.
-    const found = await part(file, [x, y, SIDE, SIDE]).catch(() => null)
+    const found = await part(file, [x, y, SIDE, SIDE], looks).catch(() => null)
     loading--
     if (!found) return
     if (ended) return drop(found)
