@@ -83,6 +83,11 @@ button:disabled {
   opacity: 0.4;
 }
 
+/* An icon that changes while the mouse is down would swallow the click. */
+button svg {
+  pointer-events: none;
+}
+
 :focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: -2px;

@@ -56,10 +56,11 @@ describe('layers', () => {
         }`
       })
     )
-  /** The colours at these places of the picture, from 0 to 1. */
+  /** The colours at these places of the picture, from 0 to 1, or nothing while it is not drawn yet. */
   const colours = (...places) =>
     app.run((places) => {
       const canvas = document.querySelector('.stage .fitted canvas')
+      if (!canvas?.width) return null
       return places.map(([x, y]) => [
         ...canvas.getContext('2d').getImageData(x * canvas.width, y * canvas.height, 1, 1).data
       ])
@@ -68,7 +69,7 @@ describe('layers', () => {
   const TOP_RIGHT = [0.8, 0.2]
   const BOTTOM = [0.5, 0.8]
   const look = async (wanted) => {
-    const matches = (found) => found.every((c, i) => c.every((v, j) => Math.abs(v - wanted[i][j]) <= 1))
+    const matches = (found) => found?.every((c, i) => c.every((v, j) => Math.abs(v - wanted[i][j]) <= 1))
     let found
     await app
       .until(async () => matches((found = await colours(TOP_LEFT, TOP_RIGHT, BOTTOM))), 'the colours', 4000)
