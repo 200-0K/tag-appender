@@ -7,6 +7,7 @@
   import { layers } from '../lib/layers.svelte'
   import Icon from './Icon.svelte'
   import LayerPicture from './LayerPicture.svelte'
+  import Slider from './Slider.svelte'
 
   /** `screen` is the size of the place for the picture. */
   const { file, screen }: { file: FileInfo; screen: Size } = $props()
@@ -125,14 +126,7 @@
       </div>
       <label class="mute">
         Opacity
-        <input
-          type="range"
-          min="0"
-          max="100"
-          {value}
-          oninput={(e) => layers.fade(layers.picks, fromPercent(e.currentTarget.valueAsNumber))}
-          onpointerup={(e) => e.currentTarget.blur()}
-        />
+        <Slider {value} change={(value) => layers.fade(layers.picks, fromPercent(value))} />
         <span class="numbers">{value}%</span>
       </label>
     </footer>
@@ -147,15 +141,14 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    border: solid var(--line);
-    border-width: 1px 0 0 1px;
+    border-left: 1px solid var(--line);
   }
   header {
     display: flex;
     align-items: center;
     gap: 8px;
     flex: none;
-    height: 38px;
+    height: 40px;
     padding: 0 6px 0 14px;
   }
   header b {
@@ -178,7 +171,7 @@
     display: flex;
     align-items: center;
     height: 32px;
-    border-radius: 6px;
+    border-radius: var(--round);
   }
   .layer:hover {
     background: var(--hover);
@@ -265,10 +258,6 @@
   footer label span {
     width: 34px;
     text-align: right;
-  }
-  input {
-    flex: 1;
-    min-width: 0;
   }
   .note {
     flex: none;

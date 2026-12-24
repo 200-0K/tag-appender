@@ -2,33 +2,31 @@
   import { app } from '../lib/app.svelte'
   import { deleteList, importLists, newGroup, newList, renameList } from '../lib/ask'
   import type { Place } from '../lib/menu'
-  import Icon from './Icon.svelte'
+  import Item from './Item.svelte'
   import Menu from './Menu.svelte'
 
   const { at, close }: { at: Place; close: () => void } = $props()
   const list = $derived(app.list)
 </script>
 
-<Menu {at} {close} width={280}>
+<Menu {at} {close}>
   <div class="caption">Tag lists</div>
-  {#each app.lists as { id, name } (id)}
-    <button class="item" role="menuitemradio" aria-checked={id === list?.id} onclick={() => app.openList(id)}>
-      <Icon name={id === list?.id ? 'check' : 'document'} />
-      <span class="ellipsis">{name}</span>
-    </button>
-  {/each}
-  <hr />
-  <button class="item" role="menuitem" onclick={newList}><Icon name="plus" /> New tag list</button>
-  <button class="item" role="menuitem" onclick={newGroup} disabled={!list}>
-    <Icon name="plus" /> New group
-  </button>
-  <button class="item" role="menuitem" onclick={importLists}><Icon name="open" /> Import tag lists</button>
-  {#if list}
-    <button class="item" role="menuitem" onclick={() => renameList(list)}>
-      <Icon name="edit" /> <span class="ellipsis">Rename {list.name}</span>
-    </button>
-    <button class="item" role="menuitem" onclick={() => deleteList(list)}>
-      <Icon name="trash" /> <span class="ellipsis">Delete {list.name}</span>
-    </button>
+  <div class="many">
+    {#each app.lists as { id, name } (id)}
+      <Item icon="tags" chosen={id === list?.id} onclick={() => app.openList(id)}>{name}</Item>
+    {/each}
+  </div>
+  <Item icon="plus" onclick={newList}>New tag list</Item>
+  <Item icon="import" onclick={importLists}>Import tag lists</Item>
+  {#if !list}
+    <Item icon="text" onclick={() => (app.dialog = { kind: 'listText' })}>Write tags as text</Item>
+  {:else}
+    <hr />
+    <div class="caption ellipsis">{list.name}</div>
+    <Item icon="plus" onclick={newGroup}>New group</Item>
+    <Item icon="edit" onclick={() => renameList(list)}>Rename</Item>
+    <Item icon="text" onclick={() => (app.dialog = { kind: 'listText' })}>Edit as text</Item>
+    <Item icon="duplicate" onclick={() => app.duplicateList(list)}>Duplicate</Item>
+    <Item icon="trash" onclick={() => deleteList(list)}>Delete</Item>
   {/if}
 </Menu>

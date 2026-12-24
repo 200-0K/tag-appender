@@ -9,7 +9,9 @@
   import { keyName } from '../lib/keys'
   import Icon, { type IconName } from './Icon.svelte'
   import ListMenu from './ListMenu.svelte'
+  import Item from './Item.svelte'
   import Menu from './Menu.svelte'
+  import Select from './Select.svelte'
   import TagFooter from './TagFooter.svelte'
   import TagMenu from './TagMenu.svelte'
 
@@ -248,7 +250,7 @@
 {/snippet}
 
 <aside class="side-panel">
-  <div class="head">
+  <div class="toolbar head">
     <button
       class="text-button title"
       onclick={(e) => (listMenu = listMenu ? null : below(e.currentTarget))}
@@ -260,7 +262,7 @@
       <Icon name="down" size={13} />
     </button>
     {#if editing}
-      <button class="text-button" onclick={newGroup}><Icon name="plus" size={14} />Group</button>
+      <button class="text-button" onclick={newGroup}><Icon name="plus" size={14} />New group</button>
       <button class="text-button" onclick={stopEditing}>Done</button>
     {:else}
       <button
@@ -270,9 +272,6 @@
         onclick={(e) => (e.ctrlKey ? (app.dialog = { kind: 'autoTag' }) : app.autoTag())}
       >
         <Icon name="bolt" size={14} />Auto tag
-      </button>
-      <button class="icon-button" title="Back to the tags in the file" onclick={app.resetTags}>
-        <Icon name="reset" />
       </button>
       <button
         class="icon-button"
@@ -360,7 +359,7 @@
               aria-haspopup="menu"
               aria-expanded={groupMenu?.group.id === section.id}
               onclick={(e) =>
-                groupMenu ? (groupMenu = null) : openGroupMenu(below(e.currentTarget, 230), section)}
+                groupMenu ? (groupMenu = null) : openGroupMenu(below(e.currentTarget, 'end'), section)}
             >
               <Icon name="more" size={14} />
             </button>
@@ -393,26 +392,15 @@
           : 'Click tags to select them. Shift and Ctrl select more.'}
       </div>
       <div class="edit">
-        <select
-          aria-label="Move to group"
+        <Select
+          id="move"
+          label="Group"
+          empty="Move to"
           disabled={!chosen.size}
-          onchange={(e) => {
-            const value = e.currentTarget.value
-            e.currentTarget.value = ''
-            app.editList({
-              do: 'moveTags',
-              ids: picked.map((t) => t.id),
-              group: value === 'none' ? null : Number(value),
-              before: null
-            })
-          }}
-        >
-          <option value="" hidden>Move to</option>
-          {#each app.list?.groups ?? [] as group (group.id)}<option value={group.id}>
-              {group.name}
-            </option>{/each}
-          <option value="none">Ungrouped</option>
-        </select>
+          options={[...(app.list?.groups ?? []).map((g) => [g.id, g.name] as const), [null, 'Ungrouped']]}
+          choose={(group) =>
+            app.editList({ do: 'moveTags', ids: picked.map((t) => t.id), group, before: null })}
+        />
         <button
           class="button"
           disabled={!chosen.size}
@@ -434,25 +422,17 @@
   {const { group } = $derived(groupMenu)}
   <Menu at={groupMenu.at} close={() => (groupMenu = null)}>
     <div class="caption ellipsis">{group.name}</div>
-    <button class="item" role="menuitem" onclick={() => addTo(group.id)}>
-      <Icon name="plus" /> Add tags
-    </button>
-    <button class="item" role="menuitem" onclick={() => renameGroup(group)}>
-      <Icon name="edit" /> Rename
-    </button>
-    <button class="item" role="menuitem" onclick={() => app.editList({ do: 'deleteGroup', id: group.id })}>
-      <Icon name="trash" /> Delete group, keep its tags
-    </button>
+    <Item icon="plus" onclick={() => addTo(group.id)}>Add tags</Item>
+    <Item icon="edit" onclick={() => renameGroup(group)}>Rename</Item>
+    <Item icon="trash" onclick={() => app.editList({ do: 'deleteGroup', id: group.id })}>
+      Delete group, keep its tags
+    </Item>
   </Menu>
 {/if}
 
 <style>
   .head {
-    display: flex;
-    align-items: center;
-    height: 48px;
-    flex: none;
-    padding: 0 6px;
+    padding: 0 8px 0 6px;
   }
   .title {
     min-width: 0;
@@ -460,18 +440,17 @@
   }
   .title b {
     color: var(--text);
-    font-weight: 600;
   }
   .add {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 34px;
+    height: 32px;
     flex: none;
-    margin: 0 12px 6px;
+    margin: 10px 12px 6px;
     padding-left: 10px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: var(--round);
     background: var(--bg);
     color: var(--mute);
   }
@@ -489,7 +468,7 @@
     flex: none;
     margin: 0 12px 4px;
     padding: 4px 10px;
-    border-radius: 6px;
+    border-radius: var(--round);
     background: var(--blue-soft);
     text-align: left;
     overflow-wrap: anywhere;
@@ -531,7 +510,7 @@
     display: flex;
     align-items: center;
     height: 30px;
-    border-radius: 5px;
+    border-radius: var(--round);
     /* Long lists only lay out what is in sight. */
     content-visibility: auto;
     contain-intrinsic-height: 30px;
@@ -546,7 +525,7 @@
     height: 100%;
     /* As far as the name, so that it is easy to hit. */
     padding: 0 10px 0 8px;
-    border-radius: 5px;
+    border-radius: var(--round);
   }
   .pick {
     display: flex;
@@ -555,7 +534,7 @@
     gap: 10px;
     min-width: 0;
     height: 100%;
-    border-radius: 5px;
+    border-radius: var(--round);
     text-align: left;
   }
   .name {

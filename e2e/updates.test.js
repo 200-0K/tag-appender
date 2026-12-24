@@ -70,7 +70,7 @@ describe('an older version', () => {
     const server = await offer('2.3.2', Buffer.from('old'))
     const app = await openApp({ files })
     try {
-      await app.click('[title^="Settings"]')
+      await app.settings('About')
       await app.clickText('Check for updates')
       await app.until(
         async () => (await app.text('body')).includes('This is the newest version.'),

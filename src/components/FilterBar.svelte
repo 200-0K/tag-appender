@@ -5,7 +5,9 @@
   import { number } from '../lib/format'
   import { below, type Place } from '../lib/menu'
   import { keyName } from '../lib/keys'
+  import Choice from './Choice.svelte'
   import Icon from './Icon.svelte'
+  import Item from './Item.svelte'
   import Menu from './Menu.svelte'
 
   const kinds: [Kind, string][] = [
@@ -16,17 +18,13 @@
     ['project', 'Project files'],
     ['other', 'Other files']
   ]
-  const states: [boolean | null, string][] = [
+  const states: readonly (readonly [boolean | null, string])[] = [
     [null, 'Any'],
     [false, 'Untagged'],
     [true, 'Tagged']
   ]
 
-  /** What one chooses with one click. */
-  const usual: [readonly Kind[], string][] = [
-    [[], 'All files'],
-    [['image', 'video'], 'Images and videos']
-  ]
+  const MEDIA: readonly Kind[] = ['image', 'video']
   const isChosen = (some: readonly Kind[]) =>
     some.length === app.filter.kinds.length && some.every((kind) => app.filter.kinds.includes(kind))
 
@@ -51,7 +49,7 @@
   }
 </script>
 
-<div class="filter">
+<div class="toolbar filter">
   <Icon name="search" />
   <input
     type="search"
@@ -86,7 +84,7 @@
   {/if}
   <button
     class={['icon-button', { on: app.filtered }]}
-    onclick={(e) => (menu = menu ? null : below(e.currentTarget, 230))}
+    onclick={(e) => (menu = menu ? null : below(e.currentTarget, 'end'))}
     title="Show only some files"
     aria-haspopup="menu"
     aria-expanded={menu !== null}
@@ -97,67 +95,46 @@
 
 <Menu at={menu} close={() => (menu = null)} stay>
   <div class="caption">Show</div>
-  {#each usual as [some, name] (name)}
-    <button
-      class="item"
-      role="menuitemradio"
-      aria-checked={isChosen(some)}
-      onclick={() => app.setFilter({ kinds: some })}
-    >
-      <Icon name={isChosen(some) ? 'check' : some.length ? 'shown' : 'folder'} />
-      {name}
-    </button>
-  {/each}
+  <Item icon="files" chosen={isChosen([])} onclick={() => app.setFilter({ kinds: [] })}>All files</Item>
+  <Item icon="media" chosen={isChosen(MEDIA)} onclick={() => app.setFilter({ kinds: MEDIA })}>
+    Images and videos
+  </Item>
   <hr />
   {#each kinds as [kind, name] (kind)}
-    {const chosen = $derived(app.filter.kinds.includes(kind))}
-    <button class="item" role="menuitemcheckbox" aria-checked={chosen} onclick={() => toggle(kind)}>
-      <Icon name={chosen ? 'check' : kind} />
-      {name}
-    </button>
+    <Item icon={kind} many chosen={app.filter.kinds.includes(kind)} onclick={() => toggle(kind)}>{name}</Item>
   {/each}
   <hr />
-  <div class="states" role="group" aria-label="Tagged or not">
-    {#each states as [tagged, name] (name)}
-      <button
-        class={{ on: app.filter.tagged === tagged }}
-        aria-pressed={app.filter.tagged === tagged}
-        onclick={() => app.setFilter({ tagged })}
-      >
-        {name}
-      </button>
-    {/each}
+  <div class="states">
+    <Choice
+      label="Tagged or not"
+      options={states}
+      value={app.filter.tagged}
+      choose={(tagged) => app.setFilter({ tagged })}
+    />
   </div>
-  <button
-    class="item"
-    role="menuitemcheckbox"
-    aria-checked={app.filter.bookmarked}
+  <Item
+    icon="bookmark"
+    many
+    chosen={app.filter.bookmarked}
     onclick={() => app.setFilter({ bookmarked: !app.filter.bookmarked })}
   >
-    <Icon name={app.filter.bookmarked ? 'check' : 'bookmark'} />
     Only bookmarked
-  </button>
+  </Item>
   <hr />
-  <button
-    class="item"
-    role="menuitemcheckbox"
-    aria-checked={app.workspace.subfolders}
+  <Item
+    icon="folders"
+    many
+    chosen={app.workspace.subfolders}
     onclick={() => app.change({ subfolders: !app.workspace.subfolders })}
   >
-    <Icon name={app.workspace.subfolders ? 'check' : 'folder'} />
     Include subfolders
-  </button>
+  </Item>
 </Menu>
 
 <style>
   .filter {
-    display: flex;
-    align-items: center;
     gap: 6px;
-    height: 40px;
-    flex: none;
-    padding: 0 6px 0 14px;
-    border-bottom: 1px solid var(--line);
+    padding: 0 8px 0 14px;
     color: var(--mute);
   }
   input[type='search'] {
@@ -172,7 +149,7 @@
   }
   b {
     color: var(--text);
-    font-weight: 600;
+    font-size: 13px;
   }
   .chip {
     display: flex;
@@ -186,19 +163,6 @@
     color: var(--text);
   }
   .states {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    margin: 4px;
-    border-radius: 7px;
-    background: var(--bg);
-  }
-  .states button {
-    height: 28px;
-    border-radius: 7px;
-    color: var(--mute);
-  }
-  .states .on {
-    background: var(--raise);
-    color: var(--text);
+    padding: 2px 6px 4px;
   }
 </style>

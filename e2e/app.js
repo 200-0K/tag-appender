@@ -7,6 +7,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { Builder, By, Capabilities, Key } from 'selenium-webdriver'
 
 const windows = process.platform === 'win32'
@@ -251,7 +252,7 @@ class Driven {
   }
 
   text(selector) {
-    return this.run((s) => document.querySelector(s)?.innerText ?? null, selector)
+    return this.run((s) => document.querySelector(s)?.innerText.trim() ?? null, selector)
   }
 
   /** The name of the file that is open. */
@@ -357,17 +358,27 @@ class Driven {
     await this.clickOn(await this.until(() => this.run(entry, text), text))
   }
 
-  /** Chooses from a list, which belongs to the system once it is open. */
-  select(id, text) {
-    return this.run(
-      (id, text) => {
-        const list = document.getElementById(id)
-        list.selectedIndex = [...list.options].findIndex((o) => o.textContent.trim().startsWith(text))
-        list.dispatchEvent(new Event('change', { bubbles: true }))
-      },
-      id,
-      text
-    )
+  /** Opens the list of a setting and chooses from it. */
+  async select(id, text) {
+    await this.click(`#${id}`)
+    await this.choose(text)
+    await this.until(async () => !(await this.has('.menu')), 'the list to close')
+  }
+
+  /** What can be chosen for a setting. */
+  async options(id) {
+    await this.click(`#${id}`)
+    await this.until(() => this.has('.menu'), `the options of ${id}`)
+    const options = await this.menu()
+    await this.key(Key.ESCAPE)
+    await this.until(async () => !(await this.has('.menu')), 'the list to close')
+    return options
+  }
+
+  /** Opens one of the pages of the settings. */
+  async settings(page) {
+    await this.click('[title="Settings"]')
+    await this.clickText(page, 'dialog button')
   }
 
   async next(name, key = Key.ARROW_RIGHT) {
@@ -488,3 +499,21 @@ class Driven {
 }
 
 export { By, Key }
+
+/** The groups with their tags, as shown. */
+export const listed = (app) =>
+  app.run(() => {
+    const groups = {}
+    let current
+    for (const row of document.querySelectorAll('.tags > *')) {
+      if (row.classList.contains('group')) groups[(current = row.innerText.trim())] = []
+      else if (row.classList.contains('tag')) groups[current].push(row.querySelector('.name').textContent)
+    }
+    return groups
+  })
+
+/** Waits for the list to look like this, and shows the difference if it does not. */
+export async function same(app, wanted) {
+  const matches = async () => isDeepStrictEqual(await listed(app), wanted)
+  await app.until(matches, 'the list').catch(async () => assert.deepEqual(await listed(app), wanted))
+}

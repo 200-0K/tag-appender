@@ -6,6 +6,9 @@
   --hover: #1f2124;
   --line: #26282c;
   --edge: #474b53;
+  /** Options side by side, and the chosen one. */
+  --track: var(--bg);
+  --chosen: var(--raise);
   --text: #e8e9eb;
   --mute: #8d9199;
   --blue: #4b8bf5;
@@ -16,13 +19,18 @@
   --yellow: #d9a441;
   --yellow-soft: #d9a4411a;
   --red: #e0655f;
+  /** Behind white text. */
+  --red-ground: #c9473f;
   --mark: #101113;
   /** The squares behind what is transparent. */
   --check: #2b2d31;
   --checks: repeating-conic-gradient(var(--check) 0 25%, var(--bg) 0 50%) 0 0 / 16px 16px;
   --shadow: 0 8px 28px #0008;
-  /** The height of the title bar. */
+  /** The height of the title bar, and of the bars below it. */
   --bar: 48px;
+  /** The corners of everything that can be clicked, and of what opens on top. */
+  --round: 6px;
+  --round-panel: 10px;
 }
 
 :root[data-theme='light'] {
@@ -33,6 +41,8 @@
   --hover: #eeeef1;
   --line: #dfe0e4;
   --edge: #a9adb6;
+  --track: var(--raise);
+  --chosen: #fff;
   --text: #1b1c1f;
   --mute: #656a73;
   --blue: #2f6fe0;
@@ -42,6 +52,7 @@
   --yellow: #9a6b0c;
   --yellow-soft: #9a6b0c1c;
   --red: #c23c36;
+  --red-ground: #c23c36;
   --mark: #fff;
   --check: #dcdde1;
   --shadow: 0 8px 28px #0003;
@@ -69,7 +80,6 @@ body {
 
 button,
 input,
-select,
 textarea {
   font: inherit;
   color: inherit;
@@ -97,14 +107,54 @@ button svg {
 
 input[type='text'],
 input[type='search'],
-textarea,
-select {
+textarea {
   width: 100%;
-  min-height: 34px;
-  padding: 6px 10px;
+  min-height: 32px;
+  padding: 5px 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--round);
   background: var(--bg);
+}
+
+/* Like the marks in the tag list. */
+input[type='checkbox'],
+input[type='radio'] {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid var(--edge);
+  border-radius: 4px;
+  appearance: none;
+}
+
+input[type='radio'] {
+  border-radius: 50%;
+}
+
+input:is([type='checkbox'], [type='radio']):checked {
+  border-color: var(--blue);
+  background: var(--blue);
+}
+
+input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  border: solid var(--blue-text);
+  border-width: 0 1.75px 1.75px 0;
+  rotate: 45deg;
+}
+
+input[type='radio']:checked::after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--blue-text);
 }
 
 input:focus-visible,
@@ -127,13 +177,27 @@ button {
   app-region: no-drag;
 }
 
+/* The bars below the title bar form one line across the window. */
+.toolbar {
+  display: flex;
+  align-items: center;
+  height: var(--bar);
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.toolbar b {
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .icon-button {
   display: grid;
   place-items: center;
   width: 32px;
   height: 32px;
   flex: none;
-  border-radius: 6px;
+  border-radius: var(--round);
   color: var(--mute);
 }
 
@@ -153,7 +217,7 @@ button {
   gap: 6px;
   height: 32px;
   padding: 0 8px;
-  border-radius: 6px;
+  border-radius: var(--round);
   color: var(--mute);
   white-space: nowrap;
 }
@@ -168,9 +232,9 @@ button {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 34px;
-  padding: 0 14px;
-  border-radius: 7px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: var(--round);
   background: var(--raise);
   white-space: nowrap;
 }
@@ -183,10 +247,17 @@ button {
   filter: brightness(0.96);
 }
 
-.button.primary {
+/* The one thing that a dialog or a panel is there for. */
+.button.primary,
+.button.danger {
   background: var(--blue);
   color: var(--blue-text);
   font-weight: 600;
+}
+
+/* What cannot be undone. */
+.button.danger {
+  background: var(--red-ground);
 }
 
 /* The tags, or the Export panel in their place. */
@@ -211,7 +282,7 @@ button {
   display: flex;
   gap: 8px;
   padding: 7px 10px;
-  border-radius: 6px;
+  border-radius: var(--round);
   overflow-wrap: anywhere;
 }
 

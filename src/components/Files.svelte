@@ -3,7 +3,7 @@
   scrolling does not have to wait for the core.
 -->
 <script lang="ts">
-  import { untrack, type Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
   import { api, type Row } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { missing, nearest, Scale, type Part } from '../lib/scroll'
@@ -121,10 +121,18 @@
     const key = `${position} ${across} ${app.focus.file?.path}`
     if (position === null || !view || key === shown) return
     shown = key
-    const y = Math.floor(position / across) * rowHeight + PADDING
-    if (y < top) scrollTo(y - PADDING)
-    else if (y + rowHeight > top + view) scrollTo(y + rowHeight + PADDING - view)
+    // The size may have been measured only just now. Until the page has the height that follows from it, it cannot
+    // scroll that far.
+    tick().then(() => reveal(position))
   })
+
+  function reveal(position: number) {
+    const y = Math.floor(position / across) * rowHeight + PADDING
+    const [above, below] = [top - y, y + rowHeight - top - view]
+    if (above <= 0 && below <= 0) return
+    if (Math.max(above, below) > view) scrollTo(y - (view - rowHeight) / 2)
+    else scrollTo(above > 0 ? y - PADDING : y + rowHeight + PADDING - view)
+  }
 </script>
 
 <div

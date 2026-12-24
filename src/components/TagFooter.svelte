@@ -2,7 +2,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
   import { folderName, number, plural } from '../lib/format'
-  import { difference } from '../lib/tags'
+  import { difference, isReset } from '../lib/tags'
   import Icon from './Icon.svelte'
 
   const count = $derived(app.focus.selected || (app.focus.file ? 1 : 0))
@@ -71,7 +71,12 @@
     <Icon name="right" />
   </button>
 </div>
-<div class="sum" aria-live="polite">{summary}</div>
+<div class="sum">
+  <span aria-live="polite">{summary}</span>
+  {#if !textFile && !isReset(app.choice, app.known, app.list?.tags ?? [])}
+    <button title="Back to the tags in the file" onclick={app.resetTags}>Reset</button>
+  {/if}
+</div>
 
 <style>
   .destination {
@@ -117,6 +122,11 @@
   }
   .switch[aria-checked='true']::after {
     translate: 12px;
+  }
+  .sum button {
+    margin-left: 4px;
+    color: var(--blue);
+    font-weight: 600;
   }
   .go {
     display: grid;

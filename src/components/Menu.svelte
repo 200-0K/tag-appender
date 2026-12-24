@@ -13,15 +13,20 @@
     stay?: boolean
     children: Snippet
   }
-  const { at, close, width = 230, stay = false, children }: Props = $props()
+  const { at, close, width = 272, stay = false, children }: Props = $props()
 
   /** Keeps the panel inside the window, on top of everything, and closes it on a click elsewhere. */
   function open(node: HTMLElement) {
-    const before = document.activeElement
+    // After a click, the keys are for the files again, not for the button that was clicked.
+    const before = document.activeElement?.matches(':focus-visible') ? document.activeElement : null
     const place = () => {
       const { width, height } = node.getBoundingClientRect()
-      node.style.left = `${Math.max(6, Math.min(at!.x, innerWidth - width - 6))}px`
-      node.style.top = `${Math.max(6, Math.min(at!.y, innerHeight - height - 6))}px`
+      const x = at!.end ? at!.x - width : at!.x
+      // Above its button if there is no room below.
+      const above = (at!.button?.getBoundingClientRect().top ?? 0) - 4 - height
+      const y = at!.y + height + 6 > innerHeight && above >= 6 ? above : at!.y
+      node.style.left = `${Math.max(6, Math.min(x, innerWidth - width - 6))}px`
+      node.style.top = `${Math.max(6, Math.min(y, innerHeight - height - 6))}px`
     }
     place()
     const sized = new ResizeObserver(place)
@@ -41,7 +46,9 @@
       e.preventDefault()
       e.stopPropagation()
     }
-    node.querySelector<HTMLElement>('input, button')?.focus({ focusVisible: false } as FocusOptions)
+    const first =
+      node.querySelector<HTMLElement>('[aria-checked=true]') ?? node.querySelector('input, button')
+    first?.focus({ focusVisible: false } as FocusOptions)
     // The click that opened the panel is still on its way.
     const timer = setTimeout(() => addEventListener('pointerdown', outside, true))
     addEventListener('keydown', key, true)
@@ -79,41 +86,14 @@
     z-index: 20;
     max-height: calc(100vh - 12px);
     overflow: auto;
-    padding: 6px;
+    padding: 4px;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: var(--round-panel);
     background: var(--panel);
     box-shadow: var(--shadow);
   }
-  .menu :global(.item) {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    width: 100%;
-    min-height: 32px;
-    padding: 0 10px;
-    border-radius: 6px;
-    text-align: left;
-  }
-  .menu :global(.item:hover:not(:disabled)),
-  .menu :global(.item:focus-visible) {
-    background: var(--raise);
-  }
-  .menu :global(.item:disabled) {
-    opacity: 0.45;
-  }
-  .menu :global(.item > :first-child) {
-    color: var(--mute);
-  }
-  .menu :global(kbd) {
-    margin-left: auto;
-    color: var(--mute);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 400;
-  }
   .menu :global(hr) {
-    margin: 6px 4px;
+    margin: 4px 6px;
     border: 0;
     border-top: 1px solid var(--line);
   }
@@ -121,5 +101,10 @@
     padding: 8px 10px 4px;
     color: var(--mute);
     font-size: 12px;
+  }
+  /* Many lists or workspaces must not push what else there is out of sight. */
+  .menu :global(.many) {
+    max-height: 240px;
+    overflow: auto;
   }
 </style>

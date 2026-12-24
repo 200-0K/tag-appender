@@ -41,14 +41,15 @@ describe('tagging one file at a time', () => {
   it('a plain click selects only that tag, and nothing when it was selected', async () => {
     await app.clickTag('blurry')
     assert.deepEqual(await app.marks(), { dog: 'gone', park: 'gone', blurry: 'new', sunny: 'gone' })
-    assert.equal(await app.text('.foot .sum'), 'Adds 1 tag, removes 3')
+    assert.equal(await app.text('.foot .sum span'), 'Adds 1 tag, removes 3')
     await app.clickTag('blurry')
-    assert.equal(await app.text('.foot .sum'), 'Removes 3 tags')
+    assert.equal(await app.text('.foot .sum span'), 'Removes 3 tags')
     assert.equal(app.read('a.txt'), 'dog,park,sunny', 'nothing is written before pressing Tag')
   })
 
   it('Reset goes back to the tags in the file, Ctrl+click changes one tag', async () => {
-    await app.click('[title^="Back to the tags"]')
+    await app.clickText('Reset')
+    assert.equal(await app.has('.foot .sum button'), false, 'there is nothing left to reset')
     assert.deepEqual(await app.marks(), { dog: 'all', park: 'all', sunny: 'all other' })
     await app.clickTag('blurry', { ctrl: true })
     await app.clickTag('park', { ctrl: true })

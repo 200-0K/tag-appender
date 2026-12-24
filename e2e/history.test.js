@@ -72,7 +72,7 @@ describe('the history', () => {
   it('can be cleared like in a browser', async () => {
     await app.key(Key.CONTROL, Key.SHIFT, Key.DELETE)
     await app.waitForText('4 files will count as not viewed.', 'dialog')
-    await app.clickText('Clear', 'dialog .primary')
+    await app.clickText('Clear', 'dialog .danger')
     await app.until(async () => !(await app.has('dialog')), 'the dialog to close')
     await viewed(0)
     assert.ok(
@@ -85,7 +85,7 @@ describe('the history', () => {
     assert.match(await app.text('dialog'), /Nothing from this time/)
     assert.match(await check('Undo history'), /3 changes/)
     assert.match(await check('Bookmarks'), /1 bookmark /)
-    await app.clickText('Clear', 'dialog .primary')
+    await app.clickText('Clear', 'dialog .danger')
     await app.until(() => app.has('[title="Nothing to undo"]'), 'the changes to go')
     assert.ok(!(await app.has('.row [title="Bookmarked"]')))
     assert.equal(app.read('a.txt'), 'sea', 'the tags stay')

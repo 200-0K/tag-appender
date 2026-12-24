@@ -72,7 +72,7 @@
 
 <section class={{ layered: layered && app.showLayers }}>
   {#if file}
-    <div class="title">
+    <div class="toolbar title">
       <button
         class={['icon-button', { on: app.showList }]}
         title="File list (L)"
@@ -129,10 +129,10 @@
       >
         <Icon name={file.bookmarked ? 'bookmarked' : 'bookmark'} />
       </button>
-      <button class="icon-button" title="Show in folder" onclick={() => app.openFile(true)}>
+      <button class="icon-button spare" title="Show in folder" onclick={() => app.openFile(true)}>
         <Icon name="folder" />
       </button>
-      <button class="icon-button" title="Open in its own app (O)" onclick={() => app.openFile()}>
+      <button class="icon-button spare" title="Open in its own app (O)" onclick={() => app.openFile()}>
         <Icon name="open" />
       </button>
     </div>
@@ -183,7 +183,7 @@
 <style>
   section {
     display: grid;
-    grid-template: 56px minmax(0, 1fr) / minmax(0, 1fr);
+    grid-template: var(--bar) minmax(0, 1fr) / minmax(0, 1fr);
     min-width: 0;
     min-height: 0;
   }
@@ -193,13 +193,12 @@
   /* In a small window, the layers go below the picture. */
   @media (width < 1140px) {
     .layered {
-      grid-template: 56px minmax(0, 3fr) minmax(0, 2fr) / minmax(0, 1fr);
+      grid-template: var(--bar) minmax(0, 3fr) minmax(0, 2fr) / minmax(0, 1fr);
     }
   }
   .title {
     grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
+    container-type: inline-size;
     gap: 2px;
     padding: 0 8px 0 10px;
     background: var(--bg);
@@ -211,13 +210,17 @@
   }
   .title b {
     display: block;
-    font-size: 14px;
-    font-weight: 600;
   }
   .title p {
     margin-top: 1px;
     color: var(--mute);
     font-size: 12px;
+  }
+  /* The name needs the room more. A right click on the file has them too. */
+  @container (width < 420px) {
+    .spare {
+      display: none;
+    }
   }
   .position {
     padding: 0 10px;
@@ -250,8 +253,7 @@
     grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     min-height: 0;
     /* Not a margin, because nothing else gives it a colour while a video is seen through the page. */
-    border: solid var(--bg);
-    border-width: 0 18px 18px;
+    border: 18px solid var(--bg);
   }
   .nothing {
     grid-row: 1 / -1;

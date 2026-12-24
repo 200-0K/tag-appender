@@ -5,7 +5,7 @@
   import { number } from '../lib/format'
   import { layers } from '../lib/layers.svelte'
   import { all, isDocument, isPlayed, quickLayers } from '../lib/saving'
-  import Icon from './Icon.svelte'
+  import Item from './Item.svelte'
   import Menu from './Menu.svelte'
 
   const { menu, close }: { menu: FileMenu; close: () => void } = $props()
@@ -49,62 +49,48 @@
   })
 </script>
 
-<Menu at={menu.at} {close} width={280}>
+<Menu at={menu.at} {close}>
   {#each quick as option, nth (option.text)}
-    <button
-      class={['item', { main: nth === 0 }]}
-      role="menuitem"
+    <Item
+      icon={nth === 0 ? 'save' : 'files'}
+      key={nth === 0 && keys && !exporting.open && 'Ctrl+S'}
+      main={nth === 0}
       disabled={option.files.length === 0}
       onclick={() => app.save(file, option)}
     >
-      <Icon name={nth === 0 ? 'save' : 'files'} />
-      <span class="ellipsis">{option.text}</span>
-      {#if nth === 0 && keys && !exporting.open}<kbd>Ctrl+S</kbd>{/if}
-    </button>
+      {option.text}
+    </Item>
   {/each}
-  {#if first}
-    {#if first.files[0]?.kind !== 'clip'}
-      <button
-        class="item"
-        role="menuitem"
-        disabled={first.files.length === 0 || !seen}
-        onclick={() => seen && app.copy(file, seen)}
-      >
-        <Icon name="copy" /> <span>Copy {what}</span>
-        {#if keys}<kbd>Ctrl+C</kbd>{/if}
-      </button>
-    {/if}
-    <hr />
+  {#if first && first.files[0]?.kind !== 'clip'}
+    <Item
+      icon="copy"
+      key={keys && 'Ctrl+C'}
+      disabled={first.files.length === 0 || !seen}
+      onclick={() => seen && app.copy(file, seen)}
+    >
+      Copy {what}
+    </Item>
   {/if}
   {#if picks}
-    <button class="item" role="menuitem" onclick={() => layers.only(picks)}>
-      <Icon name="shown" /> <span>Show only {picks.size === 1 ? 'this' : 'these'}</span>
-    </button>
+    <hr />
+    <Item icon="shown" onclick={() => layers.only(picks)}>
+      Show only {picks.size === 1 ? 'this' : 'these'}
+    </Item>
   {:else}
     {#if many || app.canExport(file)}
-      <button class="item" role="menuitem" onclick={exportFile}>
-        <Icon name="export" />
-        <span>{many ? `Export ${number(app.focus.selected)} files…` : 'Export…'}</span>
-        {#if keys || many}<kbd>Ctrl+E</kbd>{/if}
-      </button>
+      <Item icon="export" key={(keys || many) && 'Ctrl+E'} onclick={exportFile}>
+        {many ? `Export ${number(app.focus.selected)} files…` : 'Export…'}
+      </Item>
     {/if}
-    <button class="item" role="menuitem" onclick={() => app.openFile(false, file)}>
-      <Icon name="open" /> <span>Open in its own app</span>
-      {#if keys}<kbd>O</kbd>{/if}
-    </button>
-    <button class="item" role="menuitem" onclick={() => app.openFile(true, file)}>
-      <Icon name="folder" /> <span>Show in folder</span>
-    </button>
-    <button class="item" role="menuitem" onclick={() => app.bookmark(file)}>
-      <Icon name={file.bookmarked ? 'bookmarked' : 'bookmark'} />
-      <span>{file.bookmarked ? 'Remove bookmark' : 'Bookmark'}</span>
-      {#if keys}<kbd>B</kbd>{/if}
-    </button>
+    {#if first || many || app.canExport(file)}<hr />{/if}
+    <Item
+      icon={file.bookmarked ? 'bookmarked' : 'bookmark'}
+      key={keys && 'B'}
+      onclick={() => app.bookmark(file)}
+    >
+      {file.bookmarked ? 'Remove bookmark' : 'Bookmark'}
+    </Item>
+    <Item icon="folder" onclick={() => app.openFile(true, file)}>Show in folder</Item>
+    <Item icon="open" key={keys && 'O'} onclick={() => app.openFile(false, file)}>Open in its own app</Item>
   {/if}
 </Menu>
-
-<style>
-  .main {
-    font-weight: 600;
-  }
-</style>

@@ -3,11 +3,13 @@
 
 use crate::library::{mark, Library};
 use crate::ops::{Journey, Step, Unit};
+use crate::text::unified;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -61,9 +63,9 @@ DROP TABLE tag_group;
 ALTER TABLE new_group RENAME TO tag_group;
 ALTER TABLE new_tag RENAME TO tag;
 CREATE INDEX tag_by_group ON tag (group_id);
-CREATE TABLE deletion (
+CREATE TABLE list_change (
   operation_id INTEGER PRIMARY KEY REFERENCES operation ON DELETE CASCADE,
-  list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, deleted TEXT NOT NULL);
+  list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, change TEXT NOT NULL);
 ",
 ];
 
@@ -108,18 +110,25 @@ pub struct Tag {
     pub locked: bool,
 }
 
-/// What was deleted from a tag list, with all it takes to put it back.
-#[derive(Serialize, Deserialize)]
-enum Deleted {
-    /// Each with the one it followed.
-    Tags {
-        tags: Vec<(Tag, Option<i64>)>,
-    },
-    Group {
-        group: Group,
-        before: Option<i64>,
-        tags: Vec<i64>,
-    },
+/// A group with its tags as they are written in a text, or the tags without a group.
+#[derive(Debug, Deserialize)]
+pub struct Section {
+    pub group: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// A change to a tag list, with all it takes to undo it, whatever has happened to the list since.
+#[derive(Default, Serialize, Deserialize)]
+struct ListChange {
+    /// What was deleted, each with the one it followed.
+    groups: Vec<(Group, Option<i64>)>,
+    tags: Vec<(Tag, Option<i64>)>,
+    /// The tags that went from one group to another.
+    moved: Vec<(i64, Option<i64>, Option<i64>)>,
+    new_groups: Vec<i64>,
+    new_tags: Vec<i64>,
+    /// How the groups and the tags were sorted, if everything was sorted anew.
+    order: Option<(Vec<i64>, Vec<i64>)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -258,6 +267,36 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
+    /// This name, or the next one like it that no list has: `Main`, `Main (2)`, `Main (3)`.
+    pub fn free_list_name(&self, name: &str) -> Result<String> {
+        let used: HashSet<String> = self.lists()?.into_iter().map(|l| l.name).collect();
+        let numbered = name.strip_suffix(')').and_then(|n| n.rsplit_once(" (")).filter(|(_, n)| n.parse::<u32>().is_ok());
+        let stem = numbered.map_or(name, |(stem, _)| stem);
+        let mut names = std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{stem} ({n})")));
+        names.find(|n| !used.contains(n)).context("There is no name left for the tag list.")
+    }
+
+    /// Makes a list with the same groups and tags.
+    pub fn duplicate_list(&mut self, id: i64) -> Result<i64> {
+        let TagList { name, groups, tags, .. } = self.list(id)?;
+        let name = self.free_list_name(&name)?;
+        self.in_transaction(|tx| {
+            tx.execute("INSERT INTO tag_list (name) VALUES (?)", [name])?;
+            let copy = tx.last_insert_rowid();
+            let mut add_group = tx.prepare("INSERT INTO tag_group (list_id, name, position) VALUES (?, ?, ?)")?;
+            let mut copies = HashMap::new();
+            for (at, group) in groups.iter().enumerate() {
+                copies.insert(group.id, add_group.insert(params![copy, group.name, at as i64 + 1])?);
+            }
+            let mut add_tag = tx.prepare("INSERT INTO tag (list_id, group_id, name, position, locked) VALUES (?, ?, ?, ?, ?)")?;
+            for (at, tag) in tags.iter().enumerate() {
+                let group = tag.group.and_then(|g| copies.get(&g));
+                add_tag.execute(params![copy, group, tag.name, at as i64 + 1, tag.locked])?;
+            }
+            Ok(copy)
+        })
+    }
+
     pub fn rename_list(&self, id: i64, name: &str) -> Result<()> {
         self.db
             .execute("UPDATE tag_list SET name = ? WHERE id = ?", params![required(name)?, id])
@@ -267,7 +306,7 @@ impl Store {
 
     pub fn delete_list(&mut self, id: i64) -> Result<()> {
         self.in_transaction(|tx| {
-            tx.execute("DELETE FROM operation WHERE id IN (SELECT operation_id FROM deletion WHERE list_id = ?)", [id])?;
+            tx.execute("DELETE FROM operation WHERE id IN (SELECT operation_id FROM list_change WHERE list_id = ?)", [id])?;
             tx.execute("DELETE FROM tag_list WHERE id = ?", [id])?;
             Ok(())
         })
@@ -282,7 +321,7 @@ impl Store {
             let mut added = 0;
             for name in names {
                 at += 1;
-                added += insert.execute(params![list, group, crate::text::unified(name), at])?;
+                added += insert.execute(params![list, group, unified(name), at])?;
             }
             Ok(added)
         })
@@ -290,16 +329,15 @@ impl Store {
 
     /// Undoing puts them back behind those they followed, whatever has happened to the list since.
     pub fn delete_tags(&mut self, list: i64, ids: &[i64], label: &str) -> Result<()> {
-        let all = self.list(list)?.tags;
         let gone: HashSet<i64> = ids.iter().copied().collect();
-        let behind = std::iter::once(None).chain(all.iter().map(|t| Some(t.id)));
-        let tags = all.iter().cloned().zip(behind).filter(|(t, _)| gone.contains(&t.id)).collect();
+        let all = self.list(list)?.tags;
+        let change = ListChange {
+            tags: with_the_one_before(&all, |t| t.id).filter(|(t, _)| gone.contains(&t.id)).collect(),
+            ..Default::default()
+        };
         self.in_transaction(|tx| {
-            let mut delete = tx.prepare("DELETE FROM tag WHERE id = ? AND list_id = ?")?;
-            for id in ids {
-                delete.execute([*id, list])?;
-            }
-            note_deletion(tx, list, label, &Deleted::Tags { tags })
+            delete(tx, "tag", change.tags.iter().map(|(t, _)| t.id))?;
+            note_list_change(tx, list, label, &change)
         })
     }
 
@@ -311,7 +349,7 @@ impl Store {
     }
 
     pub fn rename_tag(&self, id: i64, name: &str) -> Result<()> {
-        let name = required(name)?;
+        let name = unified(required(name)?);
         anyhow::ensure!(!name.contains([',', '\n', '\r']), "A tag cannot contain a comma, because commas separate tags.");
         self.db
             .execute("UPDATE tag SET name = ? WHERE id = ?", params![name, id])
@@ -349,29 +387,106 @@ impl Store {
     /// Its tags stay in the list, without a group. Undoing puts those back into it that are in no other by then.
     pub fn delete_group(&mut self, list: i64, id: i64, label: &str) -> Result<()> {
         let TagList { groups, tags, .. } = self.list(list)?;
-        let at = groups.iter().position(|g| g.id == id).context("This group no longer exists.")?;
-        let deleted = Deleted::Group {
-            group: groups[at].clone(),
-            before: groups.get(at + 1).map(|g| g.id),
-            tags: tags.iter().filter(|t| t.group == Some(id)).map(|t| t.id).collect(),
+        let change = ListChange {
+            groups: with_the_one_before(&groups, |g| g.id).filter(|(g, _)| g.id == id).collect(),
+            moved: tags.iter().filter(|t| t.group == Some(id)).map(|t| (t.id, t.group, None)).collect(),
+            ..Default::default()
         };
+        anyhow::ensure!(!change.groups.is_empty(), "This group no longer exists.");
         self.in_transaction(|tx| {
             tx.execute("DELETE FROM tag_group WHERE id = ?", [id])?;
-            note_deletion(tx, list, label, &deleted)
+            note_list_change(tx, list, label, &change)
         })
     }
 
-    /// Takes a deletion back if that is what this change was, and returns the list.
-    pub fn undo_deletion(&mut self, item: &HistoryItem) -> Result<Option<i64>> {
+    /// Makes the list look like a text: with these groups and tags, in this order. What has the same name stays the
+    /// same tag or group, so tags stay locked. A name that is there twice counts where it is first.
+    pub fn rewrite_list(&mut self, list: i64, sections: &[Section], label: &str) -> Result<()> {
+        let TagList { groups, tags, .. } = self.list(list)?;
+        let known_groups: HashMap<_, i64> = groups.iter().map(|g| (unified(&g.name), g.id)).collect();
+        let known_tags: HashMap<_, &Tag> = tags.iter().map(|t| (unified(&t.name), t)).collect();
+        let group_of: HashMap<i64, Option<i64>> = tags.iter().map(|t| (t.id, t.group)).collect();
+        let before: (Vec<i64>, Vec<i64>) = (groups.iter().map(|g| g.id).collect(), tags.iter().map(|t| t.id).collect());
+        self.in_transaction(|tx| {
+            let mut add_group = tx.prepare("INSERT INTO tag_group (list_id, name, position) VALUES (?, ?, 0)")?;
+            let mut add_tag = tx.prepare("INSERT INTO tag (list_id, group_id, name, position) VALUES (?, ?, ?, 0)")?;
+            let mut join = tx.prepare("UPDATE tag SET group_id = ? WHERE id = ?")?;
+            let mut change = ListChange::default();
+            // The ids by name, and in the order of the text.
+            let (mut group_ids, mut seen) = (HashMap::new(), HashSet::new());
+            let mut after: (Vec<i64>, Vec<i64>) = Default::default();
+            for section in sections {
+                let group = match section.group.as_deref().map(required).transpose()? {
+                    None => None,
+                    Some(name) => Some(match group_ids.entry(unified(name)) {
+                        Entry::Occupied(known) => *known.get(),
+                        Entry::Vacant(new) => {
+                            let id = match known_groups.get(new.key()) {
+                                Some(id) => *id,
+                                None => {
+                                    let id = add_group.insert(params![list, new.key()])?;
+                                    change.new_groups.push(id);
+                                    id
+                                }
+                            };
+                            after.0.push(id);
+                            *new.insert(id)
+                        }
+                    }),
+                };
+                for name in section.tags.iter().flat_map(|t| crate::tagfile::split(t)) {
+                    if seen.contains(&name) {
+                        continue;
+                    }
+                    after.1.push(match known_tags.get(name.as_str()) {
+                        Some(tag) => {
+                            if tag.group != group {
+                                join.execute(params![group, tag.id])?;
+                                change.moved.push((tag.id, tag.group, group));
+                            }
+                            tag.id
+                        }
+                        None => {
+                            let id = add_tag.insert(params![list, group, name])?;
+                            change.new_tags.push(id);
+                            id
+                        }
+                    });
+                    seen.insert(name);
+                }
+            }
+            // Only the order inside of a group can be seen.
+            let in_groups = |ids: &[i64]| {
+                let mut ids = ids.to_vec();
+                ids.sort_by_key(|id| group_of.get(id));
+                ids
+            };
+            if change.moved.is_empty() && before.0 == after.0 && in_groups(&before.1) == in_groups(&after.1) {
+                return Ok(());
+            }
+            let kept: (HashSet<i64>, HashSet<i64>) = (after.0.iter().copied().collect(), after.1.iter().copied().collect());
+            change.groups = with_the_one_before(&groups, |g| g.id).filter(|(g, _)| !kept.0.contains(&g.id)).collect();
+            change.tags = with_the_one_before(&tags, |t| t.id).filter(|(t, _)| !kept.1.contains(&t.id)).collect();
+            change.order = Some(before);
+            delete(tx, "tag", change.tags.iter().map(|(t, _)| t.id))?;
+            delete(tx, "tag_group", change.groups.iter().map(|(g, _)| g.id))?;
+            write_order(tx, "tag_group", &after.0)?;
+            write_order(tx, "tag", &after.1)?;
+            note_list_change(tx, list, label, &change)
+        })
+    }
+
+    /// Undoes a change to a tag list if that is what this was, and returns the list.
+    pub fn undo_list_change(&mut self, item: &HistoryItem) -> Result<Option<i64>> {
         let found = self
             .db
-            .query_row("SELECT list_id, deleted FROM deletion WHERE operation_id = ?", [item.id], |r| {
+            .query_row("SELECT list_id, change FROM list_change WHERE operation_id = ?", [item.id], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
             })
             .optional()?;
-        let Some((list, deleted)) = found else { return Ok(None) };
-        let deleted = serde_json::from_str(&deleted)?;
-        let done = self.in_transaction(|tx| restore(tx, list, &deleted));
+        let Some((list, change)) = found else { return Ok(None) };
+        let change = serde_json::from_str(&change)?;
+        let done = self.in_transaction(|tx| take_back(tx, list, &change));
         if done.is_ok() || item.tried {
             self.forget_operation(item.id)?;
         } else {
@@ -669,40 +784,73 @@ fn forget_oldest(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-fn note_deletion(tx: &Transaction, list: i64, label: &str, deleted: &Deleted) -> Result<()> {
+fn note_list_change(tx: &Transaction, list: i64, label: &str, change: &ListChange) -> Result<()> {
     tx.execute("INSERT INTO operation (label, state, process, time) VALUES (?, 'done', 0, ?)", params![label, now()])?;
     let id = tx.last_insert_rowid();
-    tx.execute("INSERT INTO deletion VALUES (?, ?, ?)", params![id, list, serde_json::to_string(deleted)?])?;
+    tx.execute("INSERT INTO list_change VALUES (?, ?, ?)", params![id, list, serde_json::to_string(change)?])?;
     forget_oldest(tx)
 }
 
-fn restore(tx: &Transaction, list: i64, deleted: &Deleted) -> Result<()> {
-    match deleted {
-        Deleted::Tags { tags } => {
-            let mut order = in_order(tx, "tag", list)?;
-            let mut insert = tx.prepare(
-                "INSERT OR IGNORE INTO tag (id, list_id, group_id, name, position, locked) VALUES (?, ?, (SELECT id FROM tag_group WHERE id = ?), ?, 0, ?)",
-            )?;
-            for (tag, behind) in tags {
-                insert.execute(params![tag.id, list, tag.group, tag.name, tag.locked])?;
-                let at = behind.map_or(0, |b| order.iter().position(|id| *id == b).map_or(order.len(), |at| at + 1));
-                order.insert(at, tag.id);
-            }
-            write_order(tx, "tag", &order)
-        }
-        Deleted::Group { group, before, tags } => {
-            tx.execute(
-                "INSERT INTO tag_group (id, list_id, name, position) VALUES (?, ?, ?, 0)",
-                params![group.id, list, group.name],
-            )
-            .map_err(taken("A group with this name already exists."))?;
-            let mut join = tx.prepare("UPDATE tag SET group_id = ? WHERE id = ? AND list_id = ? AND group_id IS NULL")?;
-            for tag in tags {
-                join.execute([group.id, *tag, list])?;
-            }
-            reorder(tx, "tag_group", list, &[group.id], *before)
+fn take_back(tx: &Transaction, list: i64, change: &ListChange) -> Result<()> {
+    let mut add_group = tx.prepare("INSERT INTO tag_group (id, list_id, name, position) VALUES (?, ?, ?, 0)")?;
+    for (group, _) in &change.groups {
+        add_group.execute(params![group.id, list, group.name]).map_err(taken("A group with this name already exists."))?;
+    }
+    put_behind(tx, "tag_group", list, change.groups.iter().map(|(g, behind)| (g.id, *behind)))?;
+
+    // Those that went somewhere else by now stay there.
+    let mut join = tx.prepare(
+        "UPDATE tag SET group_id = (SELECT id FROM tag_group WHERE id = ?) WHERE id = ? AND list_id = ? AND group_id IS ?",
+    )?;
+    for (tag, from, to) in &change.moved {
+        join.execute(params![from, tag, list, to])?;
+    }
+
+    delete(tx, "tag", change.new_tags.iter().copied())?;
+    let mut add_tag = tx.prepare(
+        "INSERT OR IGNORE INTO tag (id, list_id, group_id, name, position, locked) VALUES (?, ?, (SELECT id FROM tag_group WHERE id = ?), ?, 0, ?)",
+    )?;
+    for (tag, _) in &change.tags {
+        add_tag.execute(params![tag.id, list, tag.group, tag.name, tag.locked])?;
+    }
+    put_behind(tx, "tag", list, change.tags.iter().map(|(t, behind)| (t.id, *behind)))?;
+    delete(tx, "tag_group", change.new_groups.iter().copied())?;
+
+    if let Some((groups, tags)) = &change.order {
+        for (table, before) in [("tag_group", groups), ("tag", tags)] {
+            // What was added since comes last.
+            let known: HashSet<i64> = before.iter().copied().collect();
+            let since = in_order(tx, table, list)?.into_iter().filter(|id| !known.contains(id));
+            write_order(tx, table, &before.iter().copied().chain(since).collect::<Vec<_>>())?;
         }
     }
+    Ok(())
+}
+
+/// Each item with the one it follows.
+fn with_the_one_before<T: Clone>(all: &[T], id: fn(&T) -> i64) -> impl Iterator<Item = (T, Option<i64>)> + '_ {
+    all.iter().cloned().zip(std::iter::once(None).chain(all.iter().map(move |item| Some(id(item)))))
+}
+
+/// Sorts what has just come back behind those that it followed, or to the end if they are gone.
+fn put_behind(tx: &Transaction, table: &str, list: i64, back: impl Iterator<Item = (i64, Option<i64>)>) -> Result<()> {
+    let back: Vec<_> = back.collect();
+    let new: HashSet<i64> = back.iter().map(|(id, _)| *id).collect();
+    let mut order = in_order(tx, table, list)?;
+    order.retain(|id| !new.contains(id));
+    for (id, behind) in back {
+        let at = behind.map_or(0, |b| order.iter().position(|id| *id == b).map_or(order.len(), |at| at + 1));
+        order.insert(at, id);
+    }
+    write_order(tx, table, &order)
+}
+
+fn delete(tx: &Transaction, table: &str, ids: impl Iterator<Item = i64>) -> Result<()> {
+    let mut delete = tx.prepare(&format!("DELETE FROM {table} WHERE id = ?"))?;
+    for id in ids {
+        delete.execute([id])?;
+    }
+    Ok(())
 }
 
 /// What to say when a name is there already. Other errors stay as they are.
@@ -795,10 +943,10 @@ mod tests {
         assert!(s.rename_tag(id[0], "b").is_err() && s.rename_tag(id[0], "x,y").is_err());
     }
 
-    /// Takes back the last change, which has to be a deletion.
+    /// Undoes the last change, which has to be one to a tag list.
     fn undo(s: &mut Store) -> Result<String> {
         let last = s.last_operation()?.context("nothing to undo")?;
-        s.undo_deletion(&last)?.context("this was no deletion")?;
+        s.undo_list_change(&last)?.context("this was no change to a list")?;
         Ok(last.label)
     }
 
@@ -826,6 +974,87 @@ mod tests {
         assert_eq!(names(&s.list(list).unwrap()), ["c", "d", "b", "e", "f", "x", "a"], "a was added again already");
     }
 
+    /// Sections by their group, where nothing stands for no group.
+    fn sections(text: &[(&str, &str)]) -> Vec<Section> {
+        let section = |(group, tags): &(&str, &str)| Section {
+            group: (!group.is_empty()).then(|| group.to_string()),
+            tags: vec![tags.to_string()],
+        };
+        text.iter().map(section).collect()
+    }
+
+    /// The list like in `sections`.
+    fn written(l: &TagList) -> Vec<(String, String)> {
+        let tags = |group: Option<i64>| {
+            let tags = l.tags.iter().filter(|t| t.group == group);
+            tags.map(|t| if t.locked { format!("{}*", t.name) } else { t.name.clone() }).collect::<Vec<_>>().join(",")
+        };
+        let groups = l.groups.iter().map(|g| (g.name.clone(), tags(Some(g.id))));
+        std::iter::once((String::new(), tags(None))).chain(groups).collect()
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn rewrites_a_list_and_undoes_it() {
+        let mut s = Store::in_memory().unwrap();
+        let list = s.add_list("Main").unwrap();
+        s.rewrite_list(list, &sections(&[("", "food,see,朝"), ("Light", "dawn,dusk"), ("Ort", "Café,sea")]), "first").unwrap();
+        let first = s.list(list).unwrap();
+        assert_eq!(written(&first), pairs(&[("", "food,see,朝"), ("Light", "dawn,dusk"), ("Ort", "Café,sea")]));
+        let id = |l: &TagList, name: &str| l.tags.iter().find(|t| t.name == name).unwrap().id;
+        s.lock_tags(&[id(&first, "dawn"), id(&first, "see")], true).unwrap();
+        let first = s.list(list).unwrap();
+
+        // Sorted anew, with a group less and one more, a repeated tag and group, and é made of two characters.
+        let text = [("مكان", "sea,beach"), ("Light", "朝,dawn"), ("", "Cafe\u{301},sea"), ("Light", "noon"), ("Empty", "")];
+        s.rewrite_list(list, &sections(&text), "second").unwrap();
+        let second = s.list(list).unwrap();
+        assert_eq!(written(&second), pairs(&[("", "Café"), ("مكان", "sea,beach"), ("Light", "朝,dawn*,noon"), ("Empty", "")]));
+        assert_eq!((id(&second, "sea"), id(&second, "dawn")), (id(&first, "sea"), id(&first, "dawn")));
+        assert_eq!(undo(&mut s).unwrap(), "second");
+        assert_eq!(s.list(list).unwrap(), first);
+
+        // What happened since stays: a new tag in a new group, a tag that went elsewhere, and one that is locked now.
+        s.rewrite_list(list, &sections(&text), "second").unwrap();
+        let place = s.list(list).unwrap().groups[0].id;
+        s.add_tags(list, Some(place), &["lake".into()]).unwrap();
+        s.move_tags(list, &[id(&second, "朝")], Some(place), None).unwrap();
+        s.lock_tags(&[id(&first, "sea")], true).unwrap();
+        undo(&mut s).unwrap();
+        assert_eq!(
+            written(&s.list(list).unwrap()),
+            pairs(&[("", "food,see*,朝,lake"), ("Light", "dawn*,dusk"), ("Ort", "Café,sea*")])
+        );
+
+        // Nothing to do is nothing to undo.
+        let same = s.list(list).unwrap();
+        let same: Vec<_> = written(&same).into_iter().map(|(a, b)| (a, b.replace('*', ""))).collect();
+        let same: Vec<_> = same.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        s.rewrite_list(list, &sections(&same), "same").unwrap();
+        assert_eq!(undo(&mut s).unwrap(), "first");
+        assert_eq!(s.list(list).unwrap().groups, []);
+        assert!(s.rewrite_list(list, &sections(&[(" ", "a")]), "").is_err(), "a group needs a name");
+    }
+
+    #[test]
+    fn duplicates_a_list() {
+        let mut s = Store::in_memory().unwrap();
+        let list = s.add_list("空 (old)").unwrap();
+        s.rewrite_list(list, &sections(&[("Light", "dawn,dusk"), ("", "sea"), ("Empty", "")]), "").unwrap();
+        s.lock_tags(&[s.list(list).unwrap().tags[1].id], true).unwrap();
+        let copy = s.duplicate_list(list).unwrap();
+        let next = s.duplicate_list(copy).unwrap();
+        let (list, copy, next) = (s.list(list).unwrap(), s.list(copy).unwrap(), s.list(next).unwrap());
+        assert_eq!((copy.name.as_str(), next.name.as_str()), ("空 (old) (2)", "空 (old) (3)"));
+        assert_eq!(names(&copy), ["dawn", "dusk", "sea"]);
+        assert!(written(&copy) == written(&list) && written(&next) == written(&list));
+        s.delete_tags(copy.id, &[copy.tags[0].id], "").unwrap();
+        assert_eq!(s.list(list.id).unwrap(), list);
+    }
+
     #[test]
     fn deletions_are_part_of_the_history() {
         let mut s = Store::in_memory().unwrap();
@@ -836,7 +1065,7 @@ mod tests {
         let id = s.begin_operation("Tagged a", &[Unit { steps: vec![write], ..Default::default() }]).unwrap();
         s.finish_operation(id, &[]).unwrap();
         let last = s.last_operation().unwrap().unwrap();
-        assert_eq!((last.label.as_str(), s.undo_deletion(&last).unwrap()), ("Tagged a", None));
+        assert_eq!((last.label.as_str(), s.undo_list_change(&last).unwrap()), ("Tagged a", None));
         s.finish_undo(&last, 1, &[]).unwrap();
 
         // What is in the way can be changed, and then it works.

@@ -34,6 +34,14 @@ const locked = (list: readonly ListTag[]) => list.filter((t) => t.locked).map((t
 /** The tags as they are in the files, plus locked ones. */
 export const reset = (known: Known, list: readonly ListTag[]): Choice => choose([], [], known, list)
 
+/** Whether `reset` would change nothing. */
+export function isReset(choice: Choice, known: Known, list: readonly ListTag[]): boolean {
+  const { on, keep } = reset(known, list)
+  const same = (a: ReadonlySet<string>, b: ReadonlySet<string>) =>
+    a.size === b.size && [...a].every((tag) => b.has(tag))
+  return same(on, choice.on) && same(keep, choice.keep)
+}
+
 /**
  * The starting point for the next file. What was selected before stays selected if it is in the tag list.
  * In the grid that only goes for tags that were clicked, so that one batch does not colour the next.

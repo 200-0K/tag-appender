@@ -3,27 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { isDeepStrictEqual } from 'node:util'
-import { By, Key, openApp } from './app.js'
+import { By, Key, listed, openApp, same } from './app.js'
 import { png } from './samples.js'
-
-/** The groups with their tags, as shown. */
-const listed = (app) =>
-  app.run(() => {
-    const groups = {}
-    let current
-    for (const row of document.querySelectorAll('.tags > *')) {
-      if (row.classList.contains('group')) groups[(current = row.innerText.trim())] = []
-      else if (row.classList.contains('tag')) groups[current].push(row.querySelector('.name').textContent)
-    }
-    return groups
-  })
-
-/** Waits for the list to look like this, and shows the difference if it does not. */
-async function same(app, wanted) {
-  const matches = async () => isDeepStrictEqual(await listed(app), wanted)
-  await app.until(matches, 'the list').catch(async () => assert.deepEqual(await listed(app), wanted))
-}
 
 describe('tag lists', () => {
   let app
@@ -64,7 +45,7 @@ describe('tag lists', () => {
 
   it('groups and deletes many tags at once', async () => {
     await app.click('[title="Edit the tag list"]')
-    await app.clickText('Group')
+    await app.clickText('New group')
     await app.until(() => app.has('dialog input'), 'the name dialog')
     await app.driver.findElement(By.css('dialog input')).sendKeys('Colours', Key.ENTER)
     await app.waitForText('Colours', '.tags')
@@ -72,11 +53,7 @@ describe('tag lists', () => {
     await app.clickTag('blue', { shift: true })
     await app.clickTag('pink', { ctrl: true })
     await app.waitForText('4 tags selected', '.foot')
-    await app.run(() => {
-      const select = document.querySelector('.foot select')
-      select.value = [...select.options].find((o) => o.text === 'Colours').value
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    await app.select('move', 'Colours')
     await same(app, { Colours: ['red', 'green', 'blue', 'pink'], Ungrouped: ['yellow', 'white', 'extra'] })
     await app.clickTag('yellow')
     await app.clickTag('white', { shift: true })

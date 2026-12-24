@@ -150,7 +150,7 @@
     width: clamp(280px, 34vw, 440px);
     height: 32px;
     overflow: hidden;
-    border-radius: 8px;
+    border-radius: var(--round);
     background: var(--panel);
   }
   .now {

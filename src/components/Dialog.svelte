@@ -9,23 +9,30 @@
 
   interface Props {
     title: string
-    width?: number
+    /** For more than a question. */
+    wide?: boolean
+    /** Whether Escape would lose something. Then only the button closes it. */
+    unsaved?: boolean
     submit?: () => void
     children: Snippet
     buttons?: Snippet
   }
-  const { title, width = 440, submit, children, buttons }: Props = $props()
+  const { title, wide, unsaved, submit, children, buttons }: Props = $props()
 
+  /** Runs after the fields, which may have taken the keyboard already. */
   function show(node: HTMLDialogElement) {
-    node.show()
+    if (!node.contains(document.activeElement)) {
+      const first = node.querySelector<HTMLElement>('[autofocus]') ?? node.querySelector('button')
+      first?.focus()
+    }
     return app.cover()
   }
 </script>
 
-<svelte:window onkeydown={(e) => keyName(e) === 'Escape' && (app.dialog = null)} />
+<svelte:window onkeydown={(e) => keyName(e) === 'Escape' && !unsaved && (app.dialog = null)} />
 
 <div class="cover">
-  <dialog {@attach show} aria-modal="true" style:width="{width}px" aria-label={title}>
+  <dialog open {@attach show} aria-modal="true" class={{ wide }} aria-label={title}>
     <form
       onsubmit={(e) => {
         e.preventDefault()
@@ -52,15 +59,19 @@
   }
   dialog {
     position: static;
+    width: 420px;
     max-width: 100%;
     max-height: calc(100vh - 2 * var(--bar));
     padding: 0;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--round-panel);
     background: var(--panel);
     color: var(--text);
     box-shadow: var(--shadow);
     pointer-events: auto;
+  }
+  .wide {
+    width: 580px;
   }
   form {
     display: grid;
@@ -68,7 +79,7 @@
     max-height: calc(100vh - 2 * var(--bar) - 2px);
   }
   h1 {
-    padding: 18px 20px 10px;
+    padding: 16px 20px 10px;
     font-size: 15px;
     font-weight: 600;
     overflow-wrap: anywhere;

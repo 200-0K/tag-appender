@@ -30,7 +30,7 @@ pub struct App {
     pub selection: AtomicU64,
     pub media: Arc<Media>,
     /// Kept, because on Linux what was copied is gone together with it.
-    pub clipboard: Mutex<Option<arboard::Clipboard>>,
+    clipboard: Mutex<Option<arboard::Clipboard>>,
     pub drawings: Drawings,
 }
 
@@ -125,6 +125,15 @@ impl App {
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap()
+    }
+
+    pub fn with_clipboard(&self, work: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>) -> Result<()> {
+        let mut clipboard = self.clipboard.lock().unwrap();
+        let clipboard = match &mut *clipboard {
+            Some(known) => known,
+            none => none.insert(arboard::Clipboard::new()?),
+        };
+        Ok(work(clipboard)?)
     }
 
     pub fn view(&self) -> MutexGuard<'_, View> {

@@ -12,9 +12,15 @@
 - **Show only images and videos** with one click in the filter, or tick any kinds of files you want to see together.
 - **The checkbox of a tag** adds or removes that tag and leaves the others. A click on its name still selects only that one.
 - **One quiet line at the top** says what happens, instead of messages that cover your work: what was just done, how far long work is, a problem until you have looked at it, and otherwise how many files there are. A click on it shows what happened before and how many files are still without tags.
+- **Edit a tag list as text**: one tag per line, and `# Light` begins a group. Paste, sort, regroup or delete hundreds of tags at once, and see what will change before you save.
+- **Duplicate a tag list** to try something with the copy.
+- **Tidier menus and settings**: everything looks and works the same everywhere, and what cannot be undone has a red button.
 - **Undo** also brings back tags and groups deleted from a list, even after a restart.
 - Your own tagging program shows that it is running and can be cancelled, also when it takes long for a single file.
 - **Scrolling fast** through a big folder no longer shows an empty list until you stop.
+- **The grid opens where you are.** Before, it often stayed far above the file you had just looked at.
+- A folder opens at its first file every time. Before, it was sometimes the second one.
+- Every question and dialog can be typed into at once.
 - If the video player crashes on a broken file, the next video plays right away. Before, it did not start on Windows.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
 - On Linux, every video starts by itself. Before, a large one sometimes did not.

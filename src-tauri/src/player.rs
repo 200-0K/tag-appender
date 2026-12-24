@@ -223,8 +223,9 @@ impl Player {
     }
 
     fn tell(&self) {
-        let playing = self.playing.lock().unwrap().clone();
-        let _ = self.app.emit("player", playing);
+        // Locked until it is told, like the news from mpv. Otherwise older news could be told after newer news.
+        let playing = self.playing.lock().unwrap();
+        let _ = self.app.emit("player", &*playing);
     }
 
     fn send(&self, command: &[Value]) {
@@ -337,7 +338,7 @@ async fn connect(
     program: &Path,
     window: Option<isize>,
     playing: Arc<Mutex<Playing>>,
-    tell: impl Fn(Playing) + Send + 'static,
+    tell: impl Fn(&Playing) + Send + 'static,
 ) -> Result<Link> {
     let address = address();
     let mut command = Command::new(program);
@@ -416,30 +417,26 @@ async fn connect(
             if news["name"] == "idle-active" {
                 let _ = now_idle.send(news["data"] == true);
             }
-            let changed = {
-                let mut playing = playing.lock().unwrap();
-                let before = playing.clone();
-                playing.update(&news);
-                if playing.going == Going::There {
-                    now_there.send_replace(());
-                    if before.going != Going::There {
-                        observe(&again, PLACE);
-                    }
+            let mut playing = playing.lock().unwrap();
+            let before = playing.clone();
+            playing.update(&news);
+            if playing.going == Going::There {
+                now_there.send_replace(());
+                if before.going != Going::There {
+                    observe(&again, PLACE);
                 }
-                (*playing != before).then(|| playing.clone())
-            };
-            if let Some(playing) = changed.filter(|_| !only_time || told.elapsed() >= TICK) {
+            }
+            if *playing != before && (!only_time || told.elapsed() >= TICK) {
                 told = Instant::now();
-                tell(playing);
+                tell(&playing);
             }
         }
         // It has ended, so nothing plays any more. Whoever presses Play then gets a new one.
-        let stopped = {
+        {
             let mut playing = playing.lock().unwrap();
             (playing.idle, playing.paused) = (true, true);
-            playing.clone()
-        };
-        tell(stopped);
+            tell(&playing);
+        }
         let _ = now_idle.send(true);
         answers.lock().unwrap().clear();
     });
@@ -696,7 +693,11 @@ mod tests {
             let playing = Arc::new(Mutex::new(Playing::default()));
             let told = Arc::new(Mutex::new(vec![]));
             let hear = told.clone();
-            let tell = move |playing| hear.lock().unwrap().push(playing);
+            let now = playing.clone();
+            let tell = move |playing: &Playing| {
+                assert!(now.try_lock().is_err(), "it has to stay locked, or newer news could be faster");
+                hear.lock().unwrap().push(playing.clone());
+            };
             let mut link = connect(Path::new(&mpv), None, playing.clone(), tell).await.unwrap();
             link.commands.send(json!({ "command": ["loadfile", file, "replace"] })).unwrap();
             let wait = Duration::from_secs(10);

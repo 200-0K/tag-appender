@@ -83,10 +83,7 @@ describe('files are safe', () => {
       await app.key(Key.ENTER)
       await app.until(() => app.read('b.txt') === 'x', 'the second file, without a question')
       await app.click('[title="Settings"]')
-      assert.equal(
-        await app.run(() => document.querySelector('#set-clash').selectedOptions[0].text),
-        'Do not move'
-      )
+      assert.equal(await app.text('#set-clash'), 'Do not move')
     } finally {
       await app.close()
     }
@@ -169,7 +166,7 @@ describe('files are safe', () => {
     const own = path.join(home, 'my data')
     const app = await openApp({ home, args: [`--data=${own}`] })
     try {
-      await app.click('[title="Settings"]')
+      await app.settings('About')
       await app.waitForText(path.join(own, 'tag-appender.db'), 'dialog')
       assert.ok(fs.existsSync(path.join(own, 'tag-appender.db')))
       assert.deepEqual(fs.readdirSync(path.join(home, 'data')), [], 'nothing where it was started')

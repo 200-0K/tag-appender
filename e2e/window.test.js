@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, it } from 'node:test'
-import { mouse, openApp, photograph, restore, under } from './app.js'
+import { Key, mouse, openApp, photograph, restore, under } from './app.js'
 import { png } from './samples.js'
 
 const files = { 'a.png': png(), 'b.png': png() }
@@ -11,7 +11,7 @@ describe('the window', () => {
     try {
       await app.waitForFile('a.png')
       await app.click('[title="Settings"]')
-      await app.waitForText('Auto tagging program', 'dialog')
+      await app.waitForText('Auto tagging', 'dialog')
       assert.ok(await app.run(() => document.querySelector('main').inert))
       // The app may be gone before it answers.
       await app.click('.buttons [title="Close"]').catch(() => {})
@@ -47,6 +47,40 @@ describe('a menu', () => {
   })
 })
 
+describe('a dialog', () => {
+  it('can be typed into at once when it opens from a menu', async () => {
+    const app = await openApp({ files })
+    const focused = () => app.run(() => document.activeElement.localName)
+    try {
+      await app.waitForFile('a.png')
+      await app.addTags('sea')
+      for (const [menu, item, field] of [
+        ['Tag lists', 'New group', 'input'],
+        ['Tag lists', 'Rename', 'input'],
+        ['Tag lists', 'Edit as text', 'textarea'],
+        ['Tag lists', 'Delete', 'button'],
+        ['Workspace and folder', 'New workspace', 'input']
+      ]) {
+        await app.click(`[title="${menu}"]`)
+        await app.choose(item)
+        await app.until(() => app.has('dialog'), item)
+        assert.equal(await focused(), field, item)
+        await app.key(Key.ESCAPE)
+        await app.until(async () => !(await app.has('dialog')), `${item} to close`)
+      }
+      // After a click into a menu, the keys are for the files again.
+      await app.click('[title="Tag lists"]')
+      await app.until(() => app.has('.menu'), 'the menu')
+      await app.key(Key.ESCAPE)
+      await app.key(Key.ARROW_RIGHT)
+      await app.waitForFile('b.png')
+      assert.equal(await focused(), 'body')
+    } finally {
+      await app.close()
+    }
+  })
+})
+
 describe('a small window', () => {
   it('has room for everything', async () => {
     const long = 'a very long name that does not fit into the small window, and goes on for a while.png'
@@ -59,6 +93,7 @@ describe('a small window', () => {
         app.run(() =>
           ['main > *', 'main > * > *', 'header > *', '.title > *', '.stage > *'].flatMap((all) =>
             [...document.querySelectorAll(all)]
+              .filter((e) => e.checkVisibility())
               .filter((e) => {
                 const [own, around] = [e, e.parentElement].map((e) => e.getBoundingClientRect())
                 return (
@@ -69,6 +104,8 @@ describe('a small window', () => {
           )
         )
       assert.deepEqual(await outside(), [])
+      const name = await app.run(() => document.querySelector('.title b').clientWidth)
+      assert.ok(name >= 120, `the name has only ${name} pixels`)
       await app.key('g')
       await app.until(() => app.has('.tile'), 'the grid')
       assert.deepEqual(await outside(), [])

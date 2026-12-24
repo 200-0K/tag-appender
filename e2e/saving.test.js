@@ -59,9 +59,9 @@ describe('saving', () => {
       'Save as PNG Ctrl+S',
       'Copy picture Ctrl+C',
       'Export… Ctrl+E',
-      'Open in its own app O',
+      'Bookmark B',
       'Show in folder',
-      'Bookmark B'
+      'Open in its own app O'
     ])
     await app.key(Key.ESCAPE)
     assert.deepEqual(await app.menu(), [])
@@ -184,7 +184,7 @@ describe('saving', () => {
     await app.clickOn(await row('4 フォント.ttf'), { right: true })
     assert.deepEqual(
       await app.menu(),
-      ['Open in its own app', 'Show in folder', 'Bookmark'],
+      ['Bookmark', 'Show in folder', 'Open in its own app'],
       'keys are for the file on screen'
     )
     await app.choose('Bookmark')

@@ -190,7 +190,7 @@ it('long names stay in their place, also in the smallest window', async () => {
     await resize(880, 560)
     assert.equal(await cut(), false, 'a short name is there in full')
     await app.click('[title="Workspace and folder"]')
-    await app.clickText('Rename Default', '.menu .item')
+    await app.clickText('Rename', '.menu .item')
     await fill(app, 'dialog input', long.german, true)
     await app.waitForText(long.german, 'header')
     for (const [width, height] of [

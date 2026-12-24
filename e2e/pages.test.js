@@ -75,9 +75,9 @@ describe('pages of documents', () => {
       'Save page 2 as PDF',
       'Copy page Ctrl+C',
       'Export… Ctrl+E',
-      'Open in its own app O',
+      'Bookmark B',
       'Show in folder',
-      'Bookmark B'
+      'Open in its own app O'
     ])
     await app.choose('Save page 2 as PNG')
     assert.deepEqual(await app.saved('Saved 1 契約書 - page 2.png'), [

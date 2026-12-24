@@ -93,7 +93,7 @@
     max-width: max-content;
     height: 32px;
     padding: 0 6px;
-    border-radius: 6px;
+    border-radius: var(--round);
     color: var(--mute);
     direction: ltr;
   }

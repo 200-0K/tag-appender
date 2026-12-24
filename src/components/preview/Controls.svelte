@@ -8,6 +8,8 @@
   import { keyName } from '../../lib/keys'
   import { exact } from '../../lib/time'
   import Icon from '../Icon.svelte'
+  import Select from '../Select.svelte'
+  import Slider from '../Slider.svelte'
   import Crop from './Crop.svelte'
   import Timeline from './Timeline.svelte'
 
@@ -161,18 +163,15 @@
       >
         <Icon name="loop" />
       </button>
-      <select
-        aria-label="Speed"
-        title="Speed"
-        value={Number(app.settings.speed ?? 1)}
-        onchange={(e) => {
-          keep('speed', Number(e.currentTarget.value))
-          // The keyboard goes back to the player.
-          e.currentTarget.blur()
-        }}
-      >
-        {#each SPEEDS as speed (speed)}<option value={speed}>{speed}×</option>{/each}
-      </select>
+      <div class="speed">
+        <Select
+          label="Speed"
+          title="Speed"
+          options={SPEEDS.map((speed) => [speed, `${speed}×`] as const)}
+          value={Number(app.settings.speed ?? 1)}
+          choose={(speed) => keep('speed', speed)}
+        />
+      </div>
       <button
         class="icon-button"
         onclick={() => keep('muted', !muted)}
@@ -180,15 +179,9 @@
       >
         <Icon name={muted ? 'muted' : 'volume'} />
       </button>
-      <input
-        class="volume"
-        type="range"
-        aria-label="Volume"
-        min="0"
-        max="100"
-        value={muted ? 0 : Number(app.settings.volume ?? 100)}
-        oninput={(e) => setVolume(e.currentTarget.valueAsNumber)}
-      />
+      <div class="volume">
+        <Slider label="Volume" value={muted ? 0 : Number(app.settings.volume ?? 100)} change={setVolume} />
+      </div>
     </div>
   </div>
 </div>
@@ -228,14 +221,13 @@
     flex: 1;
     text-align: right;
   }
-  select {
+  .speed {
     flex: none;
     width: 74px;
-    height: 30px;
-    padding: 0 8px;
   }
   .volume {
     flex: none;
+    display: grid;
     width: 90px;
   }
   @container (width < 380px) {

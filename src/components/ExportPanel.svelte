@@ -14,7 +14,10 @@
     shares,
     SHAPES,
     SOUNDS,
-    VIDEOS
+    VIDEOS,
+    type Paper,
+    type Sound,
+    type Video
   } from '../lib/exporting'
   import { exporting } from '../lib/exporting.svelte'
   import { number, plural } from '../lib/format'
@@ -22,7 +25,10 @@
   import { readPages, writePages } from '../lib/pages'
   import { isPlayed } from '../lib/saving'
   import { exact, readTime } from '../lib/time'
+  import Choice from './Choice.svelte'
   import Icon from './Icon.svelte'
+  import Select from './Select.svelte'
+  import Slider from './Slider.svelte'
 
   const file = $derived(exporting.file)
   const format = $derived(exporting.format)
@@ -47,16 +53,13 @@
   const places = $derived([
     ['beside', app.grid ? 'Next to the originals' : placeName('beside')],
     ['exports', 'Exports'],
-    ...(typeof place === 'object' ? [['at', placeName(place)]] : []),
+    ...(typeof place === 'object' ? [['at', placeName(place)] as const] : []),
     ['other', 'Another folder…']
-  ])
+  ] as const)
 
-  function setPlace(e: Event & { currentTarget: HTMLSelectElement }) {
-    const { value } = e.currentTarget
-    // It stays as it is until another folder is chosen.
-    e.currentTarget.value = typeof place === 'object' ? 'at' : place
-    if (value === 'other') exporting.choosePlace()
-    else if (value !== 'at') exporting.keep({ place: value as 'beside' | 'exports' })
+  function setPlace(place: 'beside' | 'exports' | 'at' | 'other') {
+    if (place === 'other') exporting.choosePlace()
+    else if (place !== 'at') exporting.keep({ place })
   }
   const WHATS = [
     ['video', 'Video'],
@@ -74,12 +77,6 @@
     field.value = exact(exporting.part[side])
   }
 
-  /** After a click, the arrow keys go to the next file again instead of changing the same thing further. */
-  function release(e: Event) {
-    const field = e.target as HTMLElement
-    if (!field.matches('[type=text], :focus-visible')) field.blur()
-  }
-
   function typeName(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
     const key = keyName(e)
     const saves = key === 'Enter' || (key === 's' && (e.ctrlKey || e.metaKey))
@@ -92,36 +89,18 @@
   }
 </script>
 
-{#snippet choice(
-  names: readonly (readonly [string, string])[],
-  now: string,
-  choose: (id: never) => void,
+{#snippet choice<T extends string>(
+  names: readonly (readonly [T, string])[],
+  now: T,
+  choose: (id: T) => void,
   title = 'Format'
 )}
   <span class="label">{title}</span>
-  <div
-    class="choice"
-    role="group"
-    aria-label={title}
-    style:grid-template-columns="repeat({names.length}, 1fr)"
-  >
-    {#each names as [id, name] (id)}
-      <button class={{ on: now === id }} aria-pressed={now === id} onclick={() => choose(id as never)}>
-        {name}
-      </button>
-    {/each}
-  </div>
+  <Choice label={title} options={names} value={now} {choose} />
   {#if now === 'jpg'}
     <span class="label">Quality</span>
     <div class="slider">
-      <input
-        type="range"
-        aria-label="Quality"
-        min="40"
-        max="100"
-        value={quality}
-        oninput={(e) => exporting.keep({ quality: e.currentTarget.valueAsNumber })}
-      />
+      <Slider label="Quality" min={40} value={quality} change={(quality) => exporting.keep({ quality })} />
       <span class="numbers">{quality}%</span>
     </div>
   {/if}
@@ -131,13 +110,11 @@
   id: string,
   title: string,
   options: readonly (readonly [T, string])[],
-  now: T,
+  value: T,
   choose: (option: T) => void
 )}
   <label class="label" for={id}>{title}</label>
-  <select {id} value={String(now)} onchange={(e) => choose(options[e.currentTarget.selectedIndex]![0])}>
-    {#each options as [option, name] (option)}<option value={String(option)}>{name}</option>{/each}
-  </select>
+  <Select {id} {options} {value} {choose} />
 {/snippet}
 
 {#snippet formats()}
@@ -145,7 +122,7 @@
   {#if tip}<span class="label wide">{tip}</span>{/if}
 {/snippet}
 
-{#snippet papers(names: typeof PAPERS, now: string)}
+{#snippet papers(names: typeof PAPERS, now: Paper)}
   {@render choice(names, now, (paper) => exporting.keep({ paper }))}
   {#if now !== 'pdf'}
     {@render select(
@@ -158,9 +135,9 @@
   {/if}
 {/snippet}
 
-{#snippet clips(names: typeof VIDEOS | typeof SOUNDS, now: (typeof VIDEOS | typeof SOUNDS)[number][0])}
-  {@render choice(names, now, (format) =>
-    exporting.keep(names[0]![0] === 'mp4' ? { video: format } : { sound: format })
+{#snippet clips(names: typeof VIDEOS | typeof SOUNDS, now: Video | Sound)}
+  {@render choice<Video | Sound>(names, now, (format) =>
+    exporting.keep(names === SOUNDS ? { sound: format as Sound } : { video: format as Video })
   )}
   {#if now === 'gif'}
     {@render select(
@@ -199,14 +176,13 @@
 
 {#snippet folder()}
   <label class="label" for="place">Folder</label>
-  <select
+  <Select
     id="place"
     title={typeof place === 'object' ? place.at : undefined}
+    options={places}
     value={typeof place === 'object' ? 'at' : place}
-    onchange={setPlace}
-  >
-    {#each places as [id, name] (id)}<option value={id}>{name}</option>{/each}
-  </select>
+    choose={setPlace}
+  />
 {/snippet}
 
 {#snippet picture(nature: Nature)}
@@ -226,9 +202,8 @@
   <section>{@render formats()}</section>
 {/snippet}
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<aside class="side-panel" aria-label="Export" onchange={release}>
-  <header>
+<aside class="side-panel" aria-label="Export">
+  <header class="toolbar">
     <b>Export</b>
     <button class="icon-button" title="Back to the tags (Esc)" onclick={exporting.toggle}>
       <Icon name="close" />
@@ -398,16 +373,8 @@
 
 <style>
   header {
-    display: flex;
-    align-items: center;
     justify-content: space-between;
-    height: 48px;
-    flex: none;
     padding: 0 8px 0 14px;
-    font-size: 14px;
-  }
-  header b {
-    font-weight: 600;
   }
   .settings {
     flex: 1;
@@ -415,7 +382,7 @@
     overflow: auto;
   }
   .settings > p {
-    padding: 4px 14px 14px;
+    padding: 14px;
   }
   section {
     display: grid;
@@ -426,7 +393,6 @@
     border-top: 1px solid var(--line);
   }
   section:first-child {
-    padding-top: 2px;
     border: 0;
   }
   .label {
@@ -435,24 +401,6 @@
   }
   .wide {
     grid-column: 1 / -1;
-  }
-  .choice {
-    display: grid;
-    padding: 2px;
-    border-radius: 7px;
-    background: var(--bg);
-  }
-  .choice button {
-    height: 28px;
-    border-radius: 6px;
-    color: var(--mute);
-  }
-  .choice button:hover {
-    color: var(--text);
-  }
-  .choice .on {
-    background: var(--raise);
-    color: var(--text);
   }
   .time {
     display: grid;
@@ -472,15 +420,12 @@
     height: 28px;
     text-align: right;
   }
-  .slider input {
-    width: 100%;
-  }
   .name {
     display: flex;
     align-items: center;
     padding-right: 10px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: var(--round);
     background: var(--bg);
   }
   .name:focus-within {
@@ -488,7 +433,7 @@
   }
   .name input {
     min-width: 0;
-    min-height: 32px;
+    min-height: 30px;
     border: 0;
     background: none;
     text-overflow: ellipsis;

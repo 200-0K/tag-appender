@@ -83,7 +83,8 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     ['the settings', 'dialog', () => app.click('[title="Settings"]')],
     ['auto tagging', 'dialog', () => app.click('[title^="Run your own"]', { ctrl: true })],
     ['a new tag list', 'dialog', () => fromMenu('Tag lists', 'New tag list')],
-    ['deleting a tag list', 'dialog', () => fromMenu('Tag lists', 'Delete ')],
+    ['deleting a tag list', 'dialog', () => fromMenu('Tag lists', 'Delete')],
+    ['a tag list as text', 'dialog', () => fromMenu('Tag lists', 'Edit as text')],
     [
       'clearing the history',
       'dialog[aria-label="Clear history"]',
@@ -143,10 +144,10 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
     await app.until(async () => (await seconds(app)) >= 3, 'the end')
     await app.until(() => app.has('.controls [title^="Play"]'), 'the player to stop')
     await app.click('[title="Settings"]')
-    await app.select('set-theme', 'Light')
+    await app.clickText('Light', 'dialog button')
     const { video, other } = await look(app, 'light', 'dialog')
     assert.deepEqual([isSeen(video), isSeen(other)], [true, false])
-    await app.select('set-theme', 'Dark')
+    await app.clickText('Dark', 'dialog button')
     await app.key(Key.ESCAPE)
     await app.click('[title="Tag lists"]')
     assert.ok(isSeen((await look(app, 'end', '.menu')).video))

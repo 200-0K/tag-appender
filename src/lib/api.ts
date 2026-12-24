@@ -156,6 +156,12 @@ export interface Summary {
 
 export type Changed = { state: 'ask'; questions: Questions } | ({ state: 'done' } & Summary)
 
+/** A group with its tags as they are written in a text, or the tags without a group. */
+export interface Section {
+  group: string | null
+  tags: string[]
+}
+
 export type ListEdit =
   | { do: 'read' }
   | { do: 'rename' | 'addGroup'; name: string }
@@ -166,6 +172,7 @@ export type ListEdit =
   | { do: 'moveTags'; ids: number[]; group: number | null; before: number | null }
   | { do: 'deleteGroup'; id: number }
   | { do: 'moveGroup'; id: number; before: number | null }
+  | { do: 'rewrite'; sections: Section[] }
 
 export interface Boot {
   version: string
@@ -375,6 +382,7 @@ export const api = {
     invoke<Saved>('save_every', { every, place, ask }),
   countSelected: () => invoke<Counted>('count_selected'),
   copy: (file: Row, seen: Seen, ask: Channel<Ask>) => invoke<void>('copy', { file: known(file), seen, ask }),
+  copyText: (text: string) => invoke<void>('copy_text', { text }),
   showInFolder: (path: string) => invoke<void>('show_in_folder', { path }),
 
   apply: (change: Change) => invoke<Changed>('apply', { change }),
@@ -391,6 +399,8 @@ export const api = {
     invoke<{ list: TagList; label: string | null }>('edit_list', { list, edit }),
   lists: () => invoke<Named[]>('lists'),
   addList: (name: string) => invoke<number>('add_list', { name }),
+  /** Returns the copy. */
+  duplicateList: (list: number) => invoke<number>('duplicate_list', { list }),
   deleteList: (id: number) => invoke<void>('delete_list', { id }),
   importLists: () => invoke<number | null>('import_lists'),
 

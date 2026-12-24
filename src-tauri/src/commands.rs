@@ -23,7 +23,7 @@ use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::preview::layers::What;
 use tag_core::preview::{OnlyWebView, Whole};
-use tag_core::store::{Group, History, HistoryItem, TagList, Workspace};
+use tag_core::store::{Group, History, HistoryItem, Section, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
 use tauri::ipc::{self, Channel, InvokeBody};
 use tauri::{AppHandle, Manager, State};
@@ -711,7 +711,7 @@ pub async fn undoable(app: AppHandle) -> Reply<Option<HistoryItem>> {
 pub async fn undo(app: AppHandle) -> Reply<Undone> {
     run(app, |app| {
         let last = app.store().last_operation()?.context("There is nothing to undo.")?;
-        let list = app.store().undo_deletion(&last)?;
+        let list = app.store().undo_list_change(&last)?;
         if list.is_some() {
             return Ok(Undone { label: last.label, errors: vec![], list });
         }
@@ -1090,6 +1090,11 @@ pub fn deliver(app: State<App>, request: ipc::Request) -> Reply<()> {
     Ok(())
 }
 
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, text: String) -> Reply<()> {
+    run(app, move |app| app.with_clipboard(|c| c.set_text(text)).context("The text could not be copied")).await
+}
+
 /// Puts a picture into the clipboard, with every pixel.
 #[tauri::command]
 pub async fn copy(app: AppHandle, file: Known, seen: Seen, ask: Channel<Ask>) -> Reply<()> {
@@ -1104,12 +1109,8 @@ pub async fn copy(app: AppHandle, file: Known, seen: Seen, ask: Channel<Ask>) ->
             let asking = Asking { drawings: &app.drawings, ask: &ask, cancel: &job.cancel };
             let picture = seen.of(app, &path, asking, |view| view.pixels(&progress))?;
             let (width, height) = (picture.width() as usize, picture.height() as usize);
-            let mut clipboard = app.clipboard.lock().unwrap();
-            if clipboard.is_none() {
-                *clipboard = Some(arboard::Clipboard::new()?);
-            }
             let image = arboard::ImageData { width, height, bytes: picture.into_raw().into() };
-            clipboard.as_mut().map_or(Ok(()), |c| c.set_image(image)).context("The picture could not be copied")
+            app.with_clipboard(|c| c.set_image(image)).context("The picture could not be copied")
         })
     })
     .await
@@ -1226,16 +1227,47 @@ fn name_of(path: &Path) -> String {
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum ListEdit {
     Read,
-    Rename { name: String },
-    AddTags { names: Vec<String>, group: Option<i64> },
-    DeleteTags { ids: Vec<i64> },
-    RenameTag { id: i64, name: String },
-    LockTags { ids: Vec<i64>, locked: bool },
-    MoveTags { ids: Vec<i64>, group: Option<i64>, before: Option<i64> },
-    AddGroup { name: String },
-    RenameGroup { id: i64, name: String },
-    DeleteGroup { id: i64 },
-    MoveGroup { id: i64, before: Option<i64> },
+    Rename {
+        name: String,
+    },
+    AddTags {
+        names: Vec<String>,
+        group: Option<i64>,
+    },
+    DeleteTags {
+        ids: Vec<i64>,
+    },
+    RenameTag {
+        id: i64,
+        name: String,
+    },
+    LockTags {
+        ids: Vec<i64>,
+        locked: bool,
+    },
+    MoveTags {
+        ids: Vec<i64>,
+        group: Option<i64>,
+        before: Option<i64>,
+    },
+    AddGroup {
+        name: String,
+    },
+    RenameGroup {
+        id: i64,
+        name: String,
+    },
+    DeleteGroup {
+        id: i64,
+    },
+    MoveGroup {
+        id: i64,
+        before: Option<i64>,
+    },
+    /// Everything at once, as it was written in a text.
+    Rewrite {
+        sections: Vec<Section>,
+    },
 }
 
 #[derive(Serialize)]
@@ -1276,6 +1308,10 @@ pub async fn edit_list(app: AppHandle, list: i64, edit: ListEdit) -> Reply<Edite
                 store.delete_group(list, id, label.insert(format!("Deleted the group {}", named(&group.name))))?;
             }
             ListEdit::MoveGroup { id, before } => store.move_group(list, id, before)?,
+            ListEdit::Rewrite { sections } => {
+                let text = format!("Edited {}", named(&store.list(list)?.name));
+                store.rewrite_list(list, &sections, label.insert(text))?;
+            }
         }
         Ok(Edited { list: store.list(list)?, label })
     })
@@ -1290,6 +1326,12 @@ pub async fn lists(app: AppHandle) -> Reply<Vec<Group>> {
 #[tauri::command]
 pub async fn add_list(app: AppHandle, name: String) -> Reply<i64> {
     run(app, move |app| app.store().add_list(&name)).await
+}
+
+/// Returns the copy.
+#[tauri::command]
+pub async fn duplicate_list(app: AppHandle, list: i64) -> Reply<i64> {
+    run(app, move |app| app.store().duplicate_list(list)).await
 }
 
 #[tauri::command]

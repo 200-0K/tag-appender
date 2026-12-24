@@ -53,7 +53,7 @@ describe('tagging many files in the grid', () => {
     assert.deepEqual(await app.marks(), { sea: 'all', red: 'some', old: 'some other' })
     assert.match(await (await app.tagRow('red')).getText(), /1 of 3/)
     assert.equal(await app.text('#tag'), 'Tag 3 files')
-    assert.equal(await app.text('.foot .sum'), 'No tag changes')
+    assert.equal(await app.text('.foot .sum span'), 'No tag changes')
   })
 
   it('Ctrl+click adds a tag to all of them and leaves the others alone', async () => {
@@ -80,7 +80,7 @@ describe('tagging many files in the grid', () => {
     await app.click(tile(2), { ctrl: true })
     await app.waitForText('2 selected')
     await app.clickTag('red')
-    assert.equal(await app.text('.foot .sum'), 'Adds 1 tag, removes 3')
+    assert.equal(await app.text('.foot .sum span'), 'Adds 1 tag, removes 3')
     assert.deepEqual(await app.marks(), { sea: 'gone', red: 'new', blue: 'gone', old: 'gone' })
     await app.click('#tag')
     await app.until(() => app.read('b.txt') === 'red', 'the new tag')

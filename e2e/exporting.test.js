@@ -46,8 +46,7 @@ describe('exporting', () => {
 
   const saved = async (text) =>
     (await app.saved(text)).filter((name) => name !== 'Exports').map((name) => name.replaceAll('\\', '/'))
-  const sizes = () =>
-    app.run(() => [...document.querySelectorAll('#share option')].map((o) => o.innerText.trim()))
+  const sizes = () => app.options('share')
   const drag = async (selector, x, y) => {
     const element = await app.driver.findElement(By.css(selector))
     const actions = app.driver.actions()
@@ -100,7 +99,7 @@ describe('exporting', () => {
     assert.equal(await app.run(() => document.querySelectorAll('.handle').length), 8)
     assert.equal(await app.newName(), '1 夏の海 - copy', 'the frame is as large as the picture')
     await drag('.handle.w', 100, 0)
-    assert.equal((await sizes())[0], 'Full, 300 × 200')
+    assert.equal(await app.text('#share'), 'Full, 300 × 200')
     assert.equal(await app.newName(), '1 夏の海 - part')
     const left = () => app.run((frame) => document.querySelector(frame).style.left, FRAME)
     assert.equal(await left(), '25%')
@@ -274,9 +273,9 @@ describe('exporting', () => {
     await app.until(async () => (await menu())[0]?.startsWith('Export 2 files'), 'the menu for both')
     assert.deepEqual(await menu(), [
       'Export 2 files… Ctrl+E',
-      'Open in its own app O',
+      'Bookmark B',
       'Show in folder',
-      'Bookmark B'
+      'Open in its own app O'
     ])
     await app.clickOn(await app.run(() => document.querySelector('.menu .item')))
     await app.waitForText('2 pictures, 1 from Photoshop', PANEL)

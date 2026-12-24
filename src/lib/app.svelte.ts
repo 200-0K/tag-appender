@@ -22,6 +22,7 @@ import {
   type Saved,
   type Seen,
   type Summary,
+  type Section,
   type Tag,
   type TagCounts,
   type TagList,
@@ -69,7 +70,16 @@ export type Dialog =
       text?: string
       done: (name: string) => Promise<unknown>
     }
-  | { kind: 'confirm'; title: string; text: string; button: string; done: () => Promise<unknown> }
+  | {
+      kind: 'confirm'
+      title: string
+      text: string
+      button: string
+      /** It cannot be undone. */
+      final?: boolean
+      done: () => Promise<unknown>
+    }
+  | { kind: 'listText' }
 
 /** The menu for a file, or for some layers of the one on screen. */
 export interface FileMenu {
@@ -274,7 +284,7 @@ class App {
       })
     }
     if (this.#busy) return
-    if (!this.#untouched || this.focus.position === null) this.go({ to: 'stay' })
+    if (!this.#untouched) this.go({ to: 'stay' })
     else {
       this.#settling = true
       this.go({ to: 'first' }).finally(() => (this.#settling = false))
@@ -514,9 +524,13 @@ class App {
     }
   }
 
-  /** Adds tags to the list, making one first if there is none yet. */
-  async addTags(names: string[], group: number | null) {
+  /** Makes the first list, for tags that need one. */
+  async #haveList() {
     if (!this.list) await this.openList(await api.addList('My tags'))
+  }
+
+  async addTags(names: string[], group: number | null) {
+    await this.#haveList()
     const before = this.list?.tags.length ?? 0
     if (!(await this.editList({ do: 'addTags', names, group }))) return
     const added = (this.list?.tags.length ?? 0) - before
@@ -534,12 +548,35 @@ class App {
   }
 
   async deleteTags(tags: Tag[]) {
-    if (!(await this.editList({ do: 'deleteTags', ids: tags.map((t) => t.id) }))) return
+    if (await this.editList({ do: 'deleteTags', ids: tags.map((t) => t.id) })) this.#deselect(tags)
+  }
+
+  /** Makes the list look like a text. */
+  async rewriteList(sections: Section[]): Promise<boolean> {
+    await this.#haveList()
+    const before = this.list?.tags ?? []
+    if (!(await this.editList({ do: 'rewrite', sections }))) return false
+    const kept = new Set(this.list?.tags.map((t) => t.id))
+    this.#deselect(before.filter((t) => !kept.has(t.id)))
+    return true
+  }
+
+  #deselect(tags: Tag[]) {
     this.choice = drop(
       this.choice,
       tags.map((t) => t.name),
       this.known
     )
+  }
+
+  /** Opens the copy, because that is the one to change. */
+  async duplicateList({ id, name }: TagList) {
+    try {
+      await this.openList(await api.duplicateList(id))
+      this.say(`Copied ${named(name)} to ${named(this.list!.name)}`)
+    } catch (e) {
+      this.fail(e)
+    }
   }
 
   async lock(tags: Tag[], locked: boolean) {
