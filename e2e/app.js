@@ -27,8 +27,8 @@ async function freePorts() {
   return ports
 }
 
-/** @param {{ files?: Record<string, string | Buffer>, folder?: string, data?: Record<string, string>, args?: string[], home?: string }} options */
-export async function openApp({ files = {}, folder, data = {}, args, home } = {}) {
+/** @param {{ files?: Record<string, string | Buffer>, folder?: string, data?: Record<string, string>, args?: string[], home?: string, program?: string }} options */
+export async function openApp({ files = {}, folder, data = {}, args, home, program = binary } = {}) {
   home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'tag-appender-'))
   const root = folder ?? path.join(home, 'files')
   const own = path.join(home, 'data')
@@ -60,7 +60,7 @@ export async function openApp({ files = {}, folder, data = {}, args, home } = {}
   // The driver for Windows takes arguments for switches of the browser, which ruins paths.
   const typed = windows && !args
   capabilities.set('tauri:options', {
-    application: binary,
+    application: program,
     args: ['--current', ...(typed ? [] : (args ?? [root]))]
   })
   capabilities.setBrowserName('wry')
@@ -221,13 +221,13 @@ class Driven {
     }
   }
 
-  untilEnded() {
+  untilEnded(timeout) {
     const ended = () =>
       this.run(() => true).then(
         () => false,
         () => true
       )
-    return this.until(ended, 'the app to end')
+    return this.until(ended, 'the app to end', timeout)
   }
 
   has(selector) {

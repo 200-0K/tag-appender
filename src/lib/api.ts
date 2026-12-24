@@ -161,6 +161,12 @@ export interface Workspaces {
   active: Workspace
 }
 
+export interface Update {
+  version: string
+  /** Whether the app can install it by itself. */
+  installs: boolean
+}
+
 export interface Job {
   label: string
   done: number
@@ -234,7 +240,7 @@ export const api = {
   stopPlayer: () => invoke<void>('stop_player'),
   maximizeButton: (bounds: Bounds) => invoke<void>('maximize_button', { bounds }),
 
-  checkUpdate: () => invoke<{ version: string; notes: string | null } | null>('check_update'),
+  checkUpdate: () => invoke<Update | null>('check_update'),
   installUpdate: () => invoke<void>('install_update')
 }
 

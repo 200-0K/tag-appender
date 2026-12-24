@@ -2,6 +2,7 @@ name: Check
 
 on:
   push:
+    branches: ['**']
   pull_request:
 
 permissions:
@@ -9,14 +10,26 @@ permissions:
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  # Nothing may stop a release half way.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
+  # Whether this commit is a version that is not out yet. It is published below.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: check
+        run: node scripts/release.js check >> "$GITHUB_OUTPUT"
+
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04, macos-latest]
+        # GitHub often has none of its newer Macs free, and gives up after a while.
+        os: [windows-latest, ubuntu-24.04, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -65,7 +78,7 @@ jobs:
       - name: Build the app
         id: build
         if: ${{ !cancelled() }}
-        run: npx tauri build --debug --no-bundle
+        run: npx tauri build --debug ${{ runner.os == 'Windows' && '--bundles nsis' || '--no-bundle' }}
 
       - name: Install the test driver
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os != 'macOS' }}
@@ -84,6 +97,85 @@ jobs:
           Set-ItemProperty HKLM:/SYSTEM/CurrentControlSet/Control/FileSystem LongPathsEnabled 0
           npm run test:app
 
+      - name: Test an update on Windows
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows' }}
+        run: |
+          $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1
+          $env:SETUP = Get-Item target/debug/bundle/nsis/*-setup.exe
+          node --test --test-force-exit e2e/updates.test.js
+
       - uses: actions/upload-artifact@v6
         if: always() && runner.os == 'Windows'
         with: { name: screens, path: e2e/screens, if-no-files-found: ignore }
+
+  # Every push makes the installers, so that each version can be tried from the page of its run.
+  package:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+          - os: ubuntu-24.04
+          - os: macos-15-intel
+            args: --target universal-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with: { node-version: 24, cache: npm }
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: package-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: package-${{ matrix.os }}-
+      - run: npm ci
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev patchelf file
+      - if: runner.os == 'Windows'
+        run: npm run mpv
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      # The cache can hold installers of an older version.
+      - run: rm -rf target/release/bundle target/*/release/bundle
+        shell: bash
+      - run: npx tauri build ${{ matrix.args }}
+
+      - name: Install it and see that it starts
+        if: runner.os == 'Windows'
+        run: |
+          Start-Process (Get-Item target/release/bundle/nsis/*-setup.exe) -ArgumentList '/S' -Wait
+          Start-Process "$env:LOCALAPPDATA/Tag Appender/tag-appender.exe"
+          Start-Sleep 8
+          node -e "import('./e2e/app.js').then((m) => m.photograph('installed'))"
+          if ((Get-Process tag-appender).MainWindowTitle -ne 'Tag Appender') { throw 'There is no window.' }
+      - uses: actions/upload-artifact@v6
+        if: always() && runner.os == 'Windows'
+        with: { name: installed, path: e2e/screens }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            target/**/bundle/nsis/*.exe
+            target/**/bundle/deb/*.deb
+            target/**/bundle/appimage/*.AppImage
+            target/**/bundle/dmg/*.dmg
+
+  release:
+    needs: [version, test, package]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { path: built }
+      - run: node scripts/release.js publish built
+        env:
+          GH_TOKEN: ${{ github.token }}

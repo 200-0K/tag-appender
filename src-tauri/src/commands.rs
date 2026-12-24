@@ -50,7 +50,7 @@ pub struct Boot {
 #[tauri::command]
 pub async fn boot(app: AppHandle) -> Reply<Boot> {
     let version = app.package_info().version.to_string();
-    let (player, updates) = (Player::is_available(&app), crate::updates::are_available(&app));
+    let (player, updates) = (Player::is_available(&app), crate::updates::are_available());
     #[cfg(target_os = "linux")]
     let stream = Some(app.state::<crate::stream::Stream>().0.clone());
     #[cfg(not(target_os = "linux"))]

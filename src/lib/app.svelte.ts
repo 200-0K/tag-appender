@@ -23,7 +23,8 @@ import {
   type TagList,
   type Target,
   type Workspace,
-  type Workspaces
+  type Workspaces,
+  type Update
 } from './api'
 import { number, plural } from './format'
 import { forget, prepare } from './pictures'
@@ -102,7 +103,7 @@ class App {
     untrack(() => this.overlays++)
     return () => void this.overlays--
   }
-  update = $state.raw<{ version: string; progress: number | null } | null>(null)
+  update = $state.raw<(Update & { progress: number | null }) | null>(null)
 
   known: Known = $derived(
     this.counts ? { total: this.counts.total, counts: new Map(this.counts.tags) } : UNKNOWN
@@ -558,7 +559,7 @@ class App {
   checkUpdate = async (quiet = false) => {
     try {
       const found = await api.checkUpdate()
-      this.update = found && { version: found.version, progress: null }
+      this.update = found && { ...found, progress: null }
       if (!quiet && !found) this.say({ text: 'This is the newest version.' })
     } catch (e) {
       if (!quiet) this.fail(e)
@@ -567,7 +568,7 @@ class App {
 
   installUpdate = async () => {
     if (!this.update) return
-    this.update = { ...this.update, progress: 0 }
+    if (this.update.installs) this.update = { ...this.update, progress: 0 }
     await api.installUpdate().catch((e) => {
       this.update = this.update && { ...this.update, progress: null }
       this.fail(e)
