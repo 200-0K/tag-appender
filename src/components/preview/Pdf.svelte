@@ -31,27 +31,33 @@
     exporting.pages = pages
   }
 
+  /** How far one has read, as a part of the whole height. */
+  let place = 0
+
   $effect(() => {
-    void picking
-    if (!pdf) return
-    // The same page stays in view when the size of the pages changes.
+    if (!pdf || !view) return
     const now = untrack(() => app.page?.now ?? 1)
-    if (now > 1)
-      view?.querySelector(`[data-page="${now}"]`)?.scrollIntoView({ block: picking ? 'nearest' : 'start' })
+    if (picking) view.querySelector(`[data-page="${now}"]`)?.scrollIntoView({ block: 'nearest' })
+    else view.scrollTop = place * view.scrollHeight
   })
 
-  /** Notes which page crosses the middle of the view. */
-  function watch(canvas: HTMLCanvasElement) {
-    const middle = new IntersectionObserver(
-      (changes) => {
-        if (changes.at(-1)!.isIntersecting && app.page) {
-          app.page = { ...app.page, now: Number(canvas.dataset.page) }
-        }
-      },
-      { root: view, rootMargin: '-50% 0px -50% 0px' }
-    )
-    middle.observe(canvas)
-    return () => middle.disconnect()
+  /**
+   * Notes which page is in view. It is the one that crosses a line, which moves from the upper to the lower edge on the
+   * way through the document. So the first and the last page get their turn as well, however small they are.
+   */
+  function note() {
+    if (picking || !view || !app.page) return
+    const { scrollTop, scrollHeight, clientHeight } = view
+    place = scrollTop / scrollHeight
+    const line = (scrollHeight * scrollTop) / Math.max(scrollHeight - clientHeight, 1)
+    const top = (at: number) => (view!.children[at] as HTMLElement).offsetTop
+    let [first, last] = [0, app.page.count - 1]
+    while (first < last) {
+      const middle = Math.ceil((first + last) / 2)
+      if (top(middle) - top(0) <= line) first = middle
+      else last = middle - 1
+    }
+    if (app.page.now !== first + 1) app.page = { ...app.page, now: first + 1 }
   }
 
   $effect(() => {
@@ -119,7 +125,7 @@
   }
 </script>
 
-<div class={['pdf', { picking }]} bind:clientWidth={width} bind:this={view}>
+<div class={['pdf', { picking }]} bind:clientWidth={width} bind:this={view} onscroll={note}>
   {#if pdf && width}
     <!-- In the other size, the pages are drawn again. -->
     {#key picking}
@@ -150,7 +156,6 @@
             data-page={page}
             style:aspect-ratio="{shape.width} / {shape.height}"
             {@attach draw(page)}
-            {@attach watch}
           ></canvas>
         {/if}
       {/each}

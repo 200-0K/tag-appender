@@ -44,6 +44,17 @@ describe('pages of documents', () => {
     await app.waitForText('Undone', '.toast')
     assert.deepEqual(app.files(), start)
   }
+  /** Scrolls as far as the page is in the document. All pages have the same height. */
+  const goTo = async (page) => {
+    await app.run(
+      (part) => {
+        const view = document.querySelector('.pdf')
+        view.scrollTop = part * (view.scrollHeight - view.clientHeight)
+      },
+      (page - 0.5) / COLOURS.length
+    )
+    await app.waitForText(`page ${page} of 8`, '.title')
+  }
   const page = (number) => app.run((n) => document.querySelector(`[data-page="${n}"]`), number)
   const menu = () =>
     app.run(() =>
@@ -70,14 +81,14 @@ describe('pages of documents', () => {
     )
   const name = () => app.run(() => document.querySelector('[aria-label="Name of the new file"]').value)
 
-  it('says which page is in view', async () => {
-    await app.run(() => document.querySelector('[data-page="4"]').scrollIntoView({ block: 'center' }))
-    await app.waitForText('page 4 of 8', '.title')
+  it('says which page is in view, from the first to the last', async () => {
+    for (const page of [8, 5, 1]) await goTo(page)
+    await app.run(() => document.querySelector('.pdf').scrollTo(0, 1e6))
+    await app.waitForText('page 8 of 8', '.title')
   })
 
   it('saves a page as a picture with a right click', async () => {
-    await app.run(() => document.querySelector('[data-page="2"]').scrollIntoView({ block: 'center' }))
-    await app.waitForText('page 2 of 8', '.title')
+    await goTo(2)
     await app.clickOn(await page(2), { right: true })
     assert.deepEqual(await menu(), [
       'Save page 2 as PNG Ctrl+S',
@@ -102,8 +113,7 @@ describe('pages of documents', () => {
   })
 
   it('saves a page as a document of its own, and with the keyboard', async () => {
-    await app.run(() => document.querySelector('[data-page="3"]').scrollIntoView({ block: 'center' }))
-    await app.waitForText('page 3 of 8', '.title')
+    await goTo(3)
     await app.clickOn(await page(3), { right: true })
     await choose('Save page 3 as PDF')
     await saved('Saved 1 契約書 - page 3.pdf')
@@ -142,6 +152,13 @@ describe('pages of documents', () => {
       [1, 2, 3, 6].map((i) => COLOURS[i])
     )
     await undo()
+    // Closing the panel goes back to where one was.
+    await app.key(Key.CONTROL, 'e')
+    await app.until(async () => !(await app.has(PANEL)), 'the panel to close')
+    await app.waitForText('page 3 of 8', '.title')
+    await app.until(() => app.run(() => document.querySelector('.pdf').scrollTop > 0), 'the place')
+    await app.key(Key.CONTROL, 'e')
+    await app.until(() => app.has('[role=checkbox]'), 'the pages')
   })
 
   it('makes pictures of the chosen pages, which can be typed in other digits too', async () => {
