@@ -51,9 +51,12 @@
    * arrived, and would wait forever. Only a new start wakes it up.
    */
   function hasMore() {
-    const { buffered, currentTime, duration, ended } = media
-    const end = buffered.length && buffered.end(buffered.length - 1)
-    return !ended && end > 0 && end > Math.min(duration, currentTime + 2) - 0.1
+    const { buffered, currentTime, duration, ended, seeking } = media
+    if (ended || seeking) return false
+    const wanted = Math.min(duration, currentTime + 2) - 0.1
+    return [...Array(buffered.length).keys()].some(
+      (i) => buffered.start(i) <= currentTime && buffered.end(i) > wanted
+    )
   }
 
   function setUp(node: HTMLVideoElement) {
@@ -80,16 +83,17 @@
     let last = { time: -1, at: 0 }
     const tick = (at = performance.now()) => {
       tell()
+      if (node.paused) return
       if (node.currentTime !== last.time) last = { time: node.currentTime, at }
       else if (at - last.at > 500 && hasMore()) {
-        last.at = at
         node.pause()
         set('pause', false)
       }
-      if (!node.paused) frame = requestAnimationFrame(tick)
+      frame = requestAnimationFrame(tick)
     }
     node.onplay = () => {
       cancelAnimationFrame(frame)
+      last.time = -1
       tick()
     }
     node.onerror = () => onproblem(file.path, 'This file cannot be played here.')

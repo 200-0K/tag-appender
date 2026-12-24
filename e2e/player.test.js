@@ -71,6 +71,23 @@ describe('playing', () => {
     await until((s) => s.plays, 'the space bar to work')
   })
 
+  it('does what was pressed last, also after a longer pause', async () => {
+    const press = (times) =>
+      app.run((n) => {
+        const space = { key: ' ', code: 'Space', bubbles: true, cancelable: true }
+        for (let i = 0; i < n; i++) document.body.dispatchEvent(new KeyboardEvent('keydown', space))
+      }, times)
+    const later = () => new Promise((done) => setTimeout(done, 800))
+    await press(1)
+    await until((s) => !s.plays, 'the pause')
+    await later()
+    await press(2)
+    await later()
+    assert.equal((await now()).plays, false)
+    await press(1)
+    await until((s) => s.plays, 'the sound to go on')
+  })
+
   it('starts every video, however fast one goes through them', async () => {
     const colours = media('colours.webm')
     const names = [...Array(9).keys()].map((i) => `v${i + 1}.webm`)

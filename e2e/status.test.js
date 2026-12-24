@@ -287,7 +287,7 @@ describe('undo', () => {
     })
     await app.until(() => app.run(() => document.querySelector('#filter').value === ''), 'the text to go')
     await app.click('.status .action')
-    await app.says('Cancelled, nothing was changed')
+    await app.says('Nothing was tagged, because the filter changed')
     await app.clickTag('sea')
     assert.equal(app.read('a.txt'), 'sea')
     await app.click('.chip')

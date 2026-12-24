@@ -409,7 +409,9 @@ class App {
     })
     this.#queue = next.catch((e) => {
       // Looking for the files with a tag can be cancelled. Never show another filter than the one the list has.
+      const { tag } = this.#applied
       if (this.filter === wanted) this.filter = this.#applied
+      else if (wanted.tag !== tag && this.filter.tag === wanted.tag) this.setFilter({ tag })
       this.fail(e)
     })
     await this.#queue
@@ -652,11 +654,13 @@ class App {
 
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
   tag = () => {
-    const { filter } = this
+    const filter = JSON.stringify(this.filter)
     return this.#changeFiles(async () => {
       await this.#queue
       // It is about the files of this filter, which can fail or change meanwhile.
-      if (this.filter !== filter) return
+      if (JSON.stringify(this.filter) !== filter) {
+        return this.say('Nothing was tagged, because the filter changed', { kind: 'note' })
+      }
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
       await this.#apply({
