@@ -10,10 +10,10 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const THUMBNAIL: u16 = 1036;
-const COLOUR_PROFILE: u16 = 1039;
+pub const COLOUR_PROFILE: u16 = 1039;
 const VERSION_INFO: u16 = 1057;
-const MAX_PIXELS: usize = 600_000_000;
-const CUT_SHORT: &str = "This Photoshop file is cut short.";
+pub const MAX_PIXELS: usize = 600_000_000;
+pub const CUT_SHORT: &str = "This Photoshop file is cut short.";
 
 pub fn view(path: &Path) -> Result<Source> {
     let mut file = Psd::open(path)?;
@@ -54,17 +54,32 @@ struct Psd {
     transparent: bool,
 }
 
-fn number(from: &mut impl Read, bytes: usize) -> Result<usize> {
+pub fn number(from: &mut impl Read, bytes: usize) -> Result<usize> {
     let mut buffer = [0; 8];
     from.read_exact(&mut buffer[8 - bytes..]).context(CUT_SHORT)?;
     Ok(u64::from_be_bytes(buffer) as usize)
 }
 
-fn take(from: &mut impl Read, len: usize) -> Result<Vec<u8>> {
+pub fn take(from: &mut impl Read, len: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![];
     from.take(len as u64).read_to_end(&mut bytes)?;
     ensure!(bytes.len() == len, CUT_SHORT);
     Ok(bytes)
+}
+
+pub fn find_resource(mut rest: &[u8], wanted: u16) -> Option<&[u8]> {
+    while let Some((head, tail)) = rest.split_at_checked(7).filter(|(head, _)| head.starts_with(b"8BIM")) {
+        let id = u16::from_be_bytes([head[4], head[5]]);
+        // The name and its length together take an even number of bytes, like the content after it.
+        let tail = tail.get((head[6] as usize) | 1..)?;
+        let (size, tail) = tail.split_first_chunk().map(|(n, tail)| (u32::from_be_bytes(*n) as usize, tail))?;
+        let data = tail.get(..size)?;
+        if id == wanted {
+            return Some(data);
+        }
+        rest = tail.get(size + size % 2..)?;
+    }
+    None
 }
 
 impl Psd {
@@ -92,19 +107,7 @@ impl Psd {
     }
 
     fn resource(&self, wanted: u16) -> Option<&[u8]> {
-        let mut rest = self.resources.as_slice();
-        while let Some((head, tail)) = rest.split_at_checked(7).filter(|(head, _)| head.starts_with(b"8BIM")) {
-            let id = u16::from_be_bytes([head[4], head[5]]);
-            // The name and its length together take an even number of bytes, like the content after it.
-            let tail = tail.get((head[6] as usize) | 1..)?;
-            let (size, tail) = tail.split_first_chunk().map(|(n, tail)| (u32::from_be_bytes(*n) as usize, tail))?;
-            let data = tail.get(..size)?;
-            if id == wanted {
-                return Some(data);
-            }
-            rest = tail.get(size + size % 2..)?;
-        }
-        None
+        find_resource(&self.resources, wanted)
     }
 
     fn thumbnail(&self) -> Result<Picture> {
@@ -192,7 +195,7 @@ impl Psd {
 }
 
 /// PackBits: a count byte, then either that many bytes as they are or one byte to repeat.
-fn unpack(mut data: &[u8], out: &mut Vec<u8>) {
+pub fn unpack(mut data: &[u8], out: &mut Vec<u8>) {
     while let [n, rest @ ..] = data {
         data = rest;
         match *n as i8 {

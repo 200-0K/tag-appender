@@ -1,7 +1,9 @@
 //! Turns files into pictures for the interface.
 
+mod blend;
 mod decode;
 mod embedded;
+pub mod layers;
 mod psd;
 #[cfg(windows)]
 mod shell;

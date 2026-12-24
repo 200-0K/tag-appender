@@ -12,6 +12,7 @@ bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 chardetng = "1"
 encoding_rs = "0.8"
 fast_image_resize = { version = "5", features = ["image", "rayon"] }
+flate2 = "1"
 hayro-jpeg2000 = "0.6.0"
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "exr", "gif", "hdr", "ico", "jpeg", "png", "qoi", "rayon", "tga", "tiff", "webp"] }
 jpeg-decoder = "0.3"

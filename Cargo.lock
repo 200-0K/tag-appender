@@ -4598,6 +4598,7 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "fast_image_resize",
+ "flate2",
  "hayro-jpeg2000",
  "image",
  "jpeg-decoder",

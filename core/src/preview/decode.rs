@@ -113,7 +113,7 @@ pub fn shrink(image: DynamicImage, (w, h): Size) -> DynamicImage {
 }
 
 /// Screens are treated as sRGB, so colours described in another way are converted.
-fn to_srgb(image: DynamicImage, profile: &[u8]) -> DynamicImage {
+pub fn to_srgb(image: DynamicImage, profile: &[u8]) -> DynamicImage {
     let transform = ColorProfile::new_from_slice(profile).ok().filter(|p| p.color_space == DataColorSpace::Rgb).and_then(|p| {
         p.create_transform_8bit(Layout::Rgba, &ColorProfile::new_srgb(), Layout::Rgba, TransformOptions::default()).ok()
     });
