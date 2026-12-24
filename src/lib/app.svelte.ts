@@ -34,8 +34,9 @@ import { number, plural } from './format'
 import { note, type Picks } from './layers'
 import { layers } from './layers.svelte'
 import type { Place as Spot } from './menu'
+import { Printer, type Paper } from './pdf'
 import { forget, prepare } from './pictures'
-import { isPicture, quickView, type Quick } from './saving'
+import { canExport, DPI, isDocument, isPicture, quickPage, quickView, type Quick } from './saving'
 import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } from './tags'
 
 export interface Toast {
@@ -114,6 +115,8 @@ class App {
   dialog = $state.raw<Dialog | null>(null)
   menu = $state.raw<FileMenu | null>(null)
   playing = $state.raw<Playing | null>(null)
+  /** The document on screen, with the page that is in view. */
+  page = $state.raw<{ path: string; count: number; now: number } | null>(null)
   /** The size of the picture or video on screen. */
   measured = $state.raw<{ path: string; width: number; height: number } | null>(null)
   /** Open menus and dialogs. The video is hidden meanwhile, because it lies above everything else. */
@@ -557,25 +560,45 @@ class App {
 
   // Saving and copying
 
-  /** The picture that the keyboard saves and copies. */
-  get picture(): Row | null {
+  /** The file that the keyboard saves and copies. */
+  get target(): Row | null {
     const { file, selected } = this.focus
-    return file && isPicture(file) && (!this.grid || selected <= 1) ? file : null
+    return file && canExport(file) && (!this.grid || selected <= 1) ? file : null
   }
 
-  quickView = (file: Row): Quick => {
+  /** What can be saved of a file with one click. The first one is what Ctrl+S does. */
+  quick = (file: Row): Quick[] => {
+    if (isDocument(file)) return quickPage(file.path, this.pageOf(file))
+    if (!isPicture(file)) return []
     const quick = quickView(file, layers.changed(file.path))
     // Without a finished picture, it is drawn from its layers in any case.
     const drawn = layers.path === file.path && !layers.finished
-    return { ...quick, note: quick.note ?? (drawn ? note(layers.rows, layers.looks) : null) }
+    return [{ ...quick, note: quick.note ?? (drawn ? note(layers.rows, layers.looks) : null) }]
   }
 
-  /** Saves pictures of a file. The file on screen stays the same. */
-  save = (file: Row, { pictures, note }: Pick<Quick, 'pictures' | 'note'>, place: Place = 'beside') =>
-    this.#save(() => api.save(file, pictures, place), note)
+  /** The page in view, or the first one if the document is not on screen. */
+  pageOf = (file: Row) => (this.page?.path === file.path ? this.page.now : 1)
 
-  /** Saves one picture of each selected file. */
-  saveSelected = (picture: Wanted, place: Place) => this.#save(() => api.saveSelected(picture, place), null)
+  /** Saves what is chosen of a file. The file on screen stays the same. */
+  save = (file: Row, { pictures, papers, note }: Omit<Quick, 'text'>, place: Place = 'beside') =>
+    papers
+      ? this.saveMany(null, async () => papers, place)
+      : this.#save(() => api.save(file, pictures, place), note)
+
+  /** Saves one picture of each selected file that is one, and pages of documents. */
+  saveMany = (picture: Wanted | null, find: (printer: Printer) => Promise<Paper[]>, place: Place) =>
+    this.#save(async () => {
+      const printer = new Printer()
+      try {
+        const papers = await find(printer)
+        const drawn = papers.map(({ path, name, format, quality }) => {
+          return { path, name, format: format === 'pdf' ? null : format, quality }
+        })
+        return await api.saveMany(picture, drawn, place, (nth) => printer.make(papers[nth]!))
+      } finally {
+        printer.close()
+      }
+    }, null)
 
   #save = (task: () => Promise<Saved>, note: string | null) =>
     this.#work(async () => {
@@ -591,9 +614,13 @@ class App {
       await this.go({ to: 'stay' })
     })
 
+  /** Copies a picture, or the page of a document that is in view. */
   copy = (file: Row, seen: Seen) =>
     this.#work(async () => {
-      await api.copy(file, seen)
+      if (isDocument(file)) {
+        const printer = new Printer()
+        await api.copyDrawing(await printer.draw(file.path, this.pageOf(file), DPI).finally(printer.close))
+      } else await api.copy(file, seen)
       this.say({ text: 'Copied. You can paste it in any app.' })
     })
 

@@ -88,13 +88,16 @@ const helvetica = ['<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
 
 export function pdf(text = '(Hello)', font = helvetica) {
   const page = `BT /F1 48 Tf 60 120 Td ${text} Tj ET`
-  const objects = [
+  return pdfOf([
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
     `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
     ...font
-  ]
+  ])
+}
+
+function pdfOf(objects) {
   let file = '%PDF-1.4\n'
   const offsets = objects.map((body, i) => {
     const at = file.length
@@ -105,6 +108,23 @@ export function pdf(text = '(Hello)', font = helvetica) {
   const size = objects.length + 1
   file += `xref\n0 ${size}\n0000000000 65535 f \n${table}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${file.length}\n%%EOF`
   return Buffer.from(file, 'latin1')
+}
+
+/** Pages of 3 x 2 inches, each in one colour. `more` is added to what the file says about every page. */
+export function colouredPdf(colours, more = '') {
+  const pages = colours.map((colour, i) => {
+    const drawing = `${colour.map((c) => c / 255).join(' ')} rg 0 0 216 144 re f`
+    return [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 216 144] /Contents ${4 + 2 * i} 0 R /Resources << >> ${more} >>`,
+      `<< /Length ${drawing.length} >>\nstream\n${drawing}\nendstream`
+    ]
+  })
+  const kids = pages.map((_, i) => `${3 + 2 * i} 0 R`).join(' ')
+  return pdfOf([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    `<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>`,
+    ...pages.flat()
+  ])
 }
 
 /** As Japanese programs write it: the file only names the font, and the text is in Shift-JIS. */

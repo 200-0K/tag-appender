@@ -1,17 +1,23 @@
 /** The Export panel: what it is set to, for the file on screen or for the selected ones. */
 
-import { api, type Format, type Place, type Seen, type Wanted } from './api'
+import { api, type Counted, type Format, type Place, type Seen, type Wanted } from './api'
 import { app } from './app.svelte'
 import { largest, type Area } from './crop'
 import { longest, newName, ratio, sized, usualFormat, type Shape } from './exporting'
 import { plural } from './format'
 import { count, note } from './layers'
 import { layers } from './layers.svelte'
-import { isPicture, QUALITY } from './saving'
+import { canExport, DPI, isDocument, QUALITY } from './saving'
+import { pagesName } from './pages'
+import type { Paper, Printer } from './pdf'
 
 /** What is kept for the next time. */
 interface Kept {
+  /** For pictures. Until one is chosen, it is what suits the file. */
   format: Format | null
+  /** For pages of documents, and how many pixels an inch gets if they become pictures. */
+  paper: Paper['format']
+  dpi: number
   quality: number
   place: Place
   limit: number | null
@@ -24,11 +30,14 @@ class Exporting {
   share = $state(1)
   #frame = $state.raw<{ path: string; area: Area } | null>(null)
   #typed = $state.raw<{ path: string; name: string } | null>(null)
-  /** How many of the selected files are pictures, and how many of those are from Photoshop. */
-  pictures = $state.raw<[number, number]>([0, 0])
+  #pages = $state.raw<{ path: string; chosen: readonly number[] } | null>(null)
+  /** What of the selected files can be exported. */
+  counted = $state.raw<Counted>({ pictures: 0, layered: 0, documents: 0 })
 
   kept: Kept = $derived({
     format: null,
+    paper: 'pdf',
+    dpi: DPI,
     quality: QUALITY,
     place: 'beside',
     limit: null,
@@ -36,8 +45,9 @@ class Exporting {
   })
 
   /** Nothing if the file on screen cannot be exported. */
-  file = $derived(!app.grid && app.focus.file && isPicture(app.focus.file) ? app.focus.file : null)
+  file = $derived(!app.grid && app.focus.file && canExport(app.focus.file) ? app.focus.file : null)
   path = $derived(this.file?.path ?? null)
+  isDocument = $derived(this.file !== null && isDocument(this.file))
   size = $derived(app.measured && app.measured.path === this.path ? app.measured : null)
   format: Format = $derived(this.kept.format ?? (this.file ? usualFormat(this.file.name) : 'jpg'))
 
@@ -69,8 +79,24 @@ class Exporting {
   note = $derived(this.layers.drawn ? note(this.layers.rows, this.layers.looks) : null)
   isEmpty = $derived(this.layers.changed !== null && count(this.layers.rows, this.layers.looks).seen === 0)
 
+  /** The pages that are chosen, from the first to the last. At first, it is the one in view. */
+  get pages(): readonly number[] {
+    if (!this.isDocument || app.page?.path !== this.path) return []
+    return this.#pages?.path === this.path ? this.#pages!.chosen : [app.page!.now]
+  }
+  set pages(chosen: Iterable<number>) {
+    if (this.path !== null) this.#pages = { path: this.path, chosen: [...chosen].sort((a, b) => a - b) }
+  }
+  /** In the grid, documents always become pictures. */
+  pictureOfPage = $derived(this.kept.paper === 'pdf' ? 'png' : this.kept.paper)
+  /** Whether each page gets a file of its own. */
+  isEach = $derived(this.isDocument && this.kept.paper !== 'pdf' && this.pages.length > 1)
+
   #added = $derived.by(() => {
     if (!this.file) return this.kept.limit === null ? '' : String(this.kept.limit)
+    // The number is added to each.
+    if (this.isEach) return 'page'
+    if (this.isDocument) return this.pages.length === app.page?.count ? '' : pagesName(this.pages)
     const { changed, rows, looks } = this.layers
     return [
       changed && plural(count(rows, looks).seen, 'layer'),
@@ -125,19 +151,53 @@ class Exporting {
   }
 
   get ready() {
-    return !app.job && (app.grid ? this.pictures[0] > 0 : this.size !== null && !this.isEmpty)
+    if (app.job) return false
+    if (app.grid) return this.counted.pictures + this.counted.documents > 0
+    return this.isDocument ? this.pages.length > 0 : this.size !== null && !this.isEmpty
   }
 
   save = async () => {
     if (!this.ready) return
-    const { quality, place, limit } = this.kept
+    const { quality, place, limit, dpi, paper } = this.kept
     const typed = this.#typed?.path === this.path && this.#typed!.name.trim() ? this.#typed : null
     const name = typed ? { whole: typed.name } : { added: this.#added }
     const picture: Wanted = { name, format: this.format, quality, ...this.seen }
-    if (!this.file) return app.saveSelected({ ...picture, looks: null, area: null, longest: limit }, place)
-    await app.save(this.file, { pictures: [picture], note: null }, place)
+    if (!this.file) {
+      const every = { ...picture, looks: null, area: null, longest: limit }
+      return app.saveMany(this.counted.pictures ? every : null, this.#everyPage, place)
+    }
+    if (this.isDocument) {
+      const { path, pages, isEach } = this
+      const numbered = (page: number) =>
+        typed ? { whole: `${typed.name.trim()} ${page}` } : { added: `page ${page}` }
+      const papers = (isEach ? pages.map((page) => [page]) : [pages]).map((pages): Paper => ({
+        ...{ path: path!, pages, format: paper, quality, dpi },
+        name: isEach ? numbered(pages[0]!) : name
+      }))
+      await app.save(this.file, { pictures: [], papers, note: null }, place)
+    } else await app.save(this.file, { pictures: [picture], note: null }, place)
     // The next one gets a name of its own.
     if (this.#typed === typed) this.resetName()
+  }
+
+  /** One picture of each page of the selected documents. */
+  #everyPage = async (printer: Printer): Promise<Paper[]> => {
+    if (!this.counted.documents) return []
+    const { quality, dpi } = this.kept
+    const format = this.pictureOfPage
+    const documents = await api.selectedDocuments()
+    const papers: Paper[] = []
+    for (const [at, path] of documents.entries()) {
+      if (documents.length > 1) {
+        app.job = { label: 'Counting pages', done: at, total: documents.length, percent: false }
+      }
+      // One that cannot be opened says why when its first page is asked for.
+      const count = await printer.count(path).catch(() => 1)
+      for (let page = 1; page <= count; page++) {
+        papers.push({ path, name: { added: `page ${page}` }, pages: [page], format, quality, dpi })
+      }
+    }
+    return papers
   }
 }
 

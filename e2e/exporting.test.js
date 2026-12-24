@@ -7,6 +7,7 @@ import { gif, layeredPsd, png, readPng, wav } from './samples.js'
 
 const PANEL = '[aria-label="Export"]'
 const FRAME = '[aria-label="Part to export"]'
+const QUALITY = '[aria-label="Quality"]'
 const SKY = [40, 90, 200]
 const SUN = [250, 200, 40]
 const poster = layeredPsd(
@@ -153,14 +154,14 @@ describe('exporting', () => {
 
   it('keeps the keys working after a click into a list or on the slider', async () => {
     await app.clickText('JPG', `${PANEL} button`)
-    await app.click('#quality')
+    await app.click(QUALITY)
     await app.key(Key.ARROW_RIGHT)
     await app.waitForFile('2 ملصق.psd')
     await app.key(Key.ARROW_LEFT)
     await app.waitForFile('1 夏の海.png')
     // With the keyboard, the arrow keys belong to what has the focus, and the others still work.
     await app.key(Key.TAB)
-    await app.run(() => document.getElementById('quality').focus())
+    await app.run((slider) => document.querySelector(slider).focus(), QUALITY)
     const before = await app.text(PANEL)
     await app.key(Key.ARROW_LEFT)
     await app.until(async () => (await app.text(PANEL)) !== before, 'another quality')
@@ -169,11 +170,11 @@ describe('exporting', () => {
     await app.until(() => app.has('#tags'), 'the tags')
     await app.key(Key.CONTROL, 'e')
     await app.until(() => app.has(PANEL), 'the panel')
-    await app.run(() => {
-      const slider = document.getElementById('quality')
+    await app.run((quality) => {
+      const slider = document.querySelector(quality)
       slider.value = 90
       slider.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    }, QUALITY)
   })
 
   it('writes other formats, under any name and in a folder of their own', async () => {

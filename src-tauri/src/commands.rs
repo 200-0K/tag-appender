@@ -1,5 +1,6 @@
 //! Everything the interface can ask for.
 
+use crate::drawings::{Ask, Drawing};
 use crate::player::{Bounds, Player};
 use crate::state::{App, Job};
 use anyhow::{bail, ensure, Context, Result};
@@ -19,9 +20,11 @@ use tag_core::formats::Viewer;
 use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
 use tag_core::preview::layers::{Look, What};
+use tag_core::preview::Whole;
 use tag_core::store::{Group, History, Tag, TagList, Workspace};
 use tag_core::{autotag, import, preview, tagfile};
-use tauri::{AppHandle, Manager};
+use tauri::ipc::{self, Channel, InvokeBody};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -769,18 +772,44 @@ pub struct Saved {
 pub async fn save(app: AppHandle, file: Known, pictures: Vec<Wanted>, place: Place) -> Reply<Saved> {
     run(app, move |app| {
         let original = file.path(app)?;
-        save_all(app, pictures.into_iter().map(|p| (original.clone(), p)).collect(), &place, 1)
+        save_all(app, pictures.into_iter().map(|p| (original.clone(), Content::Picture(p))).collect(), &place, 1)
     })
     .await
 }
 
-/// Writes one picture of each selected file that is one.
+/// A file that the web view offers to make, such as a page of a document.
+#[derive(Deserialize)]
+pub struct Drawn {
+    /// What it is made from.
+    path: PathBuf,
+    name: Name,
+    /// For a picture. Otherwise, the web view makes a whole PDF.
+    format: Option<Format>,
+    /// For a JPG, up to 100.
+    quality: u8,
+}
+
+/// Writes these files, and one `picture` of each selected file that is one.
 #[tauri::command]
-pub async fn save_selected(app: AppHandle, picture: Wanted, place: Place) -> Reply<Saved> {
+pub async fn save_many(
+    app: AppHandle,
+    picture: Option<Wanted>,
+    drawn: Vec<Drawn>,
+    place: Place,
+    ask: Channel<Ask>,
+) -> Reply<Saved> {
     run(app, move |app| {
         let view = app.view();
-        let files = view.library.pictures(&view.chosen()).into_iter().filter_map(|id| view.library.path(id));
-        let files = files.map(|path| (path, picture.clone())).collect();
+        let pictures = picture.map_or(vec![], |picture| {
+            let ids = view.library.shown_as(Viewer::Picture, &view.chosen());
+            let paths = ids.into_iter().filter_map(|id| view.library.path(id));
+            paths.map(|path| (path, Content::Picture(picture.clone()))).collect()
+        });
+        let drawn = drawn.into_iter().enumerate().map(|(nth, d)| {
+            ensure!(view.library.find(&d.path).is_some(), "{} is no longer in the list.", file_name(&d.path));
+            Ok((d.path.clone(), Content::Drawn(d, nth, ask.clone())))
+        });
+        let files = pictures.into_iter().map(Ok).chain(drawn).collect::<Result<_>>()?;
         drop(view);
         // The disk would hardly be faster with more.
         let at_once = thread::available_parallelism().map_or(1, |n| n.get().min(4));
@@ -789,17 +818,31 @@ pub async fn save_selected(app: AppHandle, picture: Wanted, place: Place) -> Rep
     .await
 }
 
-fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, at_once: usize) -> Result<Saved> {
+/// What a new file gets.
+enum Content {
+    Picture(Wanted),
+    Drawn(Drawn, usize, Channel<Ask>),
+}
+
+impl Content {
+    fn name(&self) -> (&Name, &'static str) {
+        match self {
+            Content::Picture(p) => (&p.name, p.format.extension()),
+            Content::Drawn(d, ..) => (&d.name, d.format.map_or("pdf", Format::extension)),
+        }
+    }
+}
+
+fn save_all(app: &App, files: Vec<(PathBuf, Content)>, place: &Place, at_once: usize) -> Result<Saved> {
     let library = app.view().library.clone();
     let folder = match place {
         Place::Beside => None,
         Place::Exports => Some(library.root().join("Exports")),
         Place::At(folder) => Some(folder.clone()),
     };
-    let new = |(original, p): &(PathBuf, Wanted)| New {
-        original: original.clone(),
-        name: p.name.clone(),
-        extension: p.format.extension(),
+    let new = |(original, content): &(PathBuf, Content)| {
+        let (name, extension) = content.name();
+        New { original: original.clone(), name: name.clone(), extension }
     };
     let mut units = create::plan(&library, &files.iter().map(new).collect::<Vec<_>>(), folder.as_deref())?;
     drop(library);
@@ -811,15 +854,31 @@ fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, at_once: us
     app.work(&format!("Saving {what}"), |job| {
         let (done, turns) = (AtomicUsize::new(0), export::Turns::default());
         let write = |at: usize, to: &Path| {
-            let (original, picture) = &files[at];
-            let _turn = turns.wait_for(original);
+            let (original, content) = &files[at];
             let mut out = BufWriter::new(File::options().write(true).open(to)?);
             let progress = |rows, all| {
                 ensure!(!job.cancel.load(Relaxed), "Cancelled.");
                 job.part(done.load(Relaxed), files.len(), rows as f64 / all as f64);
                 Ok(())
             };
-            picture.seen.of(app, original, |view| view.write(picture.format, picture.quality, &mut out, &progress))?;
+            match content {
+                Content::Picture(p) => {
+                    let _turn = turns.wait_for(original);
+                    p.seen.of(app, original, |view| view.write(p.format, p.quality, &mut out, &progress))?;
+                }
+                Content::Drawn(d, nth, ask) => {
+                    progress(0, 1)?;
+                    match (app.drawings.get(*nth, ask, &job.cancel)?, d.format) {
+                        (Drawing::Pixels(width, pixels), Some(format)) => {
+                            let picture = Whole::of_pixels(width, pixels)?;
+                            let view = export::View::new(export::Seen::Picture(&picture), &Cut::default())?;
+                            view.write(format, d.quality, &mut out, &progress)?;
+                        }
+                        (Drawing::File(bytes), None) => out.write_all(&bytes)?,
+                        _ => bail!("This is another kind of file than expected."),
+                    }
+                }
+            }
             out.flush()?;
             done.fetch_add(1, Relaxed);
             Ok(())
@@ -837,16 +896,53 @@ fn save_all(app: &App, files: Vec<(PathBuf, Wanted)>, place: &Place, at_once: us
     })
 }
 
-/// How many of the selected files are pictures, and how many of those are from Photoshop.
+/// What of the selected files can be exported.
+#[derive(Serialize)]
+pub struct Counted {
+    pictures: usize,
+    /// How many of the pictures are from Photoshop.
+    layered: usize,
+    documents: usize,
+}
+
 #[tauri::command]
-pub async fn count_pictures(app: AppHandle) -> Reply<(usize, usize)> {
+pub async fn count_selected(app: AppHandle) -> Reply<Counted> {
     run(app, |app| {
         let view = app.view();
-        let pictures = view.library.pictures(&view.chosen());
+        let chosen = view.chosen();
+        let pictures = view.library.shown_as(Viewer::Picture, &chosen);
         let layered = pictures.iter().filter(|id| view.library.has_layers(**id)).count();
-        Ok((pictures.len(), layered))
+        Ok(Counted { pictures: pictures.len(), layered, documents: view.library.shown_as(Viewer::Pdf, &chosen).len() })
     })
     .await
+}
+
+/// The selected files that have pages.
+#[tauri::command]
+pub async fn selected_documents(app: AppHandle) -> Reply<Vec<String>> {
+    run(app, |app| {
+        let view = app.view();
+        let paths = view.library.shown_as(Viewer::Pdf, &view.chosen()).into_iter().filter_map(|id| view.library.path(id));
+        Ok(paths.map(|path| path.to_string_lossy().into_owned()).collect())
+    })
+    .await
+}
+
+/// Gets a drawing that was asked for, or the reason why there is none.
+#[tauri::command]
+pub fn deliver(app: State<App>, request: ipc::Request) -> Reply<()> {
+    let id = header(&request, "id").ok_or("The number of the drawing is missing.")?;
+    app.drawings.arrived(
+        id,
+        match request.body() {
+            InvokeBody::Raw(bytes) => Ok(match header(&request, "width") {
+                Some(width) => Drawing::Pixels(width, bytes.clone()),
+                None => Drawing::File(bytes.clone()),
+            }),
+            InvokeBody::Json(error) => Err(error["error"].as_str().unwrap_or("It cannot be drawn.").into()),
+        },
+    );
+    Ok(())
 }
 
 /// Puts a picture into the clipboard, with every pixel.
@@ -861,16 +957,33 @@ pub async fn copy(app: AppHandle, file: Known, seen: Seen) -> Reply<()> {
                 Ok(())
             };
             let image = seen.of(app, &path, |view| view.pixels(&progress))?;
-            let (width, height) = (image.width() as usize, image.height() as usize);
-            let mut clipboard = app.clipboard.lock().unwrap();
-            if clipboard.is_none() {
-                *clipboard = Some(arboard::Clipboard::new()?);
-            }
-            let image = arboard::ImageData { width, height, bytes: image.into_raw().into() };
-            clipboard.as_mut().map_or(Ok(()), |c| c.set_image(image)).context("The picture could not be copied")
+            to_clipboard(app, image.width() as usize, image.into_raw())
         })
     })
     .await
+}
+
+/// The same for the pixels of something that the web view has drawn.
+#[tauri::command]
+pub async fn copy_drawing(app: AppHandle, request: ipc::Request<'_>) -> Reply<()> {
+    let InvokeBody::Raw(pixels) = request.body() else { return Err("There is no picture.".into()) };
+    let (width, pixels) = (header(&request, "width").unwrap_or(0), pixels.clone());
+    run(app, move |app| to_clipboard(app, width, pixels)).await
+}
+
+fn header(request: &ipc::Request, name: &str) -> Option<usize> {
+    request.headers().get(name)?.to_str().ok()?.parse().ok()
+}
+
+fn to_clipboard(app: &App, width: usize, pixels: Vec<u8>) -> Result<()> {
+    let height = pixels.len() / 4 / width.max(1);
+    ensure!(width * height > 0 && width * height * 4 == pixels.len(), "There is no picture.");
+    let mut clipboard = app.clipboard.lock().unwrap();
+    if clipboard.is_none() {
+        *clipboard = Some(arboard::Clipboard::new()?);
+    }
+    let image = arboard::ImageData { width, height, bytes: pixels.into() };
+    clipboard.as_mut().map_or(Ok(()), |c| c.set_image(image)).context("The picture could not be copied")
 }
 
 #[tauri::command]

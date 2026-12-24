@@ -2,6 +2,7 @@
 
 import type { Format, Place } from './api'
 import { extension, folderName } from './format'
+import type { Paper } from './pdf'
 
 export type Shape = 'whole' | 'free' | '1:1' | '16:9' | '4:5'
 
@@ -17,6 +18,19 @@ export const FORMATS: [Format, string][] = [
   ['png', 'PNG'],
   ['jpg', 'JPG'],
   ['webp', 'WebP']
+]
+
+export const PAPERS: [Paper['format'], string][] = [
+  ['pdf', 'PDF'],
+  ['png', 'PNG'],
+  ['jpg', 'JPG']
+]
+
+/** How many pixels an inch of a page gets. */
+export const DETAILS: [number, string][] = [
+  [100, 'Small'],
+  [200, 'Normal'],
+  [300, 'Large']
 ]
 
 /** How many pixels the longer side of many pictures gets at most. */

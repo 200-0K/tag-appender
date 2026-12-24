@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod drawings;
 mod media;
 mod player;
 #[cfg(windows)]
@@ -88,8 +89,11 @@ fn main() {
             commands::undo,
             commands::return_file,
             commands::save,
-            commands::save_selected,
-            commands::count_pictures,
+            commands::save_many,
+            commands::count_selected,
+            commands::selected_documents,
+            commands::deliver,
+            commands::copy_drawing,
             commands::show_in_folder,
             commands::copy,
             commands::auto_tag,

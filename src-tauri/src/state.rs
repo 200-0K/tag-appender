@@ -1,5 +1,6 @@
 //! What the app knows while it runs. The interface asks for it and never keeps its own copy.
 
+use crate::drawings::Drawings;
 use crate::media::Media;
 use anyhow::{anyhow, Result};
 use serde::Serialize;
@@ -29,6 +30,7 @@ pub struct App {
     pub media: Arc<Media>,
     /// Kept, because on Linux what was copied is gone together with it.
     pub clipboard: Mutex<Option<arboard::Clipboard>>,
+    pub drawings: Drawings,
 }
 
 /// The opened folder as it is being looked at.
@@ -93,6 +95,7 @@ impl App {
             selection: AtomicU64::new(0),
             media: Media::start(),
             clipboard: Mutex::default(),
+            drawings: Drawings::default(),
         }
     }
 

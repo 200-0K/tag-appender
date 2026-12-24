@@ -2,12 +2,15 @@
 
 import type { Format, LayerRow, Row, Seen, Wanted } from './api'
 import { plural } from './format'
+import type { Paper } from './pdf'
 import { count, note, numbers, only, type Look, type Picks } from './layers'
 
 export interface Quick {
   text: string
   /** None if there is nothing to see. */
   pictures: Wanted[]
+  /** The same for pages of a document. */
+  papers?: Paper[]
   /** What is missing in them. */
   note: string | null
 }
@@ -26,6 +29,8 @@ const wanted = (added: string, format: Format, looks: Seen['looks']): Wanted => 
 })
 
 export const isPicture = (file: Row) => file.viewer === 'picture'
+export const isDocument = (file: Row) => file.viewer === 'pdf'
+export const canExport = (file: Row) => isPicture(file) || isDocument(file)
 
 /** The picture on screen. `changed` is there if the user has changed which layers are seen. */
 export function quickView(
@@ -45,6 +50,19 @@ export function quickView(
     pictures: [wanted(moves ? 'first picture' : '', format, null)],
     note: null
   }
+}
+
+/** What a page is made of on paper is finer than on screen. This is enough to read small print. */
+export const DPI = 200
+
+/** One page of a document, as a picture and as a document of its own. */
+export function quickPage(path: string, page: number): Quick[] {
+  return (['png', 'pdf'] as const).map((format) => ({
+    text: `Save page ${page} as ${format.toUpperCase()}`,
+    pictures: [],
+    papers: [{ path, name: { added: `page ${page}` }, pages: [page], format, quality: QUALITY, dpi: DPI }],
+    note: null
+  }))
 }
 
 /** Layers by themselves: all in one picture, and each in its own. */

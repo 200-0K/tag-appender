@@ -1,7 +1,9 @@
 /** The reader for PDF files. It is loaded on first use, because most folders have none, and then kept. */
 
-import type { PDFDocumentLoadingTask } from 'pdfjs-dist'
-import { pieces } from './pieces'
+import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
+import type { Pixels } from './api'
+import { scaleOf } from './pages'
+import { lengthOf, pieces } from './pieces'
 
 const load = async () => {
   const [lib, script] = await Promise.all([
@@ -59,3 +61,115 @@ const load = async () => {
 let loading: ReturnType<typeof load> | undefined
 
 export const pdfReader = () => (loading ??= load())
+
+/** Why a document cannot be shown. */
+export function problemOf(path: string, error: unknown): string {
+  if (/\.ai$/i.test(path)) return 'This Illustrator file was saved without a preview.'
+  const locked = error instanceof Error && error.name === 'PasswordException'
+  return locked ? 'This PDF needs a password.' : 'This PDF cannot be shown.'
+}
+
+/** One new file, made from pages of a document. */
+export interface Paper {
+  /** The document. */
+  path: string
+  name: { added: string } | { whole: string }
+  /** More than one only for a PDF. */
+  pages: readonly number[]
+  format: 'pdf' | 'png' | 'jpg'
+  /** For a JPG, up to 100. */
+  quality: number
+  /** For pictures: how many pixels an inch gets. */
+  dpi: number
+}
+
+/** Lets the window answer in between. It also goes on while the window is minimized. */
+const channel = new MessageChannel()
+const waiting: (() => void)[] = []
+channel.port1.onmessage = () => waiting.shift()?.()
+const later = (go: () => void) => {
+  waiting.push(go)
+  channel.port2.postMessage(null)
+}
+
+/** Layers can be seen on paper only, or on screen only. Here, a page always looks as on screen. */
+async function layersOnScreen(pdf: PDFDocumentProxy) {
+  const [screen, paper] = await Promise.all([
+    pdf.getOptionalContentConfig({ intent: 'display' }),
+    pdf.getOptionalContentConfig({ intent: 'print' })
+  ])
+  for (const [id, layer] of screen) paper.setVisibility(id, layer.visible, false)
+  return paper
+}
+
+/** Makes new files from documents, one after the other. */
+export class Printer {
+  /** Stays open, because the next page is usually from the same document. */
+  #open: { path: string; task: PDFDocumentLoadingTask } | null = null
+  #last: Promise<unknown> = Promise.resolve()
+
+  #queue<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.#last.then(task)
+    this.#last = result.catch(() => {})
+    return result
+  }
+
+  async #document(path: string): Promise<PDFDocumentProxy> {
+    if (this.#open?.path !== path) {
+      this.close()
+      const [read, length] = await Promise.all([pdfReader(), lengthOf(path)])
+      this.#open = { path, task: read(path, length) }
+    }
+    try {
+      return await this.#open!.task.promise
+    } catch (e) {
+      throw new Error(problemOf(path, e), { cause: e })
+    }
+  }
+
+  close = () => {
+    void this.#open?.task.destroy()
+    this.#open = null
+  }
+
+  count = (path: string) => this.#queue(async () => (await this.#document(path)).numPages)
+
+  make = ({ path, pages, format, dpi }: Paper): Promise<Uint8Array | Pixels> => {
+    if (format !== 'pdf') return this.draw(path, pages[0]!, dpi)
+    return this.#queue(async () => {
+      const pdf = await this.#document(path)
+      return pdf.extractPages([{ document: null, includePages: pages.map((page) => page - 1) }])
+    })
+  }
+
+  /** Every pixel of a page. */
+  draw = (path: string, number: number, dpi: number) =>
+    this.#queue(async (): Promise<Pixels> => {
+      const canvas = await this.#draw(path, number, dpi)
+      const { width, height } = canvas
+      const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height)
+      canvas.width = canvas.height = 0
+      return { width, pixels: new Uint8Array(data.buffer) }
+    })
+
+  async #draw(path: string, number: number, dpi: number): Promise<HTMLCanvasElement> {
+    const pdf = await this.#document(path)
+    const page = await pdf.getPage(number)
+    const { width, height } = page.getViewport({ scale: 1 })
+    const viewport = page.getViewport({ scale: scaleOf(width, height, dpi) })
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(viewport.width)
+    canvas.height = Math.round(viewport.height)
+    // Drawn as for the screen, it would stop while the window is minimized.
+    const drawing = page.render({
+      canvas,
+      viewport,
+      intent: 'print',
+      optionalContentConfigPromise: layersOnScreen(pdf)
+    })
+    drawing.onContinue = later
+    await drawing.promise
+    page.cleanup()
+    return canvas
+  }
+}

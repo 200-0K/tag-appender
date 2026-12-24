@@ -56,11 +56,10 @@
       t: () => field('tags')?.focus(),
       y: () => !app.grid && app.focus.file && hasLayers(app.focus.file) && app.toggleLayers()
     }
-    const { picture } = app
+    const { target: file } = app
     const withCtrl: Record<string, () => unknown> = {
       a: () => app.grid && app.go({ to: 'all' }),
-      c: () =>
-        picture && app.copy(picture, exporting.open ? exporting.seen : all(layers.numbers(picture.path))),
+      c: () => file && app.copy(file, exporting.open ? exporting.seen : all(layers.numbers(file.path))),
       Delete: clearHistory,
       // The delete key of a Mac.
       Backspace: clearHistory,
@@ -68,7 +67,7 @@
       f: () => field('filter')?.focus(),
       r: app.refresh,
       // What is seen, which in the panel can be a part of the picture.
-      s: () => (exporting.open ? exporting.save() : picture && app.save(picture, app.quickView(picture))),
+      s: () => (exporting.open ? exporting.save() : file && app.save(file, app.quick(file)[0]!)),
       z: app.undo
     }
     const name = keyName(e)

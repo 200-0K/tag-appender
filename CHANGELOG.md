@@ -5,6 +5,7 @@
 - **Layers of Photoshop files** beside the picture: show, hide, or fade any of them. The file itself stays as it is.
 - **Save and copy with a right click**: a picture, what you see of a Photoshop file, or some of its layers, in one PNG or in one for each. The new file is put beside the original and gets its tags.
 - **Export** (Ctrl+E): cut out a part, make it smaller, and choose PNG, JPG or WebP, a name and a folder. For one picture, or for all that are selected in the grid.
+- **Pages of a PDF** can be saved with a right click, as a picture or as a PDF of their own. In Export, click the pages you want or type `2-4, 7`.
 - **Photoshop files saved without a finished picture** are drawn from their layers, instead of shown as a tiny one.
 - A filter by tags stays correct when it is set while a folder is still being read.
 

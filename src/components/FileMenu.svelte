@@ -4,7 +4,7 @@
   import { exporting } from '../lib/exporting.svelte'
   import { number } from '../lib/format'
   import { layers } from '../lib/layers.svelte'
-  import { all, isPicture, quickLayers } from '../lib/saving'
+  import { all, canExport, isPicture, quickLayers, type Quick } from '../lib/saving'
   import Icon from './Icon.svelte'
   import Menu from './Menu.svelte'
 
@@ -16,7 +16,7 @@
   const many = $derived(!picks && app.grid && app.focus.selected > 1)
   const quick = $derived.by(() => {
     if (picks) return quickLayers(layers.rows, layers.looks, picks)
-    return isPicture(file) && !many ? [app.quickView(file)] : []
+    return many ? [] : app.quick(file)
   })
   const [first] = $derived(quick)
   /** The keys are for the file on screen. */
@@ -25,9 +25,13 @@
   async function exportFile() {
     if (!many && file.path !== app.focus.file?.path) await app.go({ to: 'file', path: file.path })
     if (!exporting.open) exporting.toggle()
+    if (exporting.isDocument && !many && app.page?.path === file.path) exporting.pages = [app.page.now]
   }
 
-  const what = $derived(picks ? (picks.size === 1 ? 'layer' : 'layers') : 'picture')
+  const what = $derived(
+    picks ? (picks.size === 1 ? 'layer' : 'layers') : isPicture(file) ? 'picture' : 'page'
+  )
+  const isEmpty = (option: Quick) => !option.papers && option.pictures.length === 0
 </script>
 
 <Menu at={menu.at} {close} width={280}>
@@ -35,20 +39,21 @@
     <button
       class={['item', { main: nth === 0 }]}
       role="menuitem"
-      disabled={option.pictures.length === 0}
+      disabled={isEmpty(option)}
       onclick={() => app.save(file, option)}
     >
       <Icon name={nth === 0 ? 'save' : 'files'} />
       <span class="ellipsis">{option.text}</span>
-      {#if keys && !exporting.open}<kbd>Ctrl+S</kbd>{/if}
+      {#if nth === 0 && keys && !exporting.open}<kbd>Ctrl+S</kbd>{/if}
     </button>
   {/each}
   {#if first}
     <button
       class="item"
       role="menuitem"
-      disabled={first.pictures.length === 0}
-      onclick={() => app.copy(file, keys && exporting.open ? exporting.seen : all(first.pictures[0]!.looks))}
+      disabled={isEmpty(first)}
+      onclick={() =>
+        app.copy(file, keys && exporting.open ? exporting.seen : all(first.pictures[0]?.looks ?? null))}
     >
       <Icon name="copy" /> <span>Copy {what}</span>
       {#if keys}<kbd>Ctrl+C</kbd>{/if}
@@ -60,7 +65,7 @@
       <Icon name="shown" /> <span>Show only {picks.size === 1 ? 'this' : 'these'}</span>
     </button>
   {:else}
-    {#if many || isPicture(file)}
+    {#if many || canExport(file)}
       <button class="item" role="menuitem" onclick={exportFile}>
         <Icon name="export" />
         <span>{many ? `Export ${number(app.focus.selected)} files…` : 'Export…'}</span>

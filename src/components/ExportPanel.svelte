@@ -2,25 +2,34 @@
 <script lang="ts">
   import { api } from '../lib/api'
   import { app } from '../lib/app.svelte'
-  import { FORMATS, hint, LIMITS, placeName, shares, SHAPES } from '../lib/exporting'
+  import { DETAILS, FORMATS, hint, LIMITS, PAPERS, placeName, shares, SHAPES } from '../lib/exporting'
   import { exporting } from '../lib/exporting.svelte'
   import { number, plural } from '../lib/format'
   import { keyName } from '../lib/keys'
+  import { readPages, writePages } from '../lib/pages'
   import Icon from './Icon.svelte'
   import Toast from './Toast.svelte'
 
   const file = $derived(exporting.file)
   const format = $derived(exporting.format)
-  const formatName = $derived(FORMATS.find(([id]) => id === format)![1])
-  const { place, limit, quality } = $derived(exporting.kept)
-  const [pictures, layered] = $derived(exporting.pictures)
-  const others = $derived(Math.max(app.focus.selected, 1) - pictures)
+  const { place, limit, quality, dpi, paper } = $derived(exporting.kept)
+  const counted = $derived(exporting.counted)
+  const found = $derived(counted.pictures + counted.documents)
+  const others = $derived(Math.max(app.focus.selected, 1) - found)
+  const pages = $derived(exporting.pages)
   const tip = $derived(file ? hint(file.name, format) : '')
+  const ending = $derived(exporting.isDocument ? paper : format)
+  const action = $derived.by(() => {
+    if (app.grid) return plural(found, 'file')
+    const name = [...FORMATS, ...PAPERS].find(([id]) => id === ending)![1]
+    return exporting.isEach ? plural(pages.length, `${name} file`) : name
+  })
+  const isEmpty = $derived(exporting.isEmpty || (exporting.isDocument && pages.length === 0))
 
   // Only asked for while it is needed, because the selection can be large.
   $effect(() => {
-    if (!app.grid || !app.focus.file) exporting.pictures = [0, 0]
-    else api.countPictures().then((found) => (exporting.pictures = found), app.fail)
+    if (!app.grid || !app.focus.file) exporting.counted = { pictures: 0, layered: 0, documents: 0 }
+    else api.countSelected().then((found) => (exporting.counted = found), app.fail)
   })
 
   const places = $derived([
@@ -55,25 +64,21 @@
   }
 </script>
 
-{#snippet formats()}
+{#snippet choice(names: readonly (readonly [string, string])[], now: string, choose: (id: never) => void)}
   <span class="label">Format</span>
   <div class="choice" role="group" aria-label="Format">
-    {#each FORMATS as [id, name] (id)}
-      <button
-        class={{ on: format === id }}
-        aria-pressed={format === id}
-        onclick={() => exporting.keep({ format: id })}
-      >
+    {#each names as [id, name] (id)}
+      <button class={{ on: now === id }} aria-pressed={now === id} onclick={() => choose(id as never)}>
         {name}
       </button>
     {/each}
   </div>
-  {#if format === 'jpg'}
-    <label class="label" for="quality">Quality</label>
+  {#if now === 'jpg'}
+    <span class="label">Quality</span>
     <div class="slider">
       <input
-        id="quality"
         type="range"
+        aria-label="Quality"
         min="40"
         max="100"
         value={quality}
@@ -82,7 +87,25 @@
       <span class="numbers">{quality}%</span>
     </div>
   {/if}
+{/snippet}
+
+{#snippet formats()}
+  {@render choice(FORMATS, format, (format) => exporting.keep({ format }))}
   {#if tip}<span class="label wide">{tip}</span>{/if}
+{/snippet}
+
+{#snippet papers(names: typeof PAPERS, now: string)}
+  {@render choice(names, now, (paper) => exporting.keep({ paper }))}
+  {#if now !== 'pdf'}
+    <label class="label" for="dpi">Size</label>
+    <select
+      id="dpi"
+      value={String(dpi)}
+      onchange={(e) => exporting.keep({ dpi: Number(e.currentTarget.value) })}
+    >
+      {#each DETAILS as [dots, name] (dots)}<option value={String(dots)}>{name}, {dots} dpi</option>{/each}
+    </select>
+  {/if}
 {/snippet}
 
 {#snippet folder()}
@@ -97,6 +120,31 @@
   </select>
 {/snippet}
 
+{#snippet picture(name: string)}
+  <section>
+    <label class="label" for="shape">Crop</label>
+    <select
+      id="shape"
+      value={exporting.shape}
+      onchange={(e) => exporting.setShape(SHAPES[e.currentTarget.selectedIndex]![0])}
+    >
+      {#each SHAPES as [id, name] (id)}<option value={id}>{name}</option>{/each}
+    </select>
+    <label class="label" for="share">Size</label>
+    <select
+      id="share"
+      value={String(exporting.share)}
+      onchange={(e) => (exporting.share = Number(e.currentTarget.value))}
+    >
+      {#each shares(name) as [share, text] (share)}
+        {const size = $derived(exporting.sizeWith(share))}
+        <option value={String(share)}>{text}{size ? `, ${size[0]} × ${size[1]}` : ''}</option>
+      {/each}
+    </select>
+  </section>
+  <section>{@render formats()}</section>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <aside aria-label="Export" onchange={release}>
   <header>
@@ -108,10 +156,12 @@
 
   <div class="settings">
     {#if app.grid}
-      {#if pictures > 0}
+      {#if counted.pictures > 0}
         <section>
           <span class="wide">
-            {plural(pictures, 'picture')}{layered ? `, ${number(layered)} from Photoshop` : ''}
+            {plural(counted.pictures, 'picture')}{counted.layered
+              ? `, ${number(counted.layered)} from Photoshop`
+              : ''}
           </span>
           {@render formats()}
           <label class="label" for="limit">Size</label>
@@ -123,38 +173,57 @@
             {#each LIMITS as [most, name] (most)}<option value={String(most)}>{name}</option>{/each}
           </select>
         </section>
-        <section>{@render folder()}</section>
       {/if}
+      {#if counted.documents > 0}
+        <section>
+          <span class="wide">{plural(counted.documents, 'PDF')}, one picture for each page</span>
+          {@render papers(PAPERS.slice(1), exporting.pictureOfPage)}
+        </section>
+      {/if}
+      {#if found > 0}<section>{@render folder()}</section>{/if}
       {#if others > 0}
         <p class="mute">
-          {pictures === 0
-            ? 'Select pictures to export them.'
+          {found === 0
+            ? 'Select pictures or PDFs to export them.'
             : `${plural(others, 'other file')} cannot be exported and ${others === 1 ? 'is' : 'are'} left out.`}
         </p>
       {/if}
     {:else if file}
-      <section>
-        <label class="label" for="shape">Crop</label>
-        <select
-          id="shape"
-          value={exporting.shape}
-          onchange={(e) => exporting.setShape(SHAPES[e.currentTarget.selectedIndex]![0])}
-        >
-          {#each SHAPES as [id, name] (id)}<option value={id}>{name}</option>{/each}
-        </select>
-        <label class="label" for="share">Size</label>
-        <select
-          id="share"
-          value={String(exporting.share)}
-          onchange={(e) => (exporting.share = Number(e.currentTarget.value))}
-        >
-          {#each shares(file.name) as [share, name] (share)}
-            {const size = $derived(exporting.sizeWith(share))}
-            <option value={String(share)}>{name}{size ? `, ${size[0]} × ${size[1]}` : ''}</option>
-          {/each}
-        </select>
-      </section>
-      <section>{@render formats()}</section>
+      {#if exporting.isDocument}
+        <section>
+          <label class="label" for="pages">Pages</label>
+          <input
+            id="pages"
+            type="text"
+            placeholder="2-4, 7"
+            title="For example 2-4, 7. You can also click the pages"
+            spellcheck="false"
+            autocomplete="off"
+            value={writePages(pages)}
+            onchange={(e) => {
+              exporting.pages = readPages(e.currentTarget.value, app.page?.count ?? 0)
+              e.currentTarget.value = writePages(pages)
+            }}
+          />
+          <span></span>
+          <div class="both">
+            <button
+              class="button"
+              onclick={() =>
+                (exporting.pages = Array.from({ length: app.page?.count ?? 0 }, (_, at) => at + 1))}
+            >
+              All
+            </button>
+            <button class="button" onclick={() => (exporting.pages = [])}>None</button>
+          </div>
+        </section>
+        <section>
+          {@render papers(PAPERS, exporting.kept.paper)}
+          {#if exporting.isEach}<span class="label wide">One picture for each page.</span>{/if}
+        </section>
+      {:else}
+        {@render picture(file.name)}
+      {/if}
       <section>
         <div class="name wide">
           <input
@@ -169,7 +238,7 @@
             onblur={() => exporting.name.trim() || exporting.resetName()}
             onkeydown={typeName}
           />
-          <span class="mute">.{format}</span>
+          <span class="mute">{exporting.isEach ? ' 1' : ''}.{ending}</span>
         </div>
         {@render folder()}
       </section>
@@ -189,7 +258,7 @@
         <Icon name="warning" size={15} />
         <span>Not exact: {exporting.note[0]!.toLowerCase()}{exporting.note.slice(1)}</span>
       </p>
-    {:else if exporting.layers.drawn || (exporting.layers.known && file)}
+    {:else if exporting.layers.drawn || (exporting.layers.known && file && !exporting.isDocument)}
       <p class="note">
         <Icon name="check" size={15} weight={2.2} />
         <span>
@@ -200,12 +269,18 @@
       </p>
     {/if}
     <button class="button primary" id="export" disabled={!exporting.ready} onclick={exporting.save}>
-      {app.grid ? `Export ${plural(pictures, 'file')}` : `Export ${formatName}`}
+      Export {action}
     </button>
     <div class="sum">
-      {app.grid && pictures !== 1
-        ? 'New files, the originals stay as they are'
-        : 'A new file, the original stays as it is'}
+      {#if isEmpty}
+        Nothing is chosen
+      {:else if (app.grid && found !== 1) || counted.documents}
+        New files, the originals stay as they are
+      {:else if exporting.isEach}
+        New files, the original stays as it is
+      {:else}
+        A new file, the original stays as it is
+      {/if}
     </div>
   </footer>
 </aside>
@@ -276,6 +351,11 @@
   .choice .on {
     background: var(--raise);
     color: var(--text);
+  }
+  .both {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
   }
   .slider {
     display: grid;

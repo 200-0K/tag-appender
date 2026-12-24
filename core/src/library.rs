@@ -136,10 +136,10 @@ impl Library {
         &self.root
     }
 
-    /// Those of the files that can be seen as a picture.
-    pub fn pictures(&self, ids: &[Id]) -> Vec<Id> {
-        let seen = |id: &Id| self.entries.get(*id as usize).is_some_and(|e| formats::of(self.extension(e)).1 == Viewer::Picture);
-        ids.par_iter().copied().filter(seen).collect()
+    /// Those of the files that are shown in this way.
+    pub fn shown_as(&self, viewer: Viewer, ids: &[Id]) -> Vec<Id> {
+        let fits = |id: &Id| self.entries.get(*id as usize).is_some_and(|e| formats::of(self.extension(e)).1 == viewer);
+        ids.par_iter().copied().filter(fits).collect()
     }
 
     /// Whether it is a file from Photoshop.

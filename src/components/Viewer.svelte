@@ -43,12 +43,22 @@
       )
   })
 
+  function openMenu(e: MouseEvent) {
+    const target = e.target as HTMLElement
+    // For text, the web view has a menu of its own.
+    if (!file || target.closest('pre')) return
+    const page = Number(target.closest<HTMLElement>('[data-page]')?.dataset.page)
+    if (page && app.page) app.page = { ...app.page, now: page }
+    app.openMenu(e, file)
+  }
+
   const about = $derived(
     file
       ? [
           file.folder,
           extension(file.name).toUpperCase() || 'No type',
           dimensions && `${dimensions.width} × ${dimensions.height}`,
+          app.page?.path === file.path && `page ${number(app.page.now)} of ${number(app.page.count)}`,
           file.size !== null && size(file.size)
         ].filter(Boolean)
       : []
@@ -123,12 +133,7 @@
     </div>
     <!-- Text has the usual menu, to copy parts of it. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div
-      class="stage"
-      bind:clientWidth={width}
-      bind:clientHeight={height}
-      oncontextmenu={(e) => (e.target as HTMLElement).closest('pre') || app.openMenu(e, file)}
-    >
+    <div class="stage" bind:clientWidth={width} bind:clientHeight={height} oncontextmenu={openMenu}>
       {#if failed !== null}
         <Details {file} message={failed} />
       {:else if file.viewer === 'picture'}

@@ -1,6 +1,6 @@
 /** The commands and events of the app's core. Mirrors `src-tauri/src/commands.rs`. */
 
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
@@ -221,6 +221,31 @@ export interface Wanted extends Seen {
   quality: number
 }
 
+/** A file that is drawn here, and only written by the app. */
+export interface Drawn {
+  /** What it is made from. */
+  path: string
+  name: Wanted['name']
+  /** For a picture. Otherwise, a whole PDF is made here. */
+  format: Format | null
+  /** For a JPG, up to 100. */
+  quality: number
+}
+
+export interface Pixels {
+  width: number
+  /** Four bytes for each pixel. */
+  pixels: Uint8Array
+}
+
+/** What of the selected files can be exported. */
+export interface Counted {
+  pictures: number
+  /** How many of the pictures are from Photoshop. */
+  layered: number
+  documents: number
+}
+
 /** Where new files go. `exports` is a folder of this name in the opened one. */
 export type Place = 'beside' | 'exports' | { at: string }
 
@@ -284,10 +309,26 @@ export const api = {
 
   save: (file: Row, pictures: Wanted[], place: Place) =>
     invoke<Saved>('save', { file: known(file), pictures, place }),
-  /** Saves one picture of each selected file that is one. */
-  saveSelected: (picture: Wanted, place: Place) => invoke<Saved>('save_selected', { picture, place }),
-  /** How many of the selected files are pictures, and how many of those are from Photoshop. */
-  countPictures: () => invoke<[number, number]>('count_pictures'),
+  /** Saves one `picture` of each selected file that is one, and what `draw` makes. */
+  saveMany(
+    picture: Wanted | null,
+    drawn: Drawn[],
+    place: Place,
+    draw: (nth: number) => Promise<Uint8Array | Pixels>
+  ): Promise<Saved> {
+    const ask = new Channel<{ id: number; nth: number }>(async ({ id, nth }) => {
+      const headers: Record<string, string> = { id: String(id) }
+      const answer = await draw(nth).catch((e) => ({ error: e instanceof Error ? e.message : String(e) }))
+      if ('width' in answer) headers.width = String(answer.width)
+      await invoke('deliver', 'pixels' in answer ? answer.pixels : answer, { headers })
+    })
+    return invoke<Saved>('save_many', { picture, drawn, place, ask })
+  },
+  countSelected: () => invoke<Counted>('count_selected'),
+  selectedDocuments: () => invoke<string[]>('selected_documents'),
+  /** For what is drawn here, with four bytes for each pixel. */
+  copyDrawing: ({ width, pixels }: Pixels) =>
+    invoke<void>('copy_drawing', pixels, { headers: { width: String(width) } }),
   copy: (file: Row, seen: Seen) => invoke<void>('copy', { file: known(file), seen }),
   showInFolder: (path: string) => invoke<void>('show_in_folder', { path }),
 

@@ -131,6 +131,13 @@ pub fn size(path: &Path) -> Option<Size> {
 }
 
 impl Whole {
+    /// Pixels of four bytes, in rows that are this wide.
+    pub fn of_pixels(width: usize, pixels: Vec<u8>) -> Result<Self> {
+        let height = pixels.len() / 4 / width.max(1);
+        let image = RgbaImage::from_raw(width as u32, height as u32, pixels).context("This is not a picture.")?;
+        Ok(Whole::Pixels(DynamicImage::from(image).into()))
+    }
+
     pub fn size(&self) -> Size {
         match self {
             Whole::Pixels(open) => open.size(),
