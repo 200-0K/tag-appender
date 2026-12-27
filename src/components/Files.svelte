@@ -114,12 +114,23 @@
     bar = box.scrollTop
   }
 
+  // When the tiles get another size, the same files stay in sight.
+  const share = $derived(rowHeight / across)
+  let before = 0
+  $effect(() => {
+    const by = share / (before || share)
+    before = share
+    if (by !== 1) untrack(() => scrollTo((top - PADDING) * by + PADDING))
+  })
+
   // Keep the current file in sight when it changes or when the list is laid out anew.
   let shown = ''
   $effect(() => {
     const position = app.focus.position
+    // While the folder is read again, the list is too short for it, and scrolls up by itself.
+    if (position === null || position >= count) return void (shown = '')
     const key = `${position} ${across} ${app.focus.file?.path}`
-    if (position === null || !view || key === shown) return
+    if (!view || key === shown) return
     shown = key
     // The size may have been measured only just now. Until the page has the height that follows from it, it cannot
     // scroll that far.

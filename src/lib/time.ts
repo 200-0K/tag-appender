@@ -10,7 +10,7 @@ export function exact(seconds: number, digits = 2): string {
   const whole = Math.floor(all / 10 ** digits)
   const rest = String(all % 10 ** digits)
     .padStart(digits, '0')
-    .replace(/(?<=.)0+$/, '')
+    .replace(/(.)0+$/, '$1')
   return `${clock(whole)}.${rest}`
 }
 

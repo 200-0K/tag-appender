@@ -5,6 +5,7 @@
   import Empty from './Empty.svelte'
   import Files from './Files.svelte'
   import FilterBar from './FilterBar.svelte'
+  import Folder from './Folder.svelte'
   import Thumbnail from './Thumbnail.svelte'
 
   let { columns = $bindable(1) }: { columns?: number } = $props()
@@ -14,6 +15,9 @@
     app.include(position)
     app.openMenu(e, file)
   }
+
+  /** Without them, all files are in the same folder. */
+  const folders = $derived(app.workspace.subfolders)
 
   function click(e: MouseEvent, position: number) {
     if (e.shiftKey) app.go({ to: 'range', position })
@@ -27,10 +31,10 @@
   {#if app.library.shown === 0}
     <Empty />
   {:else}
-    <Files tile={172} height={(width) => width + 24} label="Files" bind:columns>
+    <Files tile={172} height={(width) => width + (folders ? 38 : 24)} label="Files" bind:columns>
       {#snippet item(file, position, hurried)}
         <button
-          class={['tile', { selected: file.selected, current: position === app.focus.position }]}
+          class={['tile', { folders, selected: file.selected, current: position === app.focus.position }]}
           role="option"
           aria-selected={file.selected}
           title={file.path}
@@ -43,6 +47,7 @@
             <span class="ellipsis" dir="auto">{file.name}</span>
             <Badges {file} />
           </span>
+          {#if folders}<small class="mute"><Folder path={file.folder} /></small>{/if}
         </button>
       {/snippet}
     </Files>
@@ -63,6 +68,14 @@
     min-width: 0;
     padding: 6px;
     outline-offset: -4px;
+  }
+  .folders {
+    grid-template-rows: minmax(0, 1fr) 22px 16px;
+  }
+  small {
+    padding: 0 2px;
+    font-size: 11px;
+    text-align: left;
   }
   .picture {
     overflow: hidden;

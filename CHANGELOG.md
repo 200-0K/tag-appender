@@ -1,5 +1,12 @@
 # Changes
 
+## 3.2.0
+
+- **The folder of a file** is always under its name, and in the grid too when subfolders are included. There is no need to point at anything.
+- When there is no room for a whole path, the folder itself stays readable, and what is above it is shortened. This is also true for the path at the top.
+- In a small window, the name of a moved file no longer disappears.
+- The grid stays where it is when the folder is read again, when subfolders are switched on or off, and when the window changes its size.
+
 ## 3.1.0
 
 - **Layers of Photoshop files** beside the picture: show, hide, or fade any of them. The file itself stays as it is.
