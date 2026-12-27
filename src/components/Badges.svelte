@@ -21,6 +21,7 @@
 <style>
   span {
     display: grid;
+    flex: none;
     color: var(--mute);
   }
   small {

@@ -144,7 +144,8 @@ it('the grid names another folder and leaves room for the file, also for a copy 
       [...document.querySelectorAll('.tile .caption')].map((caption) => ({
         text: caption.innerText.trim().split(/\s*\n\s*/),
         room: caption.firstElementChild.clientWidth / caption.clientWidth,
-        inside: caption.scrollWidth <= caption.clientWidth
+        inside: caption.scrollWidth <= caption.clientWidth,
+        dot: caption.querySelector('.new')?.clientWidth ?? 7
       }))
     )
   try {
@@ -166,7 +167,11 @@ it('the grid names another folder and leaves room for the file, also for a copy 
     const found = await tiles()
     const elsewhere = found.filter(({ text }) => text[1] === path.basename(to))
     assert.deepEqual([elsewhere.length, found.find(({ text }) => text[0] === 'b.png').text.length], [2, 1])
-    for (const { text, room, inside } of found) assert.ok(room > 0.4 && inside, `${text}: ${room}`)
+    for (const { text, room, inside, dot } of found) {
+      assert.ok(room > 0.4 && inside, `${text}: ${room}`)
+      assert.equal(dot, 7, `the mark of a new file at ${text}`)
+    }
+    assert.ok(await app.has('.tile .new'), 'the copy is marked as new')
     look('folder-elsewhere')
   } finally {
     await app.close()
