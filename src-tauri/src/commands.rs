@@ -183,6 +183,8 @@ pub struct Focus {
 struct FileInfo {
     #[serde(flatten)]
     row: Row,
+    /// Its folder, from the opened one on.
+    whereabouts: String,
     size: Option<u64>,
     created: Option<u64>,
     modified: Option<u64>,
@@ -232,7 +234,7 @@ fn focus(app: &App) -> Focus {
     let position = cursor.and_then(|id| library.view_position(id));
     let millis =
         |t: std::io::Result<SystemTime>| t.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
-    let file = cursor.and_then(|id| library.row(id)).map(|row| {
+    let file = cursor.and_then(|id| library.row(id).zip(library.whereabouts(id))).map(|(row, whereabouts)| {
         let about = Path::new(&row.path).metadata().ok();
         let moved_from = row.moved.then(|| app.store().moved_from(&row.path).ok().flatten()).flatten();
         FileInfo {
@@ -240,6 +242,7 @@ fn focus(app: &App) -> Focus {
             created: about.as_ref().and_then(|a| millis(a.created())),
             modified: about.as_ref().and_then(|a| millis(a.modified())),
             moved_from,
+            whereabouts,
             row,
         }
     });

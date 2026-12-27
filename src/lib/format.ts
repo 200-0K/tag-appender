@@ -1,5 +1,3 @@
-import type { Row } from './api'
-
 export const number = (n: number) => n.toLocaleString('en')
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${number(n)} ${n === 1 ? one : many}`
@@ -31,17 +29,7 @@ export const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).
  */
 export function folderParts(path: string): [above: string[], own: string[]] {
   const [, above = '', own = path] = /^(.*[^\\/])([\\/][^\\/]+[\\/]*)$/s.exec(path) ?? []
-  const parts = (text: string) => (text ? text.split(/([\\/]+)/) : [])
-  return [parts(above), parts(own)]
-}
-
-/** The folder of a file, from the opened one on. The whole path if the file was moved out of it. */
-export function whereabouts({ path, name, folder }: Pick<Row, 'path' | 'name' | 'folder'>): string {
-  const between = path.at(-name.length - 1)!
-  const whole = path.slice(0, -name.length - 1)
-  if (folder === whole) return whole || between
-  const opened = folder ? whole.slice(0, -folder.length - 1) : whole
-  return whole.slice(opened.lastIndexOf(between) + 1) || between
+  return [above.split(/([\\/]+)/), own.split(/([\\/]+)/)]
 }
 
 export const extension = (name: string) => (/[^.]\.([^.]+)$/.exec(name)?.[1] ?? '').toLowerCase()

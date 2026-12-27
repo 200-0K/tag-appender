@@ -114,23 +114,20 @@
     bar = box.scrollTop
   }
 
-  interface Layout {
-    across: number
-    rowHeight: number
-    view: number
-  }
+  const layout = $derived({ across, rowHeight, view })
+
   /** Where the row of a file begins, and how far it is above and below what can be seen. */
-  function find(position: number, { across, rowHeight, view }: Layout) {
+  function find(position: number, { across, rowHeight, view } = layout) {
     const y = Math.floor(position / across) * rowHeight + PADDING
     return { y, above: top - y, below: y + rowHeight - top - view }
   }
 
   // When the window or the tiles get another size, the same files stay in sight. If the current one is among them, that
   // one above all.
-  let before: Layout | null = null
+  let before: typeof layout | null = null
   $effect(() => {
     const was = before
-    before = { across, rowHeight, view }
+    before = layout
     if (!was) return
     untrack(() => {
       const { position } = app.focus
@@ -156,7 +153,7 @@
   })
 
   function reveal(position: number) {
-    const { y, above, below } = find(position, { across, rowHeight, view })
+    const { y, above, below } = find(position)
     if (above <= 0 && below <= 0) return
     if (Math.max(above, below) > view) scrollTo(y - (view - rowHeight) / 2)
     else scrollTo(above > 0 ? y - PADDING : y + rowHeight + PADDING - view)

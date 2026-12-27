@@ -53,6 +53,8 @@ export interface Row {
 }
 
 export interface FileInfo extends Row {
+  /** Its folder, from the opened one on. */
+  whereabouts: string
   size: number | null
   created: number | null
   modified: number | null

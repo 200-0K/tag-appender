@@ -31,7 +31,7 @@
           <span class="picture"><Thumbnail {file} crop wait={hurried} /></span>
           <span class="text">
             <span class="ellipsis" dir="auto">{file.name}</span>
-            {#if file.folder}<small class="mute"><Folder path={file.folder} /></small>{/if}
+            {#if file.folder}<small><Folder path={file.folder} /></small>{/if}
           </span>
         </button>
         <span class="badges"><Badges {file} /></span>

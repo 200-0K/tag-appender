@@ -46,16 +46,23 @@ const withSubfolders = async (app) => {
   await app.key(Key.ESCAPE)
 }
 
+/** Moves the first of the files to a folder of this name by tagging it, and goes back to it. */
+const moveFirst = async (app, first, name) => {
+  const to = path.join(app.home, name)
+  fs.mkdirSync(to)
+  await app.moveTo(to)
+  await app.waitForFile(first)
+  await app.addTags('sea')
+  await app.clickTag('sea')
+  await app.next('b.png', Key.ENTER)
+  await app.next(first, Key.LEFT)
+  return to
+}
+
 describe('the folder of a file', () => {
   it('is under its name, in the list and in the grid', async () => {
     const app = await openApp({ files })
     const local = (text) => text.replaceAll('/', path.sep)
-    const open = async (name) => {
-      const row = (name) =>
-        [...document.querySelectorAll('.row button[role=option]')].find((e) => e.title.endsWith(name)) ?? null
-      await app.clickOn(await app.until(() => app.run(row, name), name))
-      await app.waitForFile(name)
-    }
     try {
       await app.waitForFile('a.png')
       assert.equal((await folder(app, '.title .where')).text, 'files')
@@ -64,7 +71,8 @@ describe('the folder of a file', () => {
 
       await withSubfolders(app)
       for (const name of ['Japan 2024/京都/b.png', 'صور العائلة/العيد/c.png', `${DEEP.join('/')}/d.png`]) {
-        await open(path.basename(name))
+        await app.clickText(path.posix.basename(name), '.row .ellipsis')
+        await app.waitForFile(path.posix.basename(name))
         const at = local(path.posix.dirname(name))
         const [title, row] = [await folder(app, '.title .where'), await folder(app, '.row.current')]
         assert.equal(title.text, local(`files/${path.posix.dirname(name)}`))
@@ -93,16 +101,7 @@ describe('the folder of a file', () => {
   it('is seen in the smallest window too, also when the file was moved there', async () => {
     const app = await openApp({ files: { 'a.png': png(), 'b.png': png() } })
     try {
-      const to = path.join(app.home, 'done 完了')
-      fs.mkdirSync(to)
-      await app.moveTo(to)
-      await app.waitForFile('a.png')
-      await app.addTags('sea')
-      await app.clickTag('sea')
-      await app.key(Key.ENTER)
-      await app.waitForFile('b.png')
-      await app.key(Key.LEFT)
-      await app.waitForFile('a.png')
+      const to = await moveFirst(app, 'a.png', 'done 完了')
       assert.equal((await folder(app, '.title .where')).text, to)
       await app.key('g')
       const tiles = () =>
@@ -111,8 +110,7 @@ describe('the folder of a file', () => {
         )
       await app.until(async () => (await tiles()).length === 2, 'the grid')
       assert.deepEqual(await tiles(), [['a.png', 'done 完了'], ['b.png']])
-      await app.key('g')
-      await app.waitForFile('a.png')
+      await app.next('a.png', 'g')
 
       for (const width of [1200, 1100, 1000, 880]) {
         await app.driver.manage().window().setRect({ width, height: 560 })
@@ -149,16 +147,7 @@ it('the grid names another folder and leaves room for the file, also for a copy 
       }))
     )
   try {
-    const to = path.join(app.home, 'Finished holiday pictures of the whole family')
-    fs.mkdirSync(to)
-    await app.moveTo(to)
-    await app.waitForFile(long)
-    await app.addTags('sea')
-    await app.clickTag('sea')
-    await app.key(Key.ENTER)
-    await app.waitForFile('b.png')
-    await app.key(Key.LEFT)
-    await app.waitForFile(long)
+    const to = await moveFirst(app, long, 'Finished holiday pictures of the whole family')
     await app.click('.stage .picture', { right: true })
     await app.choose('Save as PNG')
     await app.says('Saved')
@@ -238,7 +227,7 @@ it('the grid stays where it is when the folder is read again', async () => {
     await app.run(() => (document.querySelector('.files').scrollTop = 1500))
     await app.until(async () => (await middle()) < 1100, 'other files')
     const before = await middle()
-    const { width, height } = await app.driver.manage().window().getRect()
+    const { width, height } = rect
     const columns = () =>
       app.run(() => getComputedStyle(document.querySelector('.window')).gridTemplateColumns.split(' ').length)
     const usual = await columns()

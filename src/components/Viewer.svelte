@@ -4,7 +4,7 @@
   import type { Size } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { exporting } from '../lib/exporting.svelte'
-  import { day, extension, moment, number, size, whereabouts } from '../lib/format'
+  import { day, extension, moment, number, size } from '../lib/format'
   import { layers } from '../lib/layers.svelte'
   import Empty from './Empty.svelte'
   import Folder from './Folder.svelte'
@@ -84,9 +84,9 @@
       <div>
         <b class="ellipsis" dir="auto" title={file.path}>{file.name}</b>
         <p>
-          <span class="where" title={file.path.slice(0, -file.name.length)}>
+          <span class="where" title={file.path}>
             <Icon name="folder" size={13} />
-            <Folder path={whereabouts(file)} />
+            <Folder path={file.whereabouts} />
           </span>
           <span class="ellipsis">
             {about.join(', ')}{#if file.created}, <span title={moment(file.created)}>
@@ -232,23 +232,6 @@
     gap: 4px;
     max-width: 55%;
   }
-  /* The name and the folder need the room more. A right click on the file has the rest too. */
-  @container (width < 620px) {
-    .title .wide {
-      display: none;
-    }
-  }
-  @container (width < 420px) {
-    .title .spare {
-      display: none;
-    }
-    .where {
-      max-width: 100%;
-    }
-    .title .position {
-      padding: 0 4px;
-    }
-  }
   .position {
     padding: 0 10px;
     white-space: nowrap;
@@ -260,6 +243,23 @@
     padding: 0 6px;
     color: var(--green);
     white-space: nowrap;
+  }
+  /* The name and the folder need the room more. A right click on the file has the rest too. */
+  @container (width < 620px) {
+    .wide {
+      display: none;
+    }
+  }
+  @container (width < 420px) {
+    .spare {
+      display: none;
+    }
+    .where {
+      max-width: 100%;
+    }
+    .position {
+      padding: 0 4px;
+    }
   }
   .layers {
     position: relative;

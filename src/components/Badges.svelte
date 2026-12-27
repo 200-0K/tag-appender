@@ -5,7 +5,7 @@
 
   /** `elsewhere` also names the folder of a file that is not in the opened one, where nothing else does. */
   const { file, elsewhere = false }: { file: Row; elsewhere?: boolean } = $props()
-  const folder = $derived(elsewhere && file.folder ? folderName(file.folder) : '')
+  const folder = $derived(elsewhere && folderName(file.folder))
 </script>
 
 {#if file.new}<span class="new" title="New"></span>{/if}
@@ -25,7 +25,6 @@
     color: var(--mute);
   }
   small {
-    min-width: 0;
     font-size: 11px;
   }
   .new {

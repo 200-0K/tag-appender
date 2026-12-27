@@ -47,7 +47,7 @@
             <span class="ellipsis" dir="auto">{file.name}</span>
             <Badges {file} elsewhere={!folders} />
           </span>
-          {#if folders}<small class="mute"><Folder path={file.folder} /></small>{/if}
+          {#if folders}<small><Folder path={file.folder} /></small>{/if}
         </button>
       {/snippet}
     </Files>
@@ -75,7 +75,6 @@
   small {
     padding: 0 2px;
     font-size: 11px;
-    text-align: left;
   }
   .picture {
     overflow: hidden;
