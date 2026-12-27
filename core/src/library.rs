@@ -226,6 +226,12 @@ impl Library {
         })
     }
 
+    /// The folder of a file as one would name it: from the opened one on, or all of it if the file was moved elsewhere.
+    pub fn whereabouts(&self, id: Id) -> Option<String> {
+        let dir = &self.dirs[self.entries.get(id as usize)?.dir as usize];
+        Some(from_opened(&self.root, dir).to_string_lossy().into_owned())
+    }
+
     pub fn path(&self, id: Id) -> Option<PathBuf> {
         let e = self.entries.get(id as usize)?;
         Some(self.dirs[e.dir as usize].join(name_from_bytes(self.name(e))))
@@ -656,9 +662,39 @@ pub fn stems_in(dir: &Path) -> io::Result<HashMap<u64, u32>> {
     Ok(stems)
 }
 
+fn from_opened<'a>(root: &Path, dir: &'a Path) -> &'a Path {
+    match root.parent() {
+        Some(above) if dir.starts_with(root) => dir.strip_prefix(above).unwrap_or(dir),
+        _ => dir,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_a_file_begins_with_the_opened_one() {
+        let shown = |root: &str, dir: &str| from_opened(Path::new(root), Path::new(dir)).to_str().unwrap().to_owned();
+        assert_eq!(shown("/home/me/旅行", "/home/me/旅行"), "旅行");
+        assert_eq!(shown("/home/me/旅行", "/home/me/旅行/京都 秋"), "旅行/京都 秋");
+        assert_eq!(shown("/صور", "/صور/العيد"), "صور/العيد");
+        // There is nothing above the root.
+        assert_eq!(shown("/", "/"), "/");
+        assert_eq!(shown("/", "/japan"), "/japan");
+        // Moved elsewhere, also when that begins with the same letters.
+        assert_eq!(shown("/home/me/Family", "/mnt/done"), "/mnt/done");
+        assert_eq!(shown("/home/me/Family", "/home/me/Family done"), "/home/me/Family done");
+        #[cfg(windows)]
+        {
+            assert_eq!(shown(r"D:\Pictures\Family", r"D:\Pictures\Family\Japan\Day 1"), r"Family\Japan\Day 1");
+            assert_eq!(shown(r"D:\", r"D:\"), r"D:\");
+            assert_eq!(shown(r"D:\", r"D:\Japan"), r"D:\Japan");
+            assert_eq!(shown(r"\\server\photos", r"\\server\photos\2024"), r"\\server\photos\2024");
+            assert_eq!(shown(r"\\server\photos\Family", r"\\server\photos\Family\2024"), r"Family\2024");
+            assert_eq!(shown(r"D:\Pictures\Family", r"E:\done"), r"E:\done");
+        }
+    }
 
     fn folder(files: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

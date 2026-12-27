@@ -5,6 +5,7 @@
   import Badges from './Badges.svelte'
   import Files from './Files.svelte'
   import FilterBar from './FilterBar.svelte'
+  import Folder from './Folder.svelte'
   import Icon from './Icon.svelte'
   import Thumbnail from './Thumbnail.svelte'
 
@@ -30,7 +31,7 @@
           <span class="picture"><Thumbnail {file} crop wait={hurried} /></span>
           <span class="text">
             <span class="ellipsis" dir="auto">{file.name}</span>
-            {#if file.folder}<small class="ellipsis mute">{file.folder}</small>{/if}
+            {#if file.folder}<small><Folder path={file.folder} /></small>{/if}
           </span>
         </button>
         <span class="badges"><Badges {file} /></span>
@@ -120,6 +121,7 @@
   }
   .text {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     flex: 1;
     min-width: 0;
   }

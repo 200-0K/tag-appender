@@ -7,6 +7,7 @@
   import { day, extension, moment, number, size } from '../lib/format'
   import { layers } from '../lib/layers.svelte'
   import Empty from './Empty.svelte'
+  import Folder from './Folder.svelte'
   import Icon from './Icon.svelte'
   import Layers from './Layers.svelte'
   import Crop from './preview/Crop.svelte'
@@ -60,7 +61,6 @@
   const about = $derived(
     file
       ? [
-          file.folder,
           extension(file.name).toUpperCase() || 'No type',
           dimensions && `${dimensions.width} × ${dimensions.height}`,
           app.page?.path === file.path && `page ${number(app.page.now)} of ${number(app.page.count)}`,
@@ -83,18 +83,24 @@
       </button>
       <div>
         <b class="ellipsis" dir="auto" title={file.path}>{file.name}</b>
-        <p class="ellipsis">
-          {about.join(', ')}{#if file.created}, <span title={moment(file.created)}>
-              created {day(file.created)}
-            </span>{/if}{#if file.modified}, <span title={moment(file.modified)}>
-              modified {day(file.modified)}
-            </span>{/if}
+        <p>
+          <span class="where" title={file.path}>
+            <Icon name="folder" size={13} />
+            <Folder path={file.whereabouts} />
+          </span>
+          <span class="ellipsis">
+            {about.join(', ')}{#if file.created}, <span title={moment(file.created)}>
+                created {day(file.created)}
+              </span>{/if}{#if file.modified}, <span title={moment(file.modified)}>
+                modified {day(file.modified)}
+              </span>{/if}
+          </span>
         </p>
       </div>
       {#if file.movedFrom}
-        <span class="moved" title="From {file.movedFrom}"><Icon name="moved" size={14} /> Moved</span>
-        <button class="text-button" onclick={() => app.returnFile(file)}>
-          <Icon name="back" /> Undo move
+        <span class="moved wide" title="From {file.movedFrom}"><Icon name="moved" size={14} /> Moved</span>
+        <button class="text-button" title="Undo move" onclick={() => app.returnFile(file)}>
+          <Icon name="back" /> <span class="wide">Undo move</span>
         </button>
       {/if}
       <span class="position numbers mute">
@@ -212,15 +218,19 @@
     display: block;
   }
   .title p {
+    display: flex;
+    gap: 12px;
     margin-top: 1px;
     color: var(--mute);
     font-size: 12px;
   }
-  /* The name needs the room more. A right click on the file has them too. */
-  @container (width < 420px) {
-    .spare {
-      display: none;
-    }
+  /* Always at the same place, and first, because it is what one looks for. */
+  .where {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 4px;
+    max-width: 55%;
   }
   .position {
     padding: 0 10px;
@@ -233,6 +243,23 @@
     padding: 0 6px;
     color: var(--green);
     white-space: nowrap;
+  }
+  /* The name and the folder need the room more. A right click on the file has the rest too. */
+  @container (width < 620px) {
+    .wide {
+      display: none;
+    }
+  }
+  @container (width < 420px) {
+    .spare {
+      display: none;
+    }
+    .where {
+      max-width: 100%;
+    }
+    .position {
+      padding: 0 4px;
+    }
   }
   .layers {
     position: relative;

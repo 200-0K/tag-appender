@@ -114,12 +114,38 @@
     bar = box.scrollTop
   }
 
-  // Keep the current file in sight when it changes or when the list is laid out anew.
+  const layout = $derived({ across, rowHeight, view })
+
+  /** Where the row of a file begins, and how far it is above and below what can be seen. */
+  function find(position: number, { across, rowHeight, view } = layout) {
+    const y = Math.floor(position / across) * rowHeight + PADDING
+    return { y, above: top - y, below: y + rowHeight - top - view }
+  }
+
+  // When the window or the tiles get another size, the same files stay in sight. If the current one is among them, that
+  // one above all.
+  let before: typeof layout | null = null
+  $effect(() => {
+    const was = before
+    before = layout
+    if (!was) return
+    untrack(() => {
+      const { position } = app.focus
+      const at = position === null ? null : find(position, was)
+      const share = rowHeight / across / (was.rowHeight / was.across)
+      scrollTo((top - PADDING) * share + PADDING)
+      if (at && at.above < was.rowHeight && at.below < was.rowHeight) reveal(position!)
+    })
+  })
+
+  // Keep the current file in sight when it changes.
   let shown = ''
   $effect(() => {
     const position = app.focus.position
-    const key = `${position} ${across} ${app.focus.file?.path}`
-    if (position === null || !view || key === shown) return
+    // While the folder is read again, the list is too short for it, and scrolls up by itself.
+    if (position === null || position >= count) return void (shown = '')
+    const key = `${position} ${app.focus.file?.path}`
+    if (!view || key === shown) return
     shown = key
     // The size may have been measured only just now. Until the page has the height that follows from it, it cannot
     // scroll that far.
@@ -127,8 +153,7 @@
   })
 
   function reveal(position: number) {
-    const y = Math.floor(position / across) * rowHeight + PADDING
-    const [above, below] = [top - y, y + rowHeight - top - view]
+    const { y, above, below } = find(position)
     if (above <= 0 && below <= 0) return
     if (Math.max(above, below) > view) scrollTo(y - (view - rowHeight) / 2)
     else scrollTo(above > 0 ? y - PADDING : y + rowHeight + PADDING - view)

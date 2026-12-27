@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from '../lib/app.svelte'
   import { below, type Place } from '../lib/menu'
+  import Folder from './Folder.svelte'
   import Icon from './Icon.svelte'
   import Status from './Status.svelte'
   import WorkspaceMenu from './WorkspaceMenu.svelte'
@@ -23,11 +24,11 @@
       <Icon name="down" size={13} />
     </button>
     <button
-      class="path ellipsis"
+      class="path"
       onclick={app.chooseFolder}
       title="{app.workspace.folder ?? ''}&#10;Click to choose another folder"
     >
-      {app.workspace.folder ?? 'Choose a folder'}
+      <Folder path={app.workspace.folder ?? 'Choose a folder'} />
     </button>
   </div>
 
@@ -94,12 +95,12 @@
   }
   .path {
     flex: 1 1 90px;
+    min-width: 0;
     max-width: max-content;
     height: 32px;
     padding: 0 6px;
     border-radius: var(--round);
     color: var(--mute);
-    direction: ltr;
   }
   .path:hover {
     color: var(--text);

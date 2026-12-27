@@ -86,7 +86,7 @@ export async function openApp({ files = {}, folder, data = {}, args, home, progr
   try {
     // A test machine can be busy with other things for a moment.
     await app.until(() => app.has('header'), 'the window', 20000)
-    if (typed && !(await app.text('header')).includes(root)) await app.openFolder(root)
+    if (typed && !(await app.shows(root))) await app.openFolder(root)
     await app.run(() => {
       window.errors = []
       addEventListener('error', (e) => window.errors.push(e.message))
@@ -468,7 +468,12 @@ class Driven {
     const field = await this.driver.findElement(By.css('[aria-label="Folder path"]'))
     await field.clear()
     await field.sendKeys(folder, Key.ENTER)
-    await this.waitForText(folder, 'header')
+    await this.until(() => this.shows(folder), folder)
+  }
+
+  /** Whether this folder is open. The path itself can be shortened. */
+  shows(folder) {
+    return this.run((folder) => document.querySelector('header .path').title.startsWith(folder), folder)
   }
 
   /** Turns moving on. The folder chooser belongs to the system, so this sets it the way the app does. */

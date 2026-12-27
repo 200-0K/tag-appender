@@ -23,6 +23,15 @@ export const moment = (millis: number) => new Date(millis).toLocaleString('en-GB
 
 export const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 
+/**
+ * The names in a path with what is between them, as [name, between, name, …]. First those above the folder, and then the
+ * folder itself, which begins with what is between them.
+ */
+export function folderParts(path: string): [above: string[], own: string[]] {
+  const [, above = '', own = path] = /^(.*[^\\/])([\\/][^\\/]+[\\/]*)$/s.exec(path) ?? []
+  return [above.split(/([\\/]+)/), own.split(/([\\/]+)/)]
+}
+
 export const extension = (name: string) => (/[^.]\.([^.]+)$/.exec(name)?.[1] ?? '').toLowerCase()
 
 export function clock(seconds: number): string {
