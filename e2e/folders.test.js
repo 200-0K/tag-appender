@@ -178,6 +178,8 @@ it('the grid stays where it is when the folder is read again', async () => {
       )
       return !!tile && tile.top >= list.top - 1 && tile.bottom <= list.bottom + 1
     })
+  /** Until everything has been drawn. For a moment, the nearest files that are known take the place of others. */
+  const rest = () => new Promise((done) => setTimeout(done, 500))
   const counts = (text) => app.until(async () => (await app.status()) === text, text)
   try {
     await app.waitForFile('1000.png')
@@ -194,51 +196,47 @@ it('the grid stays where it is when the folder is read again', async () => {
       await counts(text)
       await app.until(inSight, `the file among ${text}`)
       // It has to stay there.
-      await new Promise((done) => setTimeout(done, 500))
+      await rest()
       assert.ok(await inSight(), `the file among ${text}`)
     }
 
+    // Smaller than now, as far as the app allows it.
+    const { width, height } = await app.driver.manage().window().getRect()
+    const shrink = async (narrower, lower) => {
+      const to = { width: Math.max(880, width - narrower), height: Math.max(560, height - lower) }
+      await app.driver.manage().window().setRect(to)
+      await app.until(
+        () =>
+          app.run((to) => Math.abs(innerWidth - to.width) < 30 && Math.abs(innerHeight - to.height) < 30, to),
+        `a window of ${to.width} × ${to.height}`
+      )
+      await rest()
+    }
+
     // Also at the lower edge of a window that gets narrower and lower at once.
-    const rect = await app.driver.manage().window().getRect()
     await app.key(Key.DOWN)
     await app.key(Key.DOWN)
     await app.until(inSight, 'the file two rows below')
-    await app.driver
-      .manage()
-      .window()
-      .setRect({ width: rect.width - 300, height: rect.height - 250 })
-    await app.until(() => app.run((width) => innerWidth < width - 200, rect.width), 'the smaller window')
-    await app.until(inSight, 'the file in the smaller window')
-    await app.driver.manage().window().setRect({ width: rect.width, height: rect.height })
-    await app.until(() => app.run((width) => innerWidth > width - 100, rect.width), 'the large window')
+    await shrink(300, 250)
+    assert.ok(await inSight(), 'the file in the smaller window')
+    await shrink(0, 0)
 
     // Elsewhere in the list, a window of another size shows the same files too.
     const middle = () =>
       app.run(() => {
         const { left, top, width, height } = document.querySelector('.files').getBoundingClientRect()
-        return Number.parseInt(
-          document
-            .elementFromPoint(left + width / 2, top + height / 2)
-            ?.closest('.tile')
-            ?.title.split(/[\\/]/)
-            .at(-1)
-        )
+        const tile = document.elementFromPoint(left + width / 2, top + height / 2)?.closest('.tile')
+        return Number.parseInt(tile?.title.split(/[\\/]/).at(-1))
       })
-    await app.run(() => (document.querySelector('.files').scrollTop = 1500))
-    await app.until(async () => (await middle()) < 1100, 'other files')
-    const before = await middle()
-    const { width, height } = rect
     const columns = () =>
       app.run(() => getComputedStyle(document.querySelector('.window')).gridTemplateColumns.split(' ').length)
-    const usual = await columns()
+    await app.run(() => (document.querySelector('.files').scrollTop = 1500))
+    await rest()
+    const [before, usual] = [await middle(), await columns()]
+    assert.ok(before < 1100, `${before} is far from the current file`)
     for (const less of [60, 300, 0]) {
-      await app.driver
-        .manage()
-        .window()
-        .setRect({ width: width - less, height })
-      if (less !== 60)
-        await app.until(async () => (await columns()) === (less ? usual - 2 : usual), 'other columns')
-      await new Promise((done) => setTimeout(done, 500))
+      await shrink(less, 0)
+      assert.equal((await columns()) < usual, less > 0, `other columns with ${less} pixels less`)
       const now = await middle()
       assert.ok(
         Math.abs(now - before) < 20,

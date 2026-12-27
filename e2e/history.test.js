@@ -61,7 +61,9 @@ describe('the history', () => {
     await app.waitForFile('c.png')
     await viewed(1)
     assert.ok(await app.has('.row [title="Bookmarked"]'), 'the bookmark went along')
-    await app.clickText('Undo move')
+    // In a small window, it is only an arrow.
+    await app.until(() => app.has('.title [title="Undo move"]'), 'the way back')
+    await app.click('.title [title="Undo move"]')
     await app.until(() => app.files().includes('c.png'), 'the file to go back')
     await app.until(async () => !(await app.has('[title^="From "]')), 'the mark to go')
     await app.openFolder(path.join(app.home, 'files'))
