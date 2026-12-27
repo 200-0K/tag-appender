@@ -16,7 +16,7 @@
     app.openMenu(e, file)
   }
 
-  /** Without them, all files are in the same folder, apart from those that were moved. */
+  /** Without them, nearly all files are in the same folder. */
   const folders = $derived(app.workspace.subfolders)
 
   function click(e: MouseEvent, position: number) {
@@ -45,7 +45,7 @@
           <span class="picture"><Thumbnail {file} icon={28} wait={hurried} /></span>
           <span class="caption">
             <span class="ellipsis" dir="auto">{file.name}</span>
-            <Badges {file} to={!folders} />
+            <Badges {file} elsewhere={!folders} />
           </span>
           {#if folders}<small class="mute"><Folder path={file.folder} /></small>{/if}
         </button>
@@ -97,8 +97,9 @@
     color: var(--mute);
     font-size: 12px;
   }
+  /* What is beside it gives way first. */
   .caption > :first-child {
-    flex: 1;
+    flex: 1 0 45%;
     text-align: left;
   }
   .selected .caption,

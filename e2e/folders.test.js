@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, it } from 'node:test'
 import { Key, openApp, photograph } from './app.js'
-import { png } from './samples.js'
+import { png, psd } from './samples.js'
 
 /** To look at it on Windows, where it matters most. */
 const look = (name) => process.platform === 'win32' && photograph(name)
@@ -136,6 +136,43 @@ describe('the folder of a file', () => {
   })
 })
 
+it('the grid names another folder and leaves room for the file, also for a copy that was saved there', async () => {
+  const long = 'a picture with a long name of its own.psd'
+  const app = await openApp({ files: { [long]: psd(), 'b.png': png() } })
+  const tiles = () =>
+    app.run(() =>
+      [...document.querySelectorAll('.tile .caption')].map((caption) => ({
+        text: caption.innerText.trim().split(/\s*\n\s*/),
+        room: caption.firstElementChild.clientWidth / caption.clientWidth,
+        inside: caption.scrollWidth <= caption.clientWidth
+      }))
+    )
+  try {
+    const to = path.join(app.home, 'Finished holiday pictures of the whole family')
+    fs.mkdirSync(to)
+    await app.moveTo(to)
+    await app.waitForFile(long)
+    await app.addTags('sea')
+    await app.clickTag('sea')
+    await app.key(Key.ENTER)
+    await app.waitForFile('b.png')
+    await app.key(Key.LEFT)
+    await app.waitForFile(long)
+    await app.click('.stage .picture', { right: true })
+    await app.choose('Save as PNG')
+    await app.says('Saved')
+    await app.key('g')
+    await app.until(async () => (await tiles()).length === 3, 'the copy')
+    const found = await tiles()
+    const elsewhere = found.filter(({ text }) => text[1] === path.basename(to))
+    assert.deepEqual([elsewhere.length, found.find(({ text }) => text[0] === 'b.png').text.length], [2, 1])
+    for (const { text, room, inside } of found) assert.ok(room > 0.4 && inside, `${text}: ${room}`)
+    look('folder-elsewhere')
+  } finally {
+    await app.close()
+  }
+})
+
 it('the grid stays where it is when the folder is read again', async () => {
   const many = { 'sub/z.png': png() }
   for (let i = 0; i < 400; i++) many[`${1000 + i}.png`] = png()
@@ -166,6 +203,20 @@ it('the grid stays where it is when the folder is read again', async () => {
       await new Promise((done) => setTimeout(done, 500))
       assert.ok(await inSight(), `the file among ${text}`)
     }
+
+    // Also at the lower edge of a window that gets narrower and lower at once.
+    const rect = await app.driver.manage().window().getRect()
+    await app.key(Key.DOWN)
+    await app.key(Key.DOWN)
+    await app.until(inSight, 'the file two rows below')
+    await app.driver
+      .manage()
+      .window()
+      .setRect({ width: rect.width - 300, height: rect.height - 250 })
+    await app.until(() => app.run((width) => innerWidth < width - 200, rect.width), 'the smaller window')
+    await app.until(inSight, 'the file in the smaller window')
+    await app.driver.manage().window().setRect({ width: rect.width, height: rect.height })
+    await app.until(() => app.run((width) => innerWidth > width - 100, rect.width), 'the large window')
 
     // Elsewhere in the list, a window of another size shows the same files too.
     const middle = () =>
