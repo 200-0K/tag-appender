@@ -104,15 +104,26 @@ describe('the folder of a file', () => {
       await app.key(Key.LEFT)
       await app.waitForFile('a.png')
       assert.equal((await folder(app, '.title .where')).text, to)
+      await app.key('g')
+      const tiles = () =>
+        app.run(() =>
+          [...document.querySelectorAll('.tile')].map((t) => t.innerText.trim().split(/\s*\n\s*/))
+        )
+      await app.until(async () => (await tiles()).length === 2, 'the grid')
+      assert.deepEqual(await tiles(), [['a.png', 'done 完了'], ['b.png']])
+      await app.key('g')
+      await app.waitForFile('a.png')
 
-      await app.driver.manage().window().setRect({ width: 880, height: 560 })
-      await app.until(() => app.run(() => innerWidth < 960), 'the small window')
-      const { own, whole } = await folder(app, '.title .where')
-      assert.deepEqual([own, whole], ['done 完了', true])
-      const name = () =>
-        app.run(() => ['scrollWidth', 'clientWidth'].map((w) => document.querySelector('.title b')[w]))
-      const [needs, has] = await name()
-      assert.ok(needs <= has, 'the name is there')
+      for (const width of [1200, 1100, 1000, 880]) {
+        await app.driver.manage().window().setRect({ width, height: 560 })
+        await app.until(() => app.run((width) => innerWidth <= width, width), `a window of ${width}`)
+        const { own, whole } = await folder(app, '.title .where')
+        assert.deepEqual([own, whole], ['done 完了', true], `the folder in a window of ${width}`)
+        const [needs, has] = await app.run(() =>
+          ['scrollWidth', 'clientWidth'].map((w) => document.querySelector('.title b')[w])
+        )
+        assert.ok(needs <= has, `the name in a window of ${width}`)
+      }
       look('folder-small')
       await app.click('.title [title="Undo move"]')
       await app.until(
@@ -154,6 +165,40 @@ it('the grid stays where it is when the folder is read again', async () => {
       // It has to stay there.
       await new Promise((done) => setTimeout(done, 500))
       assert.ok(await inSight(), `the file among ${text}`)
+    }
+
+    // Elsewhere in the list, a window of another size shows the same files too.
+    const middle = () =>
+      app.run(() => {
+        const { left, top, width, height } = document.querySelector('.files').getBoundingClientRect()
+        return Number.parseInt(
+          document
+            .elementFromPoint(left + width / 2, top + height / 2)
+            ?.closest('.tile')
+            ?.title.split(/[\\/]/)
+            .at(-1)
+        )
+      })
+    await app.run(() => (document.querySelector('.files').scrollTop = 1500))
+    await app.until(async () => (await middle()) < 1100, 'other files')
+    const before = await middle()
+    const { width, height } = await app.driver.manage().window().getRect()
+    const columns = () =>
+      app.run(() => getComputedStyle(document.querySelector('.window')).gridTemplateColumns.split(' ').length)
+    const usual = await columns()
+    for (const less of [60, 300, 0]) {
+      await app.driver
+        .manage()
+        .window()
+        .setRect({ width: width - less, height })
+      if (less !== 60)
+        await app.until(async () => (await columns()) === (less ? usual - 2 : usual), 'other columns')
+      await new Promise((done) => setTimeout(done, 500))
+      const now = await middle()
+      assert.ok(
+        Math.abs(now - before) < 20,
+        `${before} was in the middle, and ${now} with ${less} pixels less`
+      )
     }
   } finally {
     await app.close()

@@ -114,22 +114,34 @@
     bar = box.scrollTop
   }
 
-  // When the tiles get another size, the same files stay in sight.
-  const share = $derived(rowHeight / across)
-  let before = 0
+  /** Where the row of a file begins, and how far that is above and below what can be seen. */
+  function find(position: number, { across, rowHeight }: { across: number; rowHeight: number }) {
+    const y = Math.floor(position / across) * rowHeight + PADDING
+    return { y, above: top - y, below: y + rowHeight - top - view }
+  }
+
+  // When the tiles get another size, the same files stay in sight. If the current one is among them, that one above all.
+  let before: { across: number; rowHeight: number } | null = null
   $effect(() => {
-    const by = share / (before || share)
-    before = share
-    if (by !== 1) untrack(() => scrollTo((top - PADDING) * by + PADDING))
+    const [was, now] = [before, { across, rowHeight }]
+    before = now
+    if (!was || (was.across === across && was.rowHeight === rowHeight)) return
+    untrack(() => {
+      const { position } = app.focus
+      const at = position === null ? null : find(position, was)
+      const share = rowHeight / across / (was.rowHeight / was.across)
+      scrollTo((top - PADDING) * share + PADDING)
+      if (at && at.above < was.rowHeight && at.below < was.rowHeight) reveal(position!)
+    })
   })
 
-  // Keep the current file in sight when it changes or when the list is laid out anew.
+  // Keep the current file in sight when it changes.
   let shown = ''
   $effect(() => {
     const position = app.focus.position
     // While the folder is read again, the list is too short for it, and scrolls up by itself.
     if (position === null || position >= count) return void (shown = '')
-    const key = `${position} ${across} ${app.focus.file?.path}`
+    const key = `${position} ${app.focus.file?.path}`
     if (!view || key === shown) return
     shown = key
     // The size may have been measured only just now. Until the page has the height that follows from it, it cannot
@@ -138,8 +150,7 @@
   })
 
   function reveal(position: number) {
-    const y = Math.floor(position / across) * rowHeight + PADDING
-    const [above, below] = [top - y, y + rowHeight - top - view]
+    const { y, above, below } = find(position, { across, rowHeight })
     if (above <= 0 && below <= 0) return
     if (Math.max(above, below) > view) scrollTo(y - (view - rowHeight) / 2)
     else scrollTo(above > 0 ? y - PADDING : y + rowHeight + PADDING - view)

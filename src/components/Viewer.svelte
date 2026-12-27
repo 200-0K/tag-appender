@@ -98,9 +98,9 @@
         </p>
       </div>
       {#if file.movedFrom}
-        <span class="moved spare" title="From {file.movedFrom}"><Icon name="moved" size={14} /> Moved</span>
+        <span class="moved wide" title="From {file.movedFrom}"><Icon name="moved" size={14} /> Moved</span>
         <button class="text-button" title="Undo move" onclick={() => app.returnFile(file)}>
-          <Icon name="back" /> <span class="spare">Undo move</span>
+          <Icon name="back" /> <span class="wide">Undo move</span>
         </button>
       {/if}
       <span class="position numbers mute">
@@ -233,6 +233,11 @@
     max-width: 55%;
   }
   /* The name and the folder need the room more. A right click on the file has the rest too. */
+  @container (width < 620px) {
+    .title .wide {
+      display: none;
+    }
+  }
   @container (width < 420px) {
     .title .spare {
       display: none;
