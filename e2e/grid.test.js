@@ -173,6 +173,7 @@ describe('a long list', () => {
         const items = () => [...box.querySelectorAll(item)].map((e) => [e, e.getBoundingClientRect()])
         let worst = 0
         let frames = 0
+        const began = performance.now()
         const tick = () => {
           const places = items().map(([, place]) => place)
           const empty =
@@ -190,8 +191,16 @@ describe('a long list', () => {
               const took = Math.round(performance.now() - stopped)
               // The grid has several files in a line, so this is only known for the list.
               const isRight = item !== '.row' || Math.abs(first - box.scrollTop / 44) <= 1
-              if (isRight || took > 5000) done({ worst, first, at: box.scrollTop, isRight, took })
-              else requestAnimationFrame(look)
+              if (isRight || took > 5000) {
+                const slow = performance
+                  .getEntriesByType('resource')
+                  .filter((e) => e.duration > 50 && e.responseEnd > began - 1000)
+                  .map(
+                    (e) =>
+                      `${e.name.split('/').pop()} ${[e.startTime, e.responseEnd].map((t) => Math.round(t - stopped))}`
+                  )
+                done({ worst, first, at: box.scrollTop, isRight, took, slow })
+              } else requestAnimationFrame(look)
             }
             look()
           }
@@ -267,11 +276,14 @@ describe('a long list', () => {
 
   it('is never empty while it is scrolled fast, down and up, and ends at the right files', async (test) => {
     for (const by of [300, 1500, 9000, -9000, 9000, -700]) {
-      const { worst, first, at, isRight, took } = await scroll(by, '.row')
+      const { worst, first, at, isRight, took, slow } = await scroll(by, '.row')
       assert.ok(worst <= 8, `${worst} pixels were empty with ${by} in each frame`)
       assert.ok(isRight, `${first} is still not the file at ${at} after ${took} ms`)
       // Usually it takes a few milliseconds. A busy test machine can stand still for a moment.
-      if (took > 100) test.diagnostic(`The files came ${took} ms after scrolling by ${by} in each frame`)
+      if (took > 100)
+        test.diagnostic(
+          `The files came ${took} ms after scrolling by ${by}. Slow answers: ${slow.join('; ')}`
+        )
     }
   })
 
