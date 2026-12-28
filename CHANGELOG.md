@@ -6,6 +6,7 @@
 - **Home and End** go to the first and the last file.
 - Tag, Move and the changes of tags in many files always apply to the files you see, also when you press at the very moment a big folder is still being read. Before, it could be another file in rare cases.
 - **Quick presses count in the order you make them**, also when a file is still being tagged. Leaving the grid no longer swallows the next key.
+- **Undo works as soon as you can read the message.** Pressed at the very moment something was cancelled, it could do nothing.
 - You can go on looking at files while many are tagged, searched or sorted. The app no longer stops for up to a second then.
 - Two files whose names look the same, because they are not valid text, are told apart.
 - When a file is only moved and its tags stay as they are, the line at the top says "Moved" instead of "Tagged".

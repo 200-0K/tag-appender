@@ -280,7 +280,9 @@ class Driven {
   }
 
   says(text) {
-    return this.until(async () => (await this.status()).includes(text), `the status "${text}"`)
+    // "Undone: Tagged a.png" does not say that it is tagged.
+    const says = (status) => status.includes(text) && status.includes('Undone') === text.startsWith('Undone')
+    return this.until(async () => says(await this.status()), `the status "${text}"`)
   }
 
   /** The entries of the menu, each with its key. */

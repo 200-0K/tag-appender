@@ -253,6 +253,35 @@ describe('undo', () => {
     assert.equal(app.read('a.txt'), 'sea')
   })
 
+  it('as soon as it says that nothing was changed, it takes back what was before', async () => {
+    // Every answer takes long, so that something may be left to do after the message.
+    await app.run(() => {
+      window.quick = window.fetch
+      window.fetch = async (...request) => {
+        const answer = await window.quick(...request)
+        await new Promise((done) => setTimeout(done, 300))
+        return answer
+      }
+    })
+    await app.clickText('Auto tag')
+    await app.says('Auto tagging a.png')
+    await app.run(() => {
+      const told = new MutationObserver(() => {
+        if (!document.querySelector('.status').innerText.includes('Cancelled, nothing was changed')) return
+        told.disconnect()
+        // The next press there can be.
+        setTimeout(() => document.querySelector('.status .undo').click())
+      })
+      told.observe(document.querySelector('.status'), { subtree: true, childList: true, characterData: true })
+      document.querySelector('.status .action').click()
+    })
+    await app.says('Undone: Tagged a.png')
+    assert.deepEqual(app.files(), ['a.png'])
+    await app.run(() => (window.fetch = window.quick))
+    await app.click('#tag')
+    await app.says('Tagged a.png')
+  })
+
   it('takes back the last change while something is copied', async () => {
     await app.run(() => {
       const copy = { key: 'c', code: 'KeyC', ctrlKey: true, bubbles: true, cancelable: true }
