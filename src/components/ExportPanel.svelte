@@ -20,7 +20,7 @@
     type Video
   } from '../lib/exporting'
   import { exporting } from '../lib/exporting.svelte'
-  import { number, plural } from '../lib/format'
+  import { inWords, number, plural } from '../lib/format'
   import { keyName } from '../lib/keys'
   import { readPages, writePages } from '../lib/pages'
   import { isPlayed } from '../lib/saving'
@@ -342,7 +342,7 @@
     {:else if exporting.layers.note}
       <p class="note inexact">
         <Icon name="warning" size={15} />
-        <span>Not exact: {exporting.layers.note[0]!.toLowerCase()}{exporting.layers.note.slice(1)}</span>
+        <span>Not exact: {inWords(exporting.layers.note)}</span>
       </p>
     {:else if exporting.layers.drawn || (exporting.layers.known && file && !exporting.isDocument)}
       <p class="note">

@@ -160,7 +160,7 @@ describe('tagging one file at a time', () => {
     }
     await some('Untagged')
     await app.until(async () => (await rows()).length === 6, 'the untagged files')
-    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.click('.row')
     await app.waitForFile('c.png')
     // The tags from before are still on, so this one takes them off.
     await app.clickTag('park')
@@ -195,7 +195,7 @@ describe('tagging one file at a time', () => {
     }
     await untagged()
     await app.until(async () => (await rows()) === 4, 'the untagged files')
-    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.click('.row')
     await app.clickTag('cat')
     await app.key(Key.ENTER)
     await app.says('Tagged')
@@ -212,7 +212,7 @@ describe('tagging one file at a time', () => {
   })
 
   it('goes to what the filter finds, however fast the next key is', async () => {
-    await app.clickOn(await app.run(() => document.querySelector('.row')))
+    await app.click('.row')
     await app.clickTag('cat')
     await app.run(() => {
       const field = document.querySelector('#filter')

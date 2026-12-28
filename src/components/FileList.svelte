@@ -1,6 +1,6 @@
 <!-- The narrow list beside a single file. -->
 <script lang="ts">
-  import type { Row } from '../lib/api'
+  import { known, type Row } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { plural } from '../lib/format'
   import Badges from './Badges.svelte'
@@ -10,10 +10,10 @@
   import Icon from './Icon.svelte'
   import Thumbnail from './Thumbnail.svelte'
 
-  function click(e: MouseEvent, { path }: Row, position: number) {
-    if (!e.ctrlKey && !e.metaKey && !e.shiftKey) return app.go({ to: 'at', position, path })
+  function click(e: MouseEvent, file: Row) {
+    if (!e.ctrlKey && !e.metaKey && !e.shiftKey) return app.go({ to: 'at', ...known(file) })
     // Selecting several files is what the grid is for.
-    app.go({ to: e.shiftKey ? 'range' : 'toggle', position, path })
+    app.go({ to: e.shiftKey ? 'range' : 'toggle', ...known(file) })
     app.showGrid(true)
   }
 </script>
@@ -28,12 +28,7 @@
         class={['row', { current, seen: file.seen && !current }]}
         oncontextmenu={(e) => app.openMenu(e, file)}
       >
-        <button
-          role="option"
-          aria-selected={current}
-          title={file.path}
-          onclick={(e) => click(e, file, position)}
-        >
+        <button role="option" aria-selected={current} title={file.path} onclick={(e) => click(e, file)}>
           <span class="picture"><Thumbnail {file} crop wait={hurried} /></span>
           <span class="text">
             <span class="ellipsis" dir="auto">{file.name}</span>

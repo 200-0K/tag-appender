@@ -39,15 +39,19 @@ use mark::*;
 const TAG_FILE: u8 = 64;
 const EMPTY: u8 = 128;
 
+/// In place of `details_at`, when they were not read yet.
+const UNREAD: u32 = u32::MAX;
+
 #[derive(Clone)]
 struct Entry {
     stem: u64,
     name_at: u32,
     dir: u32,
+    /// Apart from the entries, because these are gone through all the time.
+    details_at: u32,
     name_len: u16,
     kind: Kind,
     flags: u8,
-    details: Details,
 }
 
 #[derive(Default, Clone)]
@@ -59,6 +63,7 @@ pub struct Library {
     dirs: Vec<PathBuf>,
     dir_ids: HashMap<PathBuf, u32>,
     names: Vec<u8>,
+    details: Vec<Details>,
     entries: Vec<Entry>,
     order: Order,
     /// Ids ordered by folder and stem, to find files that share a tag file.
@@ -204,9 +209,18 @@ impl Library {
         }
     }
 
-    /// Where a file is in the view, or where it would be if the filter did not hide it.
-    pub fn view_place(&self, id: Id) -> usize {
-        self.view.as_ref().map_or(id as usize, |ids| ids.partition_point(|other| *other < id))
+    /// Whether the filter lets this file through.
+    pub fn shows(&self, id: Id) -> bool {
+        self.view_position(id).is_some()
+    }
+
+    /// The file this many steps further in the view, or the last one there is on the way.
+    pub fn step(&self, from: Id, by: isize) -> Option<Id> {
+        let place = self.view.as_ref().map_or(from as usize, |ids| ids.partition_point(|id| *id < from));
+        // If the filter hides the file, the one in its place already is the next one.
+        let is_next = by > 0 && self.view_id(place) != Some(from);
+        let to = place.saturating_add_signed(by - isize::from(is_next));
+        self.view_id(to.min(self.view_len().saturating_sub(1)))
     }
 
     pub fn rows(&self, start: usize, count: usize) -> Vec<Row> {
@@ -252,7 +266,8 @@ impl Library {
         self.sharing(path).into_iter().find(|id| self.name(&self.entries[*id as usize]) == name)
     }
 
-    /// Every listed file that would use the same tag file as `path`, including `path` itself.
+    /// Every listed file that would use the same tag file as `path`, including `path` itself. They go by name, however
+    /// the list is sorted.
     pub fn sharing(&self, path: &Path) -> Vec<Id> {
         let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { return vec![] };
         match self.dir_ids.get(parent) {
@@ -278,7 +293,8 @@ impl Library {
         let key = (dir, stem);
         let from = self.by_stem.partition_point(|id| self.stem_of(*id) < key);
         let mut ids: Vec<Id> = self.by_stem[from..].iter().take_while(|id| self.stem_of(**id) == key).copied().collect();
-        ids.sort_unstable();
+        let name = |id: &Id| self.name(&self.entries[*id as usize]);
+        ids.sort_by(|a, b| natural(name(a), name(b)));
         ids
     }
 
@@ -317,7 +333,7 @@ impl Library {
             return vec![];
         }
         let missing: Vec<Id> =
-            (0..self.entries.len() as Id).into_par_iter().filter(|id| !self.entries[*id as usize].details.is_known()).collect();
+            (0..self.entries.len() as Id).into_par_iter().filter(|id| self.entries[*id as usize].details_at == UNREAD).collect();
         let done = AtomicUsize::new(0);
         let read = |id: &Id| {
             if cancel.load(Relaxed) {
@@ -331,7 +347,10 @@ impl Library {
     }
 
     pub fn learn(&mut self, details: &[(Id, Details)]) {
-        details.iter().for_each(|(id, details)| self.entries[*id as usize].details = *details);
+        for (id, about) in details {
+            self.entries[*id as usize].details_at = self.details.len() as u32;
+            self.details.push(*about);
+        }
     }
 
     /// Which file comes first in this order, which second, and so on. Those that are equal go by folder and name.
@@ -354,9 +373,11 @@ impl Library {
         let mut rank = vec![0; folders.len()];
         folders.iter().zip(0..).for_each(|((.., at), nth)| rank[*at] = nth);
 
+        let unknown = Details::default();
         let place = |(e, id): (&Entry, Id)| {
-            let Entry { name_at, name_len, dir, details, .. } = e;
-            Place { key: order.key(details), folder: rank[*dir as usize], id, name_at: *name_at, name_len: *name_len }
+            let Entry { name_at, name_len, dir, details_at, .. } = e;
+            let key = order.key(self.details.get(*details_at as usize).unwrap_or(&unknown));
+            Place { key, folder: rank[*dir as usize], id, name_at: *name_at, name_len: *name_len }
         };
         let mut places: Vec<Place> = self.entries.par_iter().zip(0..self.entries.len() as Id).map(place).collect();
         let name = |p: &Place| &self.names[p.name_at as usize..][..p.name_len as usize];
@@ -369,8 +390,7 @@ impl Library {
 
     /// Puts the files where `sorted` says. What was in the view stays there.
     pub fn arrange(&mut self, order: Order, sorted: &[Id]) -> Shift {
-        self.order = order;
-        self.entries = sorted.par_iter().map(|id| self.entries[*id as usize].clone()).collect();
+        self.put(order, sorted);
         let mut places = vec![0; sorted.len()];
         sorted.iter().zip(0..).for_each(|(id, place)| places[*id as usize] = place);
         let shift = Shift::Sorted(places);
@@ -381,10 +401,19 @@ impl Library {
         shift
     }
 
-    /// Does all of it at once.
-    pub fn sort(&mut self, order: Order, cancel: &AtomicBool) {
+    fn put(&mut self, order: Order, sorted: &[Id]) {
+        self.order = order;
+        self.entries = sorted.par_iter().map(|id| self.entries[*id as usize].clone()).collect();
+    }
+
+    fn prepare(&mut self, order: Order, cancel: &AtomicBool) {
         self.learn(&self.read_details(order, cancel, |_, _| ()));
-        self.arrange(order, &self.sorted(order));
+    }
+
+    /// Does all of it at once.
+    pub fn sort(&mut self, order: Order, cancel: &AtomicBool) -> Shift {
+        self.prepare(order, cancel);
+        self.arrange(order, &self.sorted(order))
     }
 
     /// Records files that now have another path. They keep their place in the list.
@@ -393,7 +422,7 @@ impl Library {
             if (*id as usize) < self.entries.len() {
                 let entry = self.entry(path);
                 let e = &mut self.entries[*id as usize];
-                *e = Entry { flags: e.flags, details: e.details, ..entry };
+                *e = Entry { flags: e.flags, details_at: e.details_at, ..entry };
             }
         }
         if !changes.is_empty() {
@@ -469,7 +498,7 @@ impl Library {
         let name_at = self.names.len() as u32;
         self.names.extend_from_slice(name);
         let kind = formats::of(split_name(name).1).kind;
-        Entry { stem: stem_key(name), name_at, dir, name_len: name.len() as u16, kind, flags: 0, details: Details::default() }
+        Entry { stem: stem_key(name), name_at, dir, name_len: name.len() as u16, kind, flags: 0, details_at: UNREAD }
     }
 
     fn dir_id(&mut self, dir: &Path) -> u32 {
@@ -487,9 +516,11 @@ impl Library {
     }
 
     fn index_stems(&mut self) {
-        let mut ids: Vec<Id> = (0..self.entries.len() as Id).collect();
-        ids.par_sort_unstable_by_key(|id| self.stem_of(*id));
-        self.by_stem = ids;
+        // With what they are sorted by beside them, because looking that up each time takes several times as long.
+        let ids = 0..self.entries.len() as Id;
+        let mut keyed: Vec<_> = self.entries.par_iter().zip(ids).map(|(e, id)| (e.dir, id, e.stem)).collect();
+        keyed.par_sort_unstable_by_key(|(dir, _, stem)| (*dir, *stem));
+        self.by_stem = keyed.par_iter().map(|(_, id, _)| *id).collect();
     }
 
     /// Sorting everything again would take far longer.
@@ -531,7 +562,7 @@ impl Library {
             self.entries.retain(|e| e.flags & TAG_FILE == 0 || !owned.contains(&(e.dir, e.stem)));
         }
 
-        self.arrange(order, &self.sorted(order));
+        self.put(order, &self.sorted(order));
         self.index_stems();
         self
     }
@@ -574,7 +605,7 @@ fn contains(name: &[u8], folded: &str) -> bool {
 }
 
 /// Orders `img2` before `img10`, ignoring ASCII case, with a stable result for equal-looking names.
-pub fn natural(a: &[u8], b: &[u8]) -> Ordering {
+fn natural(a: &[u8], b: &[u8]) -> Ordering {
     let (mut i, mut j) = (0, 0);
     while i < a.len() && j < b.len() {
         let order = if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
@@ -600,8 +631,9 @@ pub fn natural(a: &[u8], b: &[u8]) -> Ordering {
 struct Chunk {
     dir: PathBuf,
     names: Vec<u8>,
-    /// Name length, flags, and what is known already.
-    files: Vec<(u16, u8, Details)>,
+    /// Name length, flags, and where the details are, if they are known already.
+    files: Vec<(u16, u8, u32)>,
+    details: Vec<Details>,
 }
 
 enum Found {
@@ -613,6 +645,7 @@ enum Found {
 ///
 /// `publish` gets the first files within milliseconds, then again each time the number of files
 /// has quadrupled, and finally the complete library. That keeps the total sorting work small.
+/// In any order but the usual one, nothing is published in the first second, unless that is everything.
 /// `order` is asked each time, because it can change meanwhile.
 pub fn scan(
     root: &Path,
@@ -655,7 +688,6 @@ pub fn scan(
 
         let mut report = ScanReport::default();
         let (mut next, started) = (FIRST, Instant::now());
-        let prepare = |library: &mut Library, order| library.learn(&library.read_details(order, cancel, |_, _| ()));
         for item in found {
             match item {
                 Found::Unreadable(dir, e) => report.unreadable.push(format!("{}: {e}", dir.display())),
@@ -666,11 +698,15 @@ pub fn scan(
                     if library.names.len() > u32::MAX as usize {
                         return Err(io::Error::other("this folder holds more files than can be listed"));
                     }
-                    for (len, flags, details) in chunk.files {
+                    let known = library.details.len() as u32;
+                    library.details.extend(chunk.details);
+                    for (len, flags, details_at) in chunk.files {
                         let name = &library.names[at..][..len as usize];
                         let kind = formats::of(split_name(name).1).kind;
                         let stem = stem_key(name);
-                        library.entries.push(Entry { stem, name_at: at as u32, dir, name_len: len, kind, flags, details });
+                        let details_at = if details_at == UNREAD { UNREAD } else { known + details_at };
+                        let name_at = at as u32;
+                        library.entries.push(Entry { stem, name_at, dir, details_at, name_len: len, kind, flags });
                         at += len as usize;
                     }
                 }
@@ -683,7 +719,7 @@ pub fn scan(
                     continue;
                 }
                 next = library.entries.len() * 4;
-                prepare(&mut library, order);
+                library.prepare(order, cancel);
                 publish(library.clone().finish(order), false);
             }
         }
@@ -691,7 +727,7 @@ pub fn scan(
         if !report.cancelled {
             library.complete = true;
             let order = order();
-            prepare(&mut library, order);
+            library.prepare(order, cancel);
             publish(library.finish(order), true);
         }
         Ok(report)
@@ -709,7 +745,7 @@ fn read_dir(
         Ok(items) => items,
         Err(e) => return send.send(Found::Unreadable(dir.to_owned(), e)),
     };
-    let empty = || Chunk { dir: dir.to_owned(), names: vec![], files: vec![] };
+    let empty = || Chunk { dir: dir.to_owned(), names: vec![], files: vec![], details: vec![] };
     let (mut chunk, mut size) = (empty(), 500);
     for item in items {
         if cancel.load(Relaxed) {
@@ -734,9 +770,11 @@ fn read_dir(
         let is_empty = about.as_ref().is_some_and(|a| a.len() == 0);
         let flags = if is_text { TAG_FILE | if is_empty { EMPTY } else { 0 } } else { 0 };
         // This is about the link, not about the file it leads to.
-        let details = about.filter(|_| !kind.is_symlink()).map_or(Details::default(), |a| Details::of(&a));
+        let details = about.filter(|_| !kind.is_symlink()).map(|a| Details::of(&a));
+        let details_at = if details.is_some() { chunk.details.len() as u32 } else { UNREAD };
+        chunk.details.extend(details);
         chunk.names.extend_from_slice(bytes);
-        chunk.files.push((bytes.len() as u16, flags, details));
+        chunk.files.push((bytes.len() as u16, flags, details_at));
         if chunk.files.len() == size {
             send.send(Found::Files(std::mem::replace(&mut chunk, empty())))?;
             size = 8192;
@@ -768,7 +806,6 @@ fn from_opened<'a>(root: &Path, dir: &'a Path) -> &'a Path {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::SystemTime;
 
     #[test]
     fn the_folder_of_a_file_begins_with_the_opened_one() {
@@ -881,8 +918,7 @@ mod tests {
     /// Days since 1970, and the size.
     fn dated(dir: &Path, name: &str, days: i64, size: usize) {
         fs::write(dir.join(name), vec![b'a'; size]).unwrap();
-        let far = Duration::from_secs(days.unsigned_abs() * 86400);
-        let time = if days < 0 { SystemTime::UNIX_EPOCH - far } else { SystemTime::UNIX_EPOCH + far };
+        let time = crate::order::at(days * 86400);
         fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(time).unwrap();
     }
 
@@ -969,15 +1005,20 @@ mod tests {
         dated(dir.path(), "2 copy.jpg", 99, 1);
 
         let newest = by(By::Modified, false);
-        l.learn(&l.read_details(newest, &CANCEL, |_, _| ()));
-        let shift = l.arrange(newest, &l.sorted(newest));
+        let shift = l.sort(newest, &CANCEL);
         assert_eq!(names(&l), ["2 copy.jpg", "6.jpg", "5.jpg", "2.jpg", "1.jpg"]);
         assert_eq!(shift.now(0), l.find(&dir.path().join("1.jpg")));
         let marked = |mark| l.marked(mark).into_iter().map(|id| l.row(id).unwrap().name).collect::<Vec<_>>();
         assert_eq!((marked(SELECTED), marked(NEW)), (vec!["5.jpg".into(), "2.jpg".into()], vec!["2 copy.jpg".to_string()]));
-        // Hidden ones still have their place, which is before the next one that is shown.
-        let hidden = l.find(&dir.path().join("4.jpg")).unwrap();
-        assert_eq!((l.view_position(hidden), l.view_place(hidden)), (None, 3));
+        // From one that is hidden, it goes on where it would be.
+        let id = |name: &str| l.find(&dir.path().join(name));
+        let (hidden, shown) = (id("4.jpg").unwrap(), id("5.jpg").unwrap());
+        assert_eq!((l.shows(hidden), l.shows(shown)), (false, true));
+        assert_eq!(
+            [1, 2, 9, -1, -9].map(|by| l.step(hidden, by)),
+            ["2", "1", "1", "5", "2 copy"].map(|n| id(&format!("{n}.jpg")))
+        );
+        assert_eq!([1, 9, 0, -1].map(|by| l.step(shown, by)), ["2", "1", "5", "6"].map(|n| id(&format!("{n}.jpg"))));
 
         // The files of a filter are the same ones as before.
         l.set_filter(Filter { tagged: None, ..l.filter.clone() });

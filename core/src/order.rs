@@ -63,10 +63,6 @@ impl Details {
         let key = |time: io::Result<SystemTime>| time.ok().and_then(micros).map_or(UNKNOWN, sortable);
         Details { size: file.len().min(UNKNOWN - 1), modified: key(file.modified()), created: key(file.created()) }
     }
-
-    pub fn is_known(&self) -> bool {
-        self.size != UNKNOWN
-    }
 }
 
 /// Microseconds since 1970, or before it. `None` if the time is not known, or so far away that it cannot be real.
@@ -81,16 +77,21 @@ pub fn micros(time: SystemTime) -> Option<i64> {
 }
 
 #[cfg(test)]
+pub(crate) fn at(seconds: i64) -> SystemTime {
+    let far = std::time::Duration::from_secs(seconds.unsigned_abs());
+    if seconds < 0 {
+        UNIX_EPOCH - far
+    } else {
+        UNIX_EPOCH + far
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn times_are_known_or_not() {
-        let at = |seconds: i64| match u64::try_from(seconds) {
-            Ok(after) => UNIX_EPOCH + Duration::from_secs(after),
-            Err(_) => UNIX_EPOCH - Duration::from_secs(seconds.unsigned_abs()),
-        };
         assert_eq!(micros(at(0)), Some(0));
         assert_eq!(micros(at(-1)), Some(-1_000_000));
         // Zero on Windows. A second later is a real date.
@@ -111,7 +112,6 @@ mod tests {
                 assert!(small.max(large) < order.key(&Details::default()));
             }
         }
-        assert!(!Details::default().is_known());
     }
 
     #[test]

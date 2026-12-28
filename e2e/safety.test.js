@@ -106,7 +106,7 @@ describe('files are safe', () => {
       await app.waitForText('These files need their own names', 'dialog')
       await app.key(Key.ENTER)
       await app.until(() => app.read('cat (1).txt') === 'funny,pet', 'the new names')
-      assert.equal(app.read('cat (2).txt'), 'pet')
+      await app.until(() => app.read('cat (2).txt') === 'pet', 'the tags of the other file')
       assert.equal(app.read('cat.txt'), null)
       await app.waitForFile('cat (2).png')
       await app.key(Key.CONTROL, 'z')

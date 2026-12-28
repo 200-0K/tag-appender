@@ -566,8 +566,8 @@ impl Store {
 
     /// Marks the bookmarked, viewed and moved files in a list.
     pub fn mark(&self, library: &mut Library) -> Result<()> {
+        library.clear(mark::BOOKMARKED | mark::SEEN | mark::MOVED);
         for (table, mark) in [("bookmark", mark::BOOKMARKED), ("viewed", mark::SEEN), ("moved", mark::MOVED)] {
-            library.clear(mark);
             for folder in library.folders() {
                 let paths = self.inside(&folder, table)?;
                 let ids: Vec<_> = paths.par_iter().filter_map(|p| library.find(p.as_ref())).collect();

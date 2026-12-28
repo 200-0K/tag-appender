@@ -4,7 +4,7 @@
 //! the steps. The caller writes them to the history in between, so even a crash can be undone.
 
 use crate::edit::Edit;
-use crate::library::{natural, stems_in, Id, Library};
+use crate::library::{stems_in, Id, Library};
 use crate::safefs::{self, Stamp};
 use crate::tagfile::{self, name_from_bytes, split_name, stem_key, TagFile};
 use anyhow::{bail, Context, Result};
@@ -184,9 +184,7 @@ enum BundleTag {
 impl Group {
     fn read(library: &Library, ids: Vec<Id>, selected: &HashSet<Id>) -> Result<Self> {
         let member = |id: Id| Some(Member { id, path: library.path(id)?, selected: selected.contains(&id) });
-        let mut members: Vec<Member> = ids.into_iter().filter_map(member).collect();
-        // Which of them keeps the tag file must not depend on how the list is sorted.
-        members.sort_by(|a, b| natural(file_name(&a.path).as_bytes(), file_name(&b.path).as_bytes()));
+        let members: Vec<Member> = ids.into_iter().filter_map(member).collect();
         let tag_path = tagfile::path_for(&members[0].path);
         // `notes.txt` would be its own tag file, so its text must never be read as tags.
         let is_itself = members.iter().any(|m| is_text(&m.path));

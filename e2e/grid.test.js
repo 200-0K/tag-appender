@@ -243,6 +243,22 @@ describe('a long list', () => {
     }
   })
 
+  it('leaving it does not swallow the next key', async () => {
+    for (const [key, there] of [
+      ['End', COUNT],
+      ['Home', 1],
+      ['ArrowRight', 2]
+    ]) {
+      await app.openGrid()
+      await app.run((key) => {
+        for (const pressed of ['g', key]) {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: pressed, bubbles: true }))
+        }
+      }, key)
+      await app.waitForText(`${there.toLocaleString('en')} of ${COUNT.toLocaleString('en')}`, '.position')
+    }
+  })
+
   it('is never empty while it is scrolled fast, down and up', async () => {
     for (const by of [300, 1500, 9000, -9000, 9000, -700]) {
       const { worst, first, at } = await scroll(by, '.row')

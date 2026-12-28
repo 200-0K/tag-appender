@@ -339,22 +339,26 @@ class Driven {
 
   // Doing
 
-  async click(selector, { ctrl = false, shift = false, double = false, right = false } = {}) {
-    const element = await this.driver.findElement(By.css(selector))
-    await this.clickOn(element, { ctrl, shift, double, right })
+  async click(selector, options = {}) {
+    await this.#clickFound(() => this.driver.findElement(By.css(selector)), options)
+  }
+
+  /** A list that is just being read again can replace the element before it is clicked. */
+  async #clickFound(find, options) {
+    await this.clickOn(await find(), options).catch(async (e) => {
+      if (e.name !== 'StaleElementReferenceError') throw e
+      await this.clickOn(await find(), options)
+    })
   }
 
   async clickText(text, selector = 'button', options = {}) {
-    const element = await this.until(
-      () =>
-        this.run(
-          (s, t) => [...document.querySelectorAll(s)].find((e) => e.innerText.trim() === t) ?? null,
-          selector,
-          text
-        ),
-      `the button "${text}"`
-    )
-    await this.clickOn(element, options)
+    const find = () =>
+      this.run(
+        (s, t) => [...document.querySelectorAll(s)].find((e) => e.innerText.trim() === t) ?? null,
+        selector,
+        text
+      )
+    await this.#clickFound(() => this.until(find, `the button "${text}"`), options)
   }
 
   async clickOn(element, { ctrl = false, shift = false, double = false, right = false } = {}) {
@@ -400,9 +404,18 @@ class Driven {
     await this.click(`#${id}`)
     await this.until(() => this.has('.menu'), `the options of ${id}`)
     const options = await this.menu()
-    await this.key(Key.ESCAPE)
-    await this.until(async () => !(await this.has('.menu')), 'the list to close')
+    await this.closeMenu()
     return options
+  }
+
+  async closeMenu() {
+    await this.key(Key.ESCAPE)
+    await this.until(async () => !(await this.has('.menu')), 'the menu to close')
+  }
+
+  async openGrid() {
+    await this.key('g')
+    await this.until(() => this.has('.tile'), 'the grid')
   }
 
   /** Opens one of the pages of the settings. */
@@ -552,7 +565,7 @@ export const listed = (app) =>
   })
 
 /** Waits for the list to look like this, and shows the difference if it does not. */
-export async function same(app, wanted) {
-  const matches = async () => isDeepStrictEqual(await listed(app), wanted)
-  await app.until(matches, 'the list').catch(async () => assert.deepEqual(await listed(app), wanted))
+export async function same(app, wanted, read = listed) {
+  const matches = async () => isDeepStrictEqual(await read(app), wanted)
+  await app.until(matches, 'the list').catch(async () => assert.deepEqual(await read(app), wanted))
 }

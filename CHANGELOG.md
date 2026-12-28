@@ -1,5 +1,13 @@
 # Changes
 
+## Next
+
+- **Sort the files** by name, date modified, date created or size, in both directions, in the list and in the grid. The file you are at stays where you see it, and what you selected stays selected. Each workspace remembers its order.
+- **Home and End** go to the first and the last file.
+- Tag, Move and the changes of tags in many files always apply to the files you see, also when you press at the very moment a big folder is still being read. Before, it could be another file in rare cases.
+- When a file is only moved and its tags stay as they are, the line at the top says "Moved" instead of "Tagged".
+- A file that is moved to another drive keeps its creation date, on Windows and macOS.
+
 ## 3.2.0
 
 - **The folder of a file** is always under its name. In the grid too, when subfolders are included or the file was moved somewhere else.

@@ -5,8 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { isDeepStrictEqual } from 'node:util'
-import { Key, openApp, photograph } from './app.js'
+import { Key, openApp, photograph, same } from './app.js'
 import { png } from './samples.js'
 
 const windows = process.platform === 'win32'
@@ -32,19 +31,12 @@ const names = (app) =>
     return [...all].map((e) => e.textContent.trim())
   })
 
-const waitForNames = async (app, wanted) => {
-  const right = async () => isDeepStrictEqual(await names(app), wanted)
-  await app.until(right, 'the order').catch(async () => assert.deepEqual(await names(app), wanted))
-}
+const waitForNames = (app, wanted) => same(app, wanted, names)
 
 const BUTTON = '[title^="Sort: "]'
 const openMenu = async (app) => {
   await app.click(BUTTON)
   await app.until(() => app.has('.menu'), 'the menu')
-}
-const closeMenu = async (app) => {
-  await app.key(Key.ESCAPE)
-  await app.until(async () => !(await app.has('.menu')), 'the menu to close')
 }
 /** Without a direction, it is the one that comes first. */
 async function sort(app, by, direction = '') {
@@ -53,7 +45,7 @@ async function sort(app, by, direction = '') {
   const option = `.menu [role=group] button:${direction ? 'last' : 'first'}-child`
   assert.match(await app.text(option), new RegExp(direction))
   await app.click(option)
-  await closeMenu(app)
+  await app.closeMenu()
 }
 const order = (app) => app.run((s) => document.querySelector(s).title, BUTTON)
 const isOn = (app) => app.run((s) => document.querySelector(s).classList.contains('on'), BUTTON)
@@ -105,7 +97,7 @@ describe('the order of files', () => {
     await app.waitForFile('b.png')
     await waitForNames(app, ['b.png', ...ALPHABET.filter((n) => n !== 'b.png')])
     assert.equal(await app.status(), '6 files, largest first')
-    await closeMenu(app)
+    await app.closeMenu()
   })
 
   it('decides which file is the next one, and where the current one is', async () => {
@@ -135,15 +127,14 @@ describe('the order of files', () => {
     await waitForNames(app, NEWEST.toReversed())
     await app.key(Key.LEFT)
     await waitForNames(app, NEWEST)
-    await closeMenu(app)
+    await app.closeMenu()
   })
 
   it('leaves selected files, the start of a range and tags that were switched off as they are', async () => {
     fs.writeFileSync(path.join(app.root, 'b.txt'), 'sea')
     fs.writeFileSync(path.join(app.root, 'a10.txt'), 'sea')
     await sort(app, 'Name')
-    await app.key('g')
-    await app.until(() => app.has('.tile'), 'the grid')
+    await app.openGrid()
     await app.clickText('b.png', '.tile .caption > .ellipsis')
     await app.clickText('a10.png', '.tile .caption > .ellipsis', { ctrl: true })
     await app.waitForText('2 selected')
@@ -199,8 +190,7 @@ describe('the order of files', () => {
         )
       })
     assert.equal(await inside(), true, 'in the list')
-    await app.key('g')
-    await app.until(() => app.has('.tile'), 'the grid')
+    await app.openGrid()
     assert.equal(await inside(), true, 'in the grid')
     await app.key('g')
     await app.click('.chip')
@@ -224,7 +214,7 @@ describe('tagging and moving in another order', () => {
   it('files that were just tagged stay in sight, also when only those without tags are shown', async () => {
     await app.click('[title="Show only some files"]')
     await app.clickText('Untagged', '.menu button')
-    await closeMenu(app)
+    await app.closeMenu()
     await sort(app, 'Date modified')
     await app.waitForFile('d.png')
     await app.clickTag('sea')
@@ -241,7 +231,7 @@ describe('tagging and moving in another order', () => {
     await app.clickText('Tagged', '.menu button')
     await waitForNames(app, ['d.png'])
     await app.clickText('Any', '.menu button')
-    await closeMenu(app)
+    await app.closeMenu()
     await app.clickUndo()
     await app.says('Undone')
   })
@@ -274,8 +264,7 @@ describe('tagging and moving in another order', () => {
       `import fs from 'node:fs'
       while (process.argv[2].endsWith('b.png') && !fs.existsSync(new URL('go', import.meta.url))) await new Promise((r) => setTimeout(r, 20))`
     )
-    await app.key('g')
-    await app.until(() => app.has('.tile'), 'the grid')
+    await app.openGrid()
     await app.clickText('Select all')
     await app.clickText('Auto tag')
     await app.type('dialog textarea', `"${process.execPath}" "${path.join(app.home, 'slow.mjs')}"`)
@@ -303,7 +292,7 @@ describe('tagging and moving in another order', () => {
       document.querySelector('#tag').click()
     })
     await app.says('Nothing was tagged, because the order changed')
-    await closeMenu(app)
+    await app.closeMenu()
     await app.waitForFile('d.png')
     assert.deepEqual(app.files(), app.start)
   })
@@ -326,12 +315,12 @@ describe('what the order is remembered for', () => {
       // Files from all folders are mixed then, but not if they are sorted by name.
       await app.click('[title="Show only some files"]')
       await app.choose('Include subfolders')
-      await closeMenu(app)
+      await app.closeMenu()
       await waitForNames(app, ['new.png', 'c.png', 'a.png'])
       assert.equal(await app.title(), 'c.png', 'the file from last time stays')
       await openMenu(app)
       assert.equal((await app.menu())[0], 'Folder and name')
-      await closeMenu(app)
+      await app.closeMenu()
 
       await app.click('[title="Workspace and folder"]')
       await app.choose('New workspace')
@@ -359,6 +348,44 @@ describe('what the order is remembered for', () => {
       assert.equal(await app.title(), 'c.png')
     } finally {
       await app.close()
+    }
+  })
+})
+
+describe('while a folder is being read', () => {
+  const COUNT = 3000
+  let app
+  before(async () => {
+    const home = newHome()
+    // The later in the alphabet, the older.
+    const day = (n) => new Date(Date.UTC(2025, 0, 1) - n * 86_400_000).toISOString()
+    const days = Object.fromEntries(Array.from({ length: COUNT }, (_, n) => [`${n}.jpg`, day(n)]))
+    const folder = dated(home, 'many', days, () => '')
+    app = await openApp({ home, folder })
+    await app.says('3,000 files')
+  })
+  after(() => app?.close())
+
+  it('the order can change at any moment', async () => {
+    await openMenu(app)
+    await app.choose('Date modified')
+    await app.says('3,000 files, newest first')
+    for (const [round, delay] of [0, 1, 4, 10, 20, 40].entries()) {
+      const oldest = round % 2 === 0
+      await app.run(
+        async (oldest, delay) => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', bubbles: true }))
+          await new Promise((done) => setTimeout(done, delay))
+          document.querySelectorAll('.menu [role=group] button')[oldest ? 1 : 0].click()
+        },
+        oldest,
+        delay
+      )
+      await app.says(`3,000 files, ${oldest ? 'oldest' : 'newest'} first`)
+      const first = oldest ? ['2999.jpg', '2998.jpg'] : ['0.jpg', '1.jpg']
+      await same(app, first, async () => (await names(app)).slice(0, 2))
+      // It was the first one all the time.
+      await app.waitForFile(first[0])
     }
   })
 })

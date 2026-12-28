@@ -97,6 +97,8 @@ export interface Focus {
   selected: number
   /** Files looked at since the folder was opened. */
   seen: number
+  /** It is only the first file so far, and nobody chose it. */
+  provisional: boolean
   file: FileInfo | null
   tags: TagCounts | null
   near: Row[]
@@ -121,16 +123,14 @@ export interface Filter {
   tag: string | null
 }
 
-/** A place in the list, and the file that was seen there. The list can be another one by the time this arrives. */
-export interface Spot {
-  position: number
-  path?: string
-}
+/** Numbers change when files come and go or are sorted, so the path goes along to be sure. */
+export type Known = Pick<Row, 'id' | 'path'>
+export const known = ({ id, path }: Known): Known => ({ id, path })
 
 export type Target =
-  | { to: 'stay' | 'first' | 'next' | 'all' | 'none' }
+  | { to: 'stay' | 'current' | 'first' | 'start' | 'end' | 'next' | 'all' | 'none' }
   | { to: 'step'; by: number }
-  | ({ to: 'at' | 'toggle' | 'range' } & Spot)
+  | ({ to: 'at' | 'toggle' | 'range' } & Known)
   | { to: 'bookmark'; forward: boolean }
   | { to: 'file'; path: string }
 
@@ -335,9 +335,6 @@ export interface Playing {
 /** All but the first two stay as they are for the next file. */
 export type PlayerSetting = 'pause' | 'time' | 'volume' | 'muted' | 'loop' | 'speed'
 
-/** Numbers change when files come and go, so the path goes along to be sure. */
-const known = ({ id, path }: Row) => ({ id, path })
-
 /** What the app asks for while it saves or copies. */
 export type Ask = { id: number } & (
   | { kind: 'svg'; address: string; cut: Cut }
@@ -360,7 +357,7 @@ export const api = {
   setSetting: (key: string, value: unknown) => invoke<void>('set_setting', { key, value }),
 
   saveWorkspace: (workspace: Workspace) => invoke<Workspaces>('save_workspace', { workspace }),
-  addWorkspace: (name: string) => invoke<Workspaces>('add_workspace', { name }),
+  addWorkspace: (name: string) => invoke<number>('add_workspace', { name }),
   deleteWorkspace: (id: number) => invoke<Workspaces>('delete_workspace', { id }),
   openWorkspace: (id: number) => invoke<Workspaces>('open_workspace', { id }),
   pickFolder: () => invoke<string | null>('pick_folder'),
@@ -368,7 +365,7 @@ export const api = {
   go: (target: Target) => invoke<Focus>('go', { target }),
   hasFile: (path: string) => invoke<boolean>('has_file', { path }),
   /** `null` if the file was selected already. */
-  include: (spot: Spot) => invoke<Focus | null>('include', { spot }),
+  include: (file: Known) => invoke<Focus | null>('include', { file: known(file) }),
   selectionTags: () => invoke<TagCounts | null>('selection_tags'),
   rows: (start: number, count: number) => invoke<Row[]>('rows', { start, count }),
   /** Says which rows are there. Their thumbnails are made first, beginning with the row at `visible`. */

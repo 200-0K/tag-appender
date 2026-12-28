@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Row } from '../lib/api'
+  import { known, type Row } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import Badges from './Badges.svelte'
   import Empty from './Empty.svelte'
@@ -11,16 +11,16 @@
   let { columns = $bindable(1) }: { columns?: number } = $props()
 
   /** Like in other programs, a right click selects a file that is not selected yet. */
-  function menu(e: MouseEvent, file: Row, position: number) {
-    app.include({ position, path: file.path })
+  function menu(e: MouseEvent, file: Row) {
+    app.include(file)
     app.openMenu(e, file)
   }
 
   /** Without them, nearly all files are in the same folder. */
   const folders = $derived(app.workspace.subfolders)
 
-  function click(e: MouseEvent, { path }: Row, position: number) {
-    app.go({ to: e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'at', position, path })
+  function click(e: MouseEvent, file: Row) {
+    app.go({ to: e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'at', ...known(file) })
   }
 </script>
 
@@ -36,9 +36,9 @@
           role="option"
           aria-selected={file.selected}
           title={file.path}
-          onclick={(e) => click(e, file, position)}
+          onclick={(e) => click(e, file)}
           ondblclick={() => app.showGrid(false)}
-          oncontextmenu={(e) => menu(e, file, position)}
+          oncontextmenu={(e) => menu(e, file)}
         >
           <span class="picture"><Thumbnail {file} icon={28} wait={hurried} /></span>
           <span class="caption">

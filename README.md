@@ -45,6 +45,8 @@ Click the name of a tag to select only that one. Its **checkbox** adds or remove
 
 **Only some files**: the filter button above the files shows images and videos with one click, or any kinds you tick. Going to the next file then skips the others.
 
+**Order**: the button with the two arrows sorts the files by name, date or size. The next file is then the next one in that order. Each workspace keeps its own.
+
 <p align="center"><img src="docs/grid.webp" width="850" alt="Several photos selected in the grid"></p>
 
 **Tag lists**: type or paste tags into the field above the list, separated by commas or line breaks. The button with the ticks lets you select several tags with Shift and Ctrl, to move, lock or delete them. `New group` there adds a group, and the `⋯` next to its name renames or deletes it. Drag tags into groups, and tags and groups to sort them. Right-click a tag to rename or remove it in every file of the folder.

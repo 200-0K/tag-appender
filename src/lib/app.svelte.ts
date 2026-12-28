@@ -23,7 +23,6 @@ import {
   type Seen,
   type Summary,
   type Section,
-  type Spot,
   type Tag,
   type TagCounts,
   type TagList,
@@ -36,7 +35,7 @@ import { drawing } from './drawing'
 import { number, plural } from './format'
 import type { Picks } from './layers'
 import { layers } from './layers.svelte'
-import type { Place as MenuPlace } from './menu'
+import type { Place as Spot } from './menu'
 import type { Order } from './order'
 import { forget, prepare } from './pictures'
 import {
@@ -85,7 +84,7 @@ export type Dialog =
 
 /** The menu for a file, or for some layers of the one on screen. */
 export interface FileMenu {
-  at: MenuPlace
+  at: Spot
   file: Row
   picks?: Picks
 }
@@ -113,6 +112,7 @@ class App {
     shown: 0,
     selected: 0,
     seen: 0,
+    provisional: false,
     file: null,
     tags: null,
     near: []
@@ -376,10 +376,10 @@ class App {
   }
 
   /** Selects only this file, unless it is selected already. */
-  include = (spot: Spot) => {
+  include = (file: Row) => {
     this.#queue = this.#queue
       .then(async () => {
-        const focus = await api.include(spot)
+        const focus = await api.include(file)
         if (focus) await this.#receive(focus)
       })
       .catch(this.fail)
@@ -426,12 +426,10 @@ class App {
     if (!this.occupied) await this.#last
     const next = this.#queue.then(async () => {
       if (this.#ordering !== order) return
-      const wasFirst = this.focus.position === 0
       const focus = await api.setOrder(order)
       this.library = { ...this.library, order }
       this.sorted++
-      // While the folder is being read, the first one can still be another file.
-      this.#untouched ||= wasFirst && this.library.scanning
+      this.#untouched = focus.provisional
       await this.#receive(focus)
     })
     this.#queue = next.catch(this.fail)
@@ -446,14 +444,12 @@ class App {
 
   clearFilter = () => this.setFilter(NO_FILTER)
 
-  async showGrid(grid: boolean) {
+  showGrid(grid: boolean) {
     if (this.grid === grid) return
     this.grid = grid
     this.set('view', grid ? 'grid' : 'single')
-    // A click just before this, as in a double click, decides which file it is.
-    await this.#queue
-    const { position, selected, file } = this.focus
-    if (!grid && selected !== 1 && position !== null) this.go({ to: 'at', position, path: file?.path })
+    // Outside the grid, everything is about the one file on screen.
+    if (!grid) this.go({ to: 'current' })
   }
 
   get showList() {
@@ -524,11 +520,7 @@ class App {
     })
   }
 
-  addWorkspace = async (name: string) => {
-    const { all, active } = await api.addWorkspace(name)
-    this.workspaces = all
-    await this.openWorkspace(active.id)
-  }
+  addWorkspace = async (name: string) => this.openWorkspace(await api.addWorkspace(name))
 
   deleteWorkspace = async () => {
     const { active } = await api.deleteWorkspace(this.workspace.id)

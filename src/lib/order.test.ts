@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { describe, directionOf, isUsual, orders, type By } from './order'
+import { BY, describe, directionOf, isUsual, type By } from './order'
 
 test('an order is described in plain words', () => {
   const says = (by: By, reversed: boolean, subfolders = false) => describe({ by, reversed }, subfolders)
@@ -12,9 +12,6 @@ test('an order is described in plain words', () => {
 })
 
 test('only names from A to Z are the usual order', () => {
-  expect(orders(false).map(([by]) => by)).toEqual(['name', 'modified', 'created', 'size'])
-  const usual = orders(true).flatMap(([by]) =>
-    [false, true].filter((r) => isUsual({ by, reversed: r })).map(() => by)
-  )
-  expect(usual).toEqual(['name'])
+  const all = BY.flatMap((by) => [false, true].map((reversed) => ({ by, reversed })))
+  expect(all.filter(isUsual)).toEqual([{ by: 'name', reversed: false }])
 })

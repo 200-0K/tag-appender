@@ -5,7 +5,7 @@
   import { number } from '../lib/format'
   import { below, type Place } from '../lib/menu'
   import { keyName } from '../lib/keys'
-  import { describe, DIRECTIONS, isUsual, orders } from '../lib/order'
+  import { BY, describe, DIRECTIONS, isUsual, nameOf } from '../lib/order'
   import Choice from './Choice.svelte'
   import Icon from './Icon.svelte'
   import Item from './Item.svelte'
@@ -125,12 +125,12 @@
 
 <Menu at={sorting} close={() => (sorting = null)} stay>
   <div class="caption">Sort by</div>
-  {#each orders(app.workspace.subfolders) as [by, name] (by)}
+  {#each BY as by (by)}
     <Item
       chosen={app.order.by === by}
       onclick={() => app.order.by !== by && app.setOrder({ by, reversed: false })}
     >
-      {name}
+      {nameOf(by, app.workspace.subfolders)}
     </Item>
   {/each}
   <hr />

@@ -48,6 +48,8 @@ pub struct View {
     /// The file the workspace was left at, until the scan finds it.
     wanted: Option<PathBuf>,
     pub scanning: bool,
+    /// The current file is only the first one so far, and nobody chose it. More are still being read.
+    pub provisional: bool,
     /// What happened to files during the scan, which later results of the scan do not know about.
     news: Vec<News>,
     unreadable: Vec<String>,
@@ -107,6 +109,12 @@ struct JobInfo {
     total: usize,
     /// The numbers are hundredths of one file, not files.
     percent: bool,
+}
+
+impl JobInfo {
+    fn new(label: &str) -> Self {
+        JobInfo { label: label.to_owned(), done: 0, total: 0, percent: false }
+    }
 }
 
 impl App {
@@ -169,7 +177,7 @@ impl App {
             let mut view = self.view();
             let mut library = Library::default();
             library.set_filter(view.library.filter());
-            library.arrange(workspace.order, &[]);
+            library.sort(workspace.order, &cancel);
             *view = View {
                 library: Arc::new(library),
                 workspace: workspace.id,
@@ -192,7 +200,7 @@ impl App {
                 return;
             }
             let mut view = app.view();
-            view.scanning = false;
+            (view.scanning, view.provisional) = (false, false);
             view.unreadable = match result {
                 Ok(report) => report.unreadable,
                 Err(e) => vec![format!("{}: {e}", folder.display())],
@@ -224,11 +232,9 @@ impl App {
             let wanted = view.wanted.as_ref().and_then(|p| view.library.find(p));
             // Until the file from last time turns up, show nothing rather than jump around later.
             if wanted.is_some() || view.wanted.is_none() || complete {
-                if let Some(id) = wanted.or_else(|| view.library.view_id(0)) {
-                    view.look_at(id);
-                    if wanted.is_some() || complete {
-                        self.saw(&mut view, id);
-                    }
+                match wanted {
+                    Some(id) => self.look_at(&mut view, id),
+                    None => self.look_at_first(&mut view, !complete),
                 }
             }
         }
@@ -240,40 +246,46 @@ impl App {
     pub fn set_order(&self, order: Order) -> Result<()> {
         self.work("Sorting the files", |job| {
             // The files can be looked at meanwhile, and keep their numbers until the end.
-            let library = self.view().library.clone();
-            let details = library.read_details(order, &job.cancel, |done, total| job.progress(done, total));
+            let now = || self.view().library.clone();
+            let details = now().read_details(order, &job.cancel, |done, total| job.progress(done, total));
+            // Also if it was cancelled, so that the next time takes less long.
+            self.view().library_mut().learn(&details);
             ensure!(!job.cancel.load(Relaxed), "Cancelled.");
-            drop(library);
-            if !details.is_empty() {
-                self.view().library_mut().learn(&details);
-            }
-            let library = self.view().library.clone();
-            let sorted = library.sorted(order);
-            drop(library);
+            let sorted = now().sorted(order);
 
             let mut view = self.view();
             self.store().set_order(view.workspace, order)?;
             let is_first = view.cursor.is_some() && view.cursor == view.library.view_id(0);
             view.shift(0, |library| library.arrange(order, &sorted));
+            view.provisional = false;
             // Whoever is at the beginning wants to begin with what comes first now.
-            if let Some(first) = view.library.view_id(0).filter(|_| is_first && view.library.count(mark::SELECTED) <= 1) {
-                view.look_at(first);
-                if !view.scanning {
-                    self.saw(&mut view, first);
-                }
+            if is_first && view.library.count(mark::SELECTED) <= 1 {
+                let for_now = view.scanning;
+                self.look_at_first(&mut view, for_now);
             }
-            drop(view);
-            self.tell_library();
             Ok(())
         })
     }
 
-    /// Notes that a file was really shown. While a folder is being read, others may be for a moment.
-    pub fn saw(&self, view: &mut View, id: Id) {
+    /// Selects one file and nothing else, and notes that it was looked at.
+    pub fn look_at(&self, view: &mut View, id: Id) {
+        view.select_only(id);
         view.library_mut().set(id, mark::SEEN, true);
         if let Some(path) = view.library.path(id) {
             // Without this note, the file only counts as new again after a restart.
             let _ = self.store().add_viewed(&path.to_string_lossy());
+        }
+    }
+
+    /// The same with the first file, which can be another one a moment later while the folder is being read.
+    pub fn look_at_first(&self, view: &mut View, for_now: bool) {
+        match view.library.view_id(0) {
+            Some(id) if for_now => {
+                view.select_only(id);
+                view.provisional = true;
+            }
+            Some(id) => self.look_at(view, id),
+            None => {}
         }
     }
 
@@ -327,7 +339,7 @@ impl App {
         let _busy = self.idle()?;
         let cancel = Arc::new(AtomicBool::new(false));
         *self.cancel_work.lock().unwrap() = cancel.clone();
-        let info = JobInfo { label: label.to_owned(), done: 0, total: 0, percent: false };
+        let info = JobInfo::new(label);
         let job = Job { app: self, cancel, state: Mutex::new(Progress { info, shown: None }) };
         let result = thread::scope(|scope| {
             let (ended, end) = mpsc::channel::<()>();
@@ -395,13 +407,13 @@ impl View {
         self.cursor = self.cursor.and_then(|id| shift.now(id));
         if self.cursor.is_none() {
             let next = near.into_iter().find_map(|id| shift.now(id)).or_else(|| self.library.view_id(0));
-            next.into_iter().for_each(|id| self.look_at(id));
+            next.into_iter().for_each(|id| self.select_only(id));
         }
     }
 
     /// Selects one file and nothing else.
-    pub fn look_at(&mut self, id: Id) {
-        self.wanted = None;
+    pub fn select_only(&mut self, id: Id) {
+        (self.wanted, self.provisional) = (None, false);
         let selected = self.library.count(mark::SELECTED);
         let library = self.library_mut();
         if selected > 0 {
@@ -438,7 +450,7 @@ impl Job<'_> {
     /// Goes on with something that has a progress of its own.
     pub fn begin(&self, label: &str) {
         let mut state = self.state.lock().unwrap();
-        state.info = JobInfo { label: label.to_owned(), done: 0, total: 0, percent: false };
+        state.info = JobInfo::new(label);
         if state.shown.is_some() {
             self.show(&mut state);
         }

@@ -10,27 +10,29 @@
   }
   const { label, options, value, choose }: Props = $props()
 
-  function key(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+  function key(e: KeyboardEvent & { currentTarget: HTMLElement }, at: number) {
     const by = { ArrowLeft: -1, ArrowRight: 1 }[keyName(e)]
     if (!by) return
     e.preventDefault()
     e.stopPropagation()
-    const next = options.findIndex(([option]) => option === value) + by
-    if (!options[next]) return
-    ;(e.currentTarget.children[next] as HTMLElement).focus()
-    choose(options[next][0])
+    const next = options[at + by]
+    if (!next) return
+    const buttons = e.currentTarget.parentElement!.children
+    ;(buttons[at + by] as HTMLElement).focus()
+    choose(next[0])
   }
 </script>
 
-<!-- svelte-ignore a11y_interactive_supports_focus, a11y_no_noninteractive_element_interactions -->
-<div
-  role="group"
-  aria-label={label}
-  style:grid-template-columns="repeat({options.length}, 1fr)"
-  onkeydown={key}
->
-  {#each options as [option, name] (option)}
-    <button type="button" aria-pressed={option === value} onclick={() => choose(option)}>{name}</button>
+<div role="group" aria-label={label} style:grid-template-columns="repeat({options.length}, 1fr)">
+  {#each options as [option, name], at (option)}
+    <button
+      type="button"
+      aria-pressed={option === value}
+      onclick={() => choose(option)}
+      onkeydown={(e) => key(e, at)}
+    >
+      {name}
+    </button>
   {/each}
 </div>
 

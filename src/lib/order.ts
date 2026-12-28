@@ -1,5 +1,8 @@
 /** The orders that files can be in, and what they are called. */
-export type By = 'name' | 'modified' | 'created' | 'size'
+import { inWords } from './format'
+
+export const BY = ['name', 'modified', 'created', 'size'] as const
+export type By = (typeof BY)[number]
 
 export interface Order {
   by: By
@@ -17,21 +20,24 @@ export const DIRECTIONS: Record<By, readonly [string, string]> = {
   size: ['Largest first', 'Smallest first']
 }
 
-const NAMES = { name: 'Name', modified: 'Date modified', created: 'Date created', size: 'Size' }
+const NAMES: Record<By, string> = {
+  name: 'Name',
+  modified: 'Date modified',
+  created: 'Date created',
+  size: 'Size'
+}
 
 /** With subfolders, names are only in order within each folder. */
-export const orders = (subfolders: boolean): [By, string][] =>
-  Object.entries(subfolders ? { ...NAMES, name: 'Folder and name' } : NAMES) as [By, string][]
+export const nameOf = (by: By, subfolders: boolean) =>
+  by === 'name' && subfolders ? 'Folder and name' : NAMES[by]
 
 export const isUsual = ({ by, reversed }: Order) => by === 'name' && !reversed
 
-/** For the middle of a sentence. The letters of the alphabet stay as they are. */
-const inWords = (text: string) => text[0]!.toLowerCase() + text.slice(1)
-
+/** The letters of the alphabet stay as they are. */
 export function directionOf({ by, reversed }: Order): string {
   const direction = DIRECTIONS[by][reversed ? 1 : 0]
   return by === 'name' ? direction : inWords(direction)
 }
 
 export const describe = (order: Order, subfolders: boolean) =>
-  `${inWords(orders(subfolders).find(([by]) => by === order.by)![1])}, ${directionOf(order)}`
+  `${inWords(nameOf(order.by, subfolders))}, ${directionOf(order)}`

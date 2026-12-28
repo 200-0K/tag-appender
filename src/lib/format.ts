@@ -32,6 +32,9 @@ export function folderParts(path: string): [above: string[], own: string[]] {
   return [above.split(/([\\/]+)/), own.split(/([\\/]+)/)]
 }
 
+/** For the middle of a sentence. */
+export const inWords = (text: string) => text.charAt(0).toLowerCase() + text.slice(1)
+
 export const extension = (name: string) => (/[^.]\.([^.]+)$/.exec(name)?.[1] ?? '').toLowerCase()
 
 export function clock(seconds: number): string {
