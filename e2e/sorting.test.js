@@ -2,10 +2,9 @@
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { Key, openApp, photograph, same } from './app.js'
+import { Key, newHome, openApp, photograph, same } from './app.js'
 import { png } from './samples.js'
 
 const windows = process.platform === 'win32'
@@ -21,8 +20,6 @@ function dated(home, name, days, content = () => png()) {
   }
   return folder
 }
-
-const newHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tag-appender-'))
 
 /** The names of the files on screen, from the first one on. */
 const names = (app) =>
@@ -160,10 +157,13 @@ describe('the order of files', () => {
   it('a click counts for the file that was seen there', async () => {
     await sort(app, 'Name')
     await waitForNames(app, ALPHABET)
-    await app.run(() => {
+    await app.run(async () => {
       const { invoke } = window.__TAURI_INTERNALS__
-      invoke('set_order', { order: { by: 'modified', reversed: false } })
-      // Its place already belongs to another one.
+      const order = { by: 'modified', reversed: false }
+      const { workspace } = await invoke('boot')
+      await invoke('read_details', { order })
+      await invoke('set_order', { workspace: workspace.id, order })
+      // The interface has not heard of it, and its place already belongs to another one.
       document.querySelectorAll('.row button[role=option]')[4].click()
     })
     await app.waitForFile('حلوى.png')

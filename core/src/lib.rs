@@ -9,6 +9,7 @@ pub mod import;
 pub mod library;
 pub mod ops;
 pub mod order;
+pub mod pool;
 pub mod preview;
 pub mod safefs;
 pub mod store;

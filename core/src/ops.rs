@@ -5,6 +5,7 @@
 
 use crate::edit::Edit;
 use crate::library::{stems_in, Id, Library};
+use crate::pool;
 use crate::safefs::{self, Stamp};
 use crate::tagfile::{self, name_from_bytes, split_name, stem_key, TagFile};
 use anyhow::{bail, Context, Result};
@@ -136,7 +137,8 @@ pub fn plan(library: &Library, request: &Request) -> Result<Plan> {
     let mut groups: Vec<Vec<Id>> = request.ids.par_iter().map(|id| library.siblings(*id)).filter(|g| !g.is_empty()).collect();
     groups.sort_unstable();
     groups.dedup();
-    let read: Vec<Result<Group>> = groups.into_par_iter().map(|ids| Group::read(library, ids, &selected)).collect();
+    let read = |ids| Group::read(library, ids, &selected);
+    let read: Vec<Result<Group>> = pool::apart(|| groups.into_par_iter().map(read).collect());
 
     let mut taken: HashMap<PathBuf, HashSet<u64>> = HashMap::new();
     for group in read {
@@ -505,7 +507,7 @@ pub fn files_with_tag(library: &Library, tag: &str, cancel: &AtomicBool, progres
         progress(done.fetch_add(1, Relaxed) + 1, tagged.len());
         !cancel.load(Relaxed) && read_tags(library, *id).tags().iter().any(|t| t == tag)
     };
-    tagged.par_iter().copied().filter(has).collect()
+    pool::apart(|| tagged.par_iter().copied().filter(has).collect())
 }
 
 /// Performs all units. Moves run one after another, because parallel copies slow disks down.
@@ -521,7 +523,7 @@ pub fn run(units: &[Unit], cancel: &AtomicBool, progress: impl Fn(usize) + Sync)
     let failed: BTreeMap<_, _> = if moves {
         units.iter().enumerate().filter_map(work).collect()
     } else {
-        units.par_iter().enumerate().filter_map(work).collect()
+        pool::apart(|| units.par_iter().enumerate().filter_map(work).collect())
     };
     Outcome { done: units.len() - failed.len(), failed, cancelled: cancel.load(Relaxed) }
 }

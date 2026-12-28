@@ -28,9 +28,12 @@ async function freePorts() {
   return ports
 }
 
+/** For the data of the app and the files it opens. */
+export const newHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tag-appender-'))
+
 /** @param {{ files?: Record<string, string | Buffer>, folder?: string, data?: Record<string, string>, args?: string[], home?: string, program?: string }} options */
 export async function openApp({ files = {}, folder, data = {}, args, home, program = binary } = {}) {
-  home ??= fs.mkdtempSync(path.join(os.tmpdir(), 'tag-appender-'))
+  home ??= newHome()
   const root = folder ?? path.join(home, 'files')
   const own = path.join(home, 'data')
   const write = (base, all) => {

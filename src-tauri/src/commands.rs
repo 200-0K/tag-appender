@@ -25,7 +25,7 @@ use tag_core::order::{self, Order};
 use tag_core::preview::layers::What;
 use tag_core::preview::{OnlyWebView, Whole};
 use tag_core::store::{Group, History, HistoryItem, Section, TagList, Workspace};
-use tag_core::{autotag, import, preview, tagfile};
+use tag_core::{autotag, import, pool, preview, tagfile};
 use tauri::ipc::{self, Channel, InvokeBody};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -353,7 +353,7 @@ pub async fn selection_tags(app: AppHandle) -> Reply<Option<TagCounts>> {
             let view = app.view();
             (view.library.clone(), view.chosen())
         };
-        Ok(ops::count_tags(&library, &ids, || app.selection.load(Relaxed) != started))
+        Ok(pool::apart(|| ops::count_tags(&library, &ids, || app.selection.load(Relaxed) != started)))
     })
     .await
 }
@@ -419,12 +419,14 @@ fn show_only(app: &App, filter: Filter) {
 }
 
 #[tauri::command]
-pub async fn set_order(app: AppHandle, order: Order) -> Reply<Focus> {
-    run(app, move |app| {
-        app.set_order(order)?;
-        Ok(focus(app))
-    })
-    .await
+pub async fn read_details(app: AppHandle, order: Order) -> Reply<()> {
+    run(app, move |app| app.read_details(order)).await
+}
+
+/// Answers nothing if another workspace is open by now.
+#[tauri::command]
+pub async fn set_order(app: AppHandle, workspace: i64, order: Order) -> Reply<Option<Focus>> {
+    run(app, move |app| Ok(app.set_order(workspace, order)?.then(|| focus(app)))).await
 }
 
 /// Does something with the files that have a tag. Until the end, their numbers stay the same.
@@ -601,20 +603,22 @@ pub struct Summary {
 
 const ERRORS_SHOWN: usize = 20;
 
+/// `noted` hears when other files can be selected, because from then on it is known which ones this is about.
 #[tauri::command]
-pub async fn apply(app: AppHandle, change: Change) -> Reply<Changed> {
+pub async fn apply(app: AppHandle, change: Change, noted: Channel<()>) -> Reply<Changed> {
     run(app, move |app| {
-        let move_to = if change.move_files {
-            let to = app.workspace()?.move_to.context("Choose a folder to move files to first.")?;
-            Some(PathBuf::from(to))
-        } else {
-            None
-        };
-        let settings = app.store().settings()?;
-        let preset = |key: &str| settings.get(key).cloned().unwrap_or_default();
         app.work("Tagging", |job| {
             let ids = app.view().chosen();
+            let _ = noted.send(());
             ensure!(!ids.is_empty(), "No file is selected.");
+            let move_to = if change.move_files {
+                let to = app.workspace()?.move_to.context("Choose a folder to move files to first.")?;
+                Some(PathBuf::from(to))
+            } else {
+                None
+            };
+            let settings = app.store().settings()?;
+            let preset = |key: &str| settings.get(key).cloned().unwrap_or_default();
             let what = what(&app.view().library, &ids);
             let to = move_to.as_deref().map(name_of);
             job.begin(&match &to {
@@ -1167,11 +1171,12 @@ fn header(request: &ipc::Request, name: &str) -> Option<usize> {
 }
 
 #[tauri::command]
-pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
-    run(app, |app| {
+pub async fn auto_tag(app: AppHandle, noted: Channel<()>) -> Reply<Summary> {
+    run(app, move |app| {
+        let Chosen { ids, library } = Chosen::of(app);
+        let _ = noted.send(());
         let command = app.workspace()?.auto_tag;
         ensure!(!command.trim().is_empty(), "Enter the command to run first.");
-        let Chosen { ids, library } = Chosen::of(app);
         ensure!(!ids.is_empty(), "No file is selected.");
         let what = what(&library, &ids);
         let paths: Vec<PathBuf> = ids.iter().filter_map(|id| library.path(*id)).collect();

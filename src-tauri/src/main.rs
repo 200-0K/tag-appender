@@ -80,6 +80,7 @@ fn main() {
             commands::rows,
             commands::rows_on_screen,
             commands::set_filter,
+            commands::read_details,
             commands::set_order,
             commands::count_with_tag,
             commands::set_bookmark,

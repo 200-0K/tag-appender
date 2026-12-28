@@ -4,7 +4,7 @@
 -->
 <script lang="ts">
   import { tick, untrack, type Snippet } from 'svelte'
-  import { api, type Row } from '../lib/api'
+  import { api, keyOf, type Row } from '../lib/api'
   import { app } from '../lib/app.svelte'
   import { missing, nearest, Scale, type Part } from '../lib/scroll'
 
@@ -79,12 +79,6 @@
     void app.version
     if (!hurried) api.rowsOnScreen(from, wanted, visible)
   })
-
-  /**
-   * A tile stays with its file, so the next folder never shows under the pictures of the last one. Names that
-   * are not valid text can look the same, so those files go by their number.
-   */
-  const key = (file: Row) => (file.path.includes('\uFFFD') ? file.id : file.path)
 
   let settle = 0
   let rest = 0
@@ -180,7 +174,8 @@
       style:grid-template-columns="repeat({across}, minmax(0, 1fr))"
       style:grid-auto-rows="{rowHeight}px"
     >
-      {#each files.rows as file, i (key(file))}
+      <!-- A tile stays with its file, so the next folder never shows under the pictures of the last one. -->
+      {#each files.rows as file, i (keyOf(file))}
         {@render item(file, files.first + i, hurried)}
       {/each}
     </div>

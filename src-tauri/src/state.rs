@@ -23,8 +23,10 @@ pub struct App {
     pub data_file: PathBuf,
     /// Shown once after the start, such as what was imported.
     pub messages: Mutex<Vec<String>>,
-    /// Held while files are being changed, so that nothing else changes them or swaps the list.
-    work: Mutex<()>,
+    /// Held by a task, such as changing files. There is only one at a time.
+    task: Mutex<()>,
+    /// Held while files have to stay where they are in the list, so by every task, and for a moment to list new files.
+    places: Mutex<()>,
     cancel_work: Mutex<Arc<AtomicBool>>,
     cancel_scan: Mutex<Arc<AtomicBool>>,
     /// Counts selections, so that reading the tags of an outdated one stops early.
@@ -33,6 +35,12 @@ pub struct App {
     /// Kept, because on Linux what was copied is gone together with it.
     clipboard: Mutex<Option<arboard::Clipboard>>,
     pub drawings: Drawings,
+}
+
+/// For as long as this is kept, no task begins, and files stay where they are in the list.
+pub struct Idle<'a> {
+    _places: MutexGuard<'a, ()>,
+    _task: MutexGuard<'a, ()>,
 }
 
 /// The opened folder as it is being looked at.
@@ -125,7 +133,8 @@ impl App {
             view: Mutex::default(),
             data_file,
             messages: Mutex::new(messages),
-            work: Mutex::default(),
+            task: Mutex::default(),
+            places: Mutex::default(),
             cancel_work: Mutex::default(),
             cancel_scan: Mutex::default(),
             selection: AtomicU64::new(0),
@@ -212,12 +221,18 @@ impl App {
     }
 
     fn show(&self, mut found: Library, complete: bool, cancel: &AtomicBool) {
-        // Positions change with every result, so wait for a running job that uses them.
-        let _idle = self.work.lock().unwrap();
-        let order = self.view().library.order();
-        if found.order() != order {
-            found.sort(order, cancel);
-        }
+        // Places change with every result, so wait for a running task that uses them. It may have changed the order,
+        // and sorting can take long, so that is done while others can work.
+        let _places = loop {
+            let order = self.view().library.order();
+            if found.order() != order {
+                found.sort(order, cancel);
+            }
+            let places = self.places.lock().unwrap();
+            if self.view().library.order() == order {
+                break places;
+            }
+        };
         let mut view = self.view();
         if cancel.load(Relaxed) {
             return;
@@ -242,18 +257,30 @@ impl App {
         self.tell_library();
     }
 
-    /// Sorts the list, and does so again whenever its workspace is opened.
-    pub fn set_order(&self, order: Order) -> Result<()> {
+    /// Reads what is needed to sort the files. That can take long, and they can be looked at meanwhile.
+    pub fn read_details(&self, order: Order) -> Result<()> {
         self.work("Sorting the files", |job| {
-            // The files can be looked at meanwhile, and keep their numbers until the end.
-            let now = || self.view().library.clone();
-            let details = now().read_details(order, &job.cancel, |done, total| job.progress(done, total));
+            let library = self.view().library.clone();
+            let details = library.read_details(order, &job.cancel, |done, total| job.progress(done, total));
+            drop(library);
             // Also if it was cancelled, so that the next time takes less long.
             self.view().library_mut().learn(&details);
             ensure!(!job.cancel.load(Relaxed), "Cancelled.");
-            let sorted = now().sorted(order);
+            Ok(())
+        })
+    }
+
+    /// Sorts the list, and does so again whenever its workspace is opened. Returns whether that is the open one.
+    pub fn set_order(&self, workspace: i64, order: Order) -> Result<bool> {
+        self.work("Sorting the files", |_| {
+            let library = self.view().library.clone();
+            let sorted = library.sorted(order);
+            drop(library);
 
             let mut view = self.view();
+            if view.workspace != workspace {
+                return Ok(false);
+            }
             self.store().set_order(view.workspace, order)?;
             let is_first = view.cursor.is_some() && view.cursor == view.library.view_id(0);
             view.shift(0, |library| library.arrange(order, &sorted));
@@ -263,7 +290,7 @@ impl App {
                 let for_now = view.scanning;
                 self.look_at_first(&mut view, for_now);
             }
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -329,9 +356,10 @@ impl App {
 
     // Long tasks
 
-    /// Keeps tasks from starting while the result is held. Fails while one is running.
-    pub fn idle(&self) -> Result<MutexGuard<'_, ()>> {
-        self.work.try_lock().map_err(|_| anyhow!("Wait until the current task is done, or cancel it."))
+    /// Keeps tasks from starting while the result is held. Fails while one is running, but waits for new files to be listed.
+    pub fn idle(&self) -> Result<Idle<'_>> {
+        let task = self.task.try_lock().map_err(|_| anyhow!("Wait until the current task is done, or cancel it."))?;
+        Ok(Idle { _places: self.places.lock().unwrap(), _task: task })
     }
 
     /// Runs one task at a time, with progress the interface can show and a way to cancel it.
@@ -405,7 +433,8 @@ impl View {
         let shift = change(self.library_mut());
         self.anchor = self.anchor.and_then(|id| shift.now(id));
         self.cursor = self.cursor.and_then(|id| shift.now(id));
-        if self.cursor.is_none() {
+        // As long as the file from last time has not turned up, there is none.
+        if self.cursor.is_none() && self.wanted.is_none() {
             let next = near.into_iter().find_map(|id| shift.now(id)).or_else(|| self.library.view_id(0));
             next.into_iter().for_each(|id| self.select_only(id));
         }
@@ -489,6 +518,25 @@ impl Job<'_> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn sorting_does_not_forget_the_file_from_last_time() {
+        let folder = tempfile::tempdir().unwrap();
+        ["春.jpg", "лето.jpg"].iter().for_each(|name| fs::write(folder.path().join(name), "").unwrap());
+        let (mut view, cancel) = (View::default(), AtomicBool::new(false));
+        let show = |found, _| view.library = Arc::new(found);
+        library::scan(folder.path(), false, Order::default, &cancel, show).unwrap();
+        let wanted = Some(folder.path().join("z.jpg"));
+        view.wanted = wanted.clone();
+        view.shift(0, |library| library.sort(Order { reversed: true, ..Default::default() }, &cancel));
+        assert_eq!((view.cursor, &view.wanted), (None, &wanted));
+        assert_eq!(view.library.count(mark::SELECTED), 0);
+
+        // Without one, it is the first file.
+        view.wanted = None;
+        view.shift(0, |library| library.sort(Order::default(), &cancel));
+        assert_eq!(view.chosen(), [0]);
+    }
 
     #[test]
     fn news_reaches_a_list_that_was_read_before() {

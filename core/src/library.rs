@@ -6,6 +6,7 @@
 
 use crate::formats::{self, Format, Kind, Nature, Viewer};
 use crate::order::{By, Details, Order};
+use crate::pool;
 use crate::tagfile::{name_from_bytes, split_name, stem_key};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -343,7 +344,7 @@ impl Library {
             progress(done.fetch_add(1, Relaxed) + 1, missing.len());
             Some((*id, Details::of(&about?)))
         };
-        missing.par_iter().filter_map(read).collect()
+        pool::apart(|| missing.par_iter().filter_map(read).collect())
     }
 
     pub fn learn(&mut self, details: &[(Id, Details)]) {
@@ -355,6 +356,10 @@ impl Library {
 
     /// Which file comes first in this order, which second, and so on. Those that are equal go by folder and name.
     pub fn sorted(&self, order: Order) -> Vec<Id> {
+        pool::apart(|| self.sort_apart(order))
+    }
+
+    fn sort_apart(&self, order: Order) -> Vec<Id> {
         struct Place {
             key: u64,
             folder: u32,

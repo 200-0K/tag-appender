@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { By, Key, openApp } from './app.js'
+import { By, Key, newHome, openApp } from './app.js'
 import { media, png } from './samples.js'
 
 describe('tagging one file at a time', () => {
@@ -225,6 +227,85 @@ describe('tagging one file at a time', () => {
     assert.match(app.read('h.txt'), /cat/)
   })
 })
+
+describe('keys that come faster than the app can answer', () => {
+  let app
+  /** Each one is heard before the next one, but none waits for what the one before it does. */
+  const press = (...keys) =>
+    app.run(async (keys) => {
+      for (const key of keys) {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+        for (let i = 0; i < 50; i++) await null
+      }
+    }, keys)
+  const tagged = () => app.files().filter((name) => name.endsWith('.txt'))
+  before(async () => {
+    const names = Array.from({ length: 30 }, (_, n) => `${n + 1}.png`)
+    app = await openApp({ files: Object.fromEntries(names.map((name) => [name, png()])) })
+    await app.waitForFile('1.png')
+    await app.addTags('海')
+    await app.clickTag('海')
+  })
+  after(() => app.close())
+
+  it('a file gets its tags, however soon the next one is wanted', async () => {
+    for (let n = 1; n <= 10; n += 3) {
+      await press('Enter', 'ArrowRight')
+      // One further because it was tagged, and one for the key.
+      await app.waitForFile(`${n + 2}.png`)
+      assert.ok(tagged().includes(`${n}.txt`), `${n} of ${tagged()}`)
+      assert.ok(!tagged().includes(`${n + 1}.txt`), `${n + 1} of ${tagged()}`)
+      await app.next(`${n + 3}.png`)
+    }
+  })
+
+  it('steps before and after it stay apart', async () => {
+    await app.waitForFile('13.png')
+    await press('ArrowRight', 'ArrowRight', 'Enter', 'ArrowRight', 'ArrowRight')
+    await app.until(() => tagged().length === 5, 'the tags')
+    assert.ok(tagged().includes('15.txt'), `${tagged()}`)
+    await app.waitForFile('18.png')
+  })
+
+  it('also when a file is still being tagged', async () => {
+    await press('Enter', 'Enter', 'ArrowRight', 'Enter', 'ArrowLeft', 'ArrowLeft')
+    await app.waitForFile('20.png')
+    await app.until(() => tagged().length === 8, 'the tags')
+    const wanted = [18, 19, 21].map((n) => `${n}.txt`)
+    assert.deepEqual(
+      wanted.filter((name) => !tagged().includes(name)),
+      [],
+      `${tagged()}`
+    )
+  })
+})
+
+// Only Linux has names that are not text.
+if (process.platform === 'linux') {
+  it('files whose names look the same are told apart', async () => {
+    const home = newHome()
+    fs.mkdirSync(path.join(home, 'files'))
+    const file = (letter, type) =>
+      Buffer.concat([Buffer.from(path.join(home, 'files/')), Buffer.from([letter]), Buffer.from(type)])
+    for (const letter of [0xfe, 0xff]) {
+      fs.writeFileSync(file(letter, '.png'), png())
+      fs.writeFileSync(file(letter, '.txt'), 'sea')
+    }
+    const app = await openApp({ home })
+    try {
+      await app.says('2 files')
+      await app.waitForText('1 of 2', '.position')
+      await app.addTags('sea')
+      await app.clickTag('sea')
+      assert.deepEqual(await app.marks(), { sea: 'gone' })
+      await app.key(Key.ARROW_RIGHT)
+      await app.waitForText('2 of 2', '.position')
+      await app.until(async () => (await app.marks()).sea === 'all', 'the tags of the second file')
+    } finally {
+      await app.close()
+    }
+  })
+}
 
 describe('only some kinds of files', () => {
   let app

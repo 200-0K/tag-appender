@@ -3,6 +3,7 @@
 import { untrack } from 'svelte'
 import {
   api,
+  keyOf,
   on,
   type Boot,
   type Change,
@@ -174,19 +175,29 @@ class App {
    * then the first one is shown, whichever that is by now.
    */
   #untouched = false
+  /** How often the user did something. */
+  #touches = 0
   #settling = false
   #last: Promise<unknown> = Promise.resolve()
   /** The change to files that was asked for last, until it ends. */
   #change: Promise<boolean> | null = null
-  #steps = 0
+  /** Steps that are waiting for their turn. */
+  #steps: { by: number; turn: Promise<void> } | null = null
   /** The filter that the list really has. */
   #applied = NO_FILTER
   /** The order that was asked for, until the list has it. */
   #ordering = $state.raw<Order | null>(null)
+  #sorting: Promise<unknown> = Promise.resolve()
   order: Order = $derived(this.#ordering ?? this.library.order)
   /** Goes up whenever the files were put into another order. */
   sorted = $state(0)
+  /**
+   * What the user asked for, one after another. Everything takes its place here when it is asked for. A change to
+   * files must not wait for this once it runs, because what is in here can wait for the change.
+   */
   #queue: Promise<unknown> = Promise.resolve()
+  /** The question about the current file that is being answered. */
+  #asking: Promise<unknown> = Promise.resolve()
   #timer = 0
 
   async start() {
@@ -335,6 +346,7 @@ class App {
 
   touch = () => {
     this.#untouched = false
+    this.#touches++
   }
 
   async #open(workspace: Workspace) {
@@ -350,44 +362,76 @@ class App {
 
   /** Opens another workspace, without the filter of the one before. */
   async #enter(workspace: Workspace) {
+    this.#ordering = null
     this.filter = NO_FILTER
     await api.setFilter(NO_FILTER)
     this.filter = this.#applied = NO_FILTER
     return this.#open(workspace)
   }
 
-  /** Requests are answered in order. Steps that pile up while one is running become a single one. */
-  go(target: Target): Promise<void> {
-    if (target.to === 'step') {
-      const waiting = this.#steps !== 0
-      this.#steps += target.by
-      if (waiting) return Promise.resolve()
-    }
-    const next = this.#queue.then(async () => {
-      if (target.to === 'step') {
-        target = { to: 'step', by: this.#steps }
-        this.#steps = 0
-        if (target.by === 0) return
-      }
-      await this.#receive(await api.go(target))
+  /** One question at a time, so that an older answer never comes after a newer one. */
+  #ask(question: () => Promise<Focus | null | undefined>): Promise<void> {
+    const answer = this.#asking.then(async () => {
+      const focus = await question()
+      if (focus) await this.#receive(focus)
     })
-    this.#queue = next.catch(this.fail)
-    return this.#queue as Promise<void>
+    this.#asking = answer.catch(() => {})
+    return answer
+  }
+
+  /** Goes there right away. This is for what already had to wait for its turn. */
+  #look = (target: Target) => this.#ask(() => api.go(target))
+
+  go(target: Target): Promise<void> {
+    if (target.to === 'step') return this.#step(target.by)
+    return this.#inTurn(() => this.#look(target))
+  }
+
+  #inTurn(task: () => Promise<void>): Promise<void> {
+    const turn = this.#queue.then(task).catch(this.fail)
+    this.#queue = turn
+    return turn
+  }
+
+  /** Steps that pile up become a single one, unless something else was asked for in between. */
+  #step(by: number): Promise<void> {
+    if (this.#steps && this.#steps.turn === this.#queue) {
+      this.#steps.by += by
+      return this.#steps.turn
+    }
+    const steps = { by, turn: Promise.resolve() }
+    steps.turn = this.#inTurn(async () => {
+      if (this.#steps === steps) this.#steps = null
+      if (steps.by !== 0) await this.#look({ to: 'step', by: steps.by })
+    })
+    this.#steps = steps
+    return steps.turn
+  }
+
+  /**
+   * Changes the selected files. What was asked for before comes first, and what is asked for after it waits until it
+   * is noted which files these are.
+   */
+  #changeSelected(task: (noted: () => void) => Promise<unknown>): Promise<void> {
+    const before = this.#queue
+    let change!: Promise<void>
+    const noted = new Promise<void>((done) => {
+      change = this.#changeFiles(async () => {
+        await before
+        await task(done)
+      })
+    })
+    this.#queue = before.then(() => Promise.race([noted, change]))
+    return change
   }
 
   /** Selects only this file, unless it is selected already. */
-  include = (file: Row) => {
-    this.#queue = this.#queue
-      .then(async () => {
-        const focus = await api.include(file)
-        if (focus) await this.#receive(focus)
-      })
-      .catch(this.fail)
-  }
+  include = (file: Row) => void this.#inTurn(() => this.#ask(() => api.include(file)))
 
   async #receive(focus: Focus) {
     const before = this.focus
-    const same = before.file?.path === focus.file?.path && before.selected === focus.selected
+    const key = ({ file }: Focus) => file && keyOf(file)
+    const same = key(before) === key(focus) && before.selected === focus.selected
     this.focus = focus
     this.version++
     prepare(focus.file, focus.near)
@@ -408,9 +452,11 @@ class App {
     this.filter = wanted
     const next = this.#queue.then(async () => {
       if (this.filter !== wanted) return
-      const focus = await api.setFilter(wanted)
-      this.#applied = wanted
-      await this.#receive(focus)
+      await this.#ask(async () => {
+        const focus = await api.setFilter(wanted)
+        this.#applied = wanted
+        return focus
+      })
     })
     this.#queue = next.catch((e) => {
       // Looking for the files with a tag can be cancelled. Never show another filter than the one the list has.
@@ -420,21 +466,33 @@ class App {
     await this.#queue
   }
 
-  async setOrder(order: Order) {
+  setOrder(order: Order) {
     this.#ordering = order
+    const { id } = this.workspace
+    const touches = this.#touches
     // Files that are just being tagged come first. During a long task, there is no waiting.
-    if (!this.occupied) await this.#last
-    const next = this.#queue.then(async () => {
-      if (this.#ordering !== order) return
-      const focus = await api.setOrder(order)
-      this.library = { ...this.library, order }
-      this.sorted++
-      this.#untouched = focus.provisional
-      await this.#receive(focus)
-    })
-    this.#queue = next.catch(this.fail)
-    await this.#queue
-    if (this.#ordering === order) this.#ordering = null
+    const before = [this.#sorting, this.occupied ? null : this.#last]
+    const sort = async () => {
+      await Promise.all(before)
+      const isWanted = () => this.#ordering === order
+      if (!isWanted()) return
+      await api.readDetails(order)
+      await this.#ask(async () => {
+        const focus = isWanted() ? await api.setOrder(id, order) : null
+        if (!focus) return null
+        this.library = { ...this.library, order }
+        this.sorted++
+        // The first file can still be another one, but not for someone who went on meanwhile.
+        if (focus.provisional && this.#touches === touches) this.#untouched = true
+        return focus
+      })
+    }
+    this.#sorting = sort()
+      .catch(this.fail)
+      .then(() => {
+        if (this.#ordering === order) this.#ordering = null
+      })
+    return this.#sorting
   }
 
   get filtered() {
@@ -668,32 +726,30 @@ class App {
 
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
   tag = () => {
-    const { filter, sorted } = this
-    return this.#changeFiles(async () => {
-      await this.#queue
-      // It is about the files of this filter, which can fail or change meanwhile, and in this order.
-      const changed = this.filter !== filter ? 'filter' : this.sorted !== sorted ? 'order' : null
+    const { filter } = this
+    const sorting = this.#ordering !== null
+    return this.#changeSelected(async (noted) => {
+      // It is about the files in the order they had, and of this filter, which can fail or change meanwhile.
+      const changed = sorting ? 'order' : this.filter !== filter ? 'filter' : null
       if (changed) return this.say(`Nothing was tagged, because the ${changed} changed`, { kind: 'note' })
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
-      await this.#apply({
-        edit: { kind: 'set', on: [...this.choice.on], keep: [...this.choice.keep] },
-        moveFiles: this.workspace.moveOn && this.workspace.moveTo !== null
-      })
+      const edit = { kind: 'set' as const, on: [...this.choice.on], keep: [...this.choice.keep] }
+      await this.#apply({ edit, moveFiles: this.workspace.moveOn && this.workspace.moveTo !== null }, noted)
     })
   }
 
   /** Goes on with a change after its questions were answered. */
-  answer = (change: Change) => this.#changeFiles(() => this.#apply(change))
+  answer = (change: Change) => this.#changeSelected((noted) => this.#apply(change, noted))
 
-  async #apply(change: Change) {
-    const result = await api.apply(change)
+  async #apply(change: Change, noted: () => void) {
+    const result = await api.apply(change, noted)
     if (result.state === 'ask') {
       this.dialog = { kind: 'questions', questions: result.questions, change }
       return
     }
     this.#report(result)
-    await this.go(result.failed || result.cancelled ? { to: 'stay' } : { to: 'next' })
+    await this.#look(result.failed || result.cancelled ? { to: 'stay' } : { to: 'next' })
   }
 
   undo = () => {
@@ -709,14 +765,14 @@ class App {
         this.say(`Not everything could be undone: ${label}`, { kind: 'problem', errors: [...errors, help] })
       } else if (part) this.say(`Undone in ${part}`, { kind: 'undone' })
       else this.say(`Undone: ${label}`, { kind: 'undone' })
-      await this.go({ to: 'stay' })
+      await this.#look({ to: 'stay' })
     })
   }
 
   returnFile = (file: Row) =>
     this.#changeFiles(async () => {
       this.#report(await api.returnFile(file))
-      await this.go({ to: 'stay' })
+      await this.#look({ to: 'stay' })
     })
 
   // Saving and copying
@@ -768,7 +824,7 @@ class App {
           errors: failed > 1 ? errors : undefined
         })
       } else if (cancelled) this.say('Cancelled, nothing was saved', { kind: 'note' })
-      await this.go({ to: 'stay' })
+      await this.#look({ to: 'stay' })
     })
 
   /** What is seen of a file and can be copied. */
@@ -800,9 +856,9 @@ class App {
       this.dialog = { kind: 'autoTag' }
       return
     }
-    await this.#changeFiles(async () => {
-      this.#report(await api.autoTag())
-      await this.go({ to: 'stay' })
+    await this.#changeSelected(async (noted) => {
+      this.#report(await api.autoTag(noted))
+      await this.#look({ to: 'stay' })
     })
   }
 
@@ -824,7 +880,7 @@ class App {
   async #tagChanged(change: Promise<Changed>) {
     const result = await change
     if (result.state === 'done') this.#report(result)
-    await this.go({ to: 'stay' })
+    await this.#look({ to: 'stay' })
   }
 
   // Updates

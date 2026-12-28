@@ -127,6 +127,9 @@ export interface Filter {
 export type Known = Pick<Row, 'id' | 'path'>
 export const known = ({ id, path }: Known): Known => ({ id, path })
 
+/** What tells a file from others in the list. Names that are not valid text can look the same, but not their numbers. */
+export const keyOf = ({ id, path }: Known) => (path.includes('\uFFFD') ? id : path)
+
 export type Target =
   | { to: 'stay' | 'current' | 'first' | 'start' | 'end' | 'next' | 'all' | 'none' }
   | { to: 'step'; by: number }
@@ -372,7 +375,8 @@ export const api = {
   rowsOnScreen: (start: number, count: number, visible: number) =>
     invoke<void>('rows_on_screen', { start, count, visible }),
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
-  setOrder: (order: Order) => invoke<Focus>('set_order', { order }),
+  readDetails: (order: Order) => invoke<void>('read_details', { order }),
+  setOrder: (workspace: number, order: Order) => invoke<Focus | null>('set_order', { workspace, order }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
   setBookmark: (file: Row, on: boolean) => invoke<void>('set_bookmark', { file: known(file), on }),
   /** How much there is from the last `minutes`, or from all time. */
@@ -393,13 +397,15 @@ export const api = {
   copyText: (text: string) => invoke<void>('copy_text', { text }),
   showInFolder: (path: string) => invoke<void>('show_in_folder', { path }),
 
-  apply: (change: Change) => invoke<Changed>('apply', { change }),
+  /** `noted` is called when other files can be selected, because from then on it is known which ones this is about. */
+  apply: (change: Change, noted: () => void) =>
+    invoke<Changed>('apply', { change, noted: new Channel(noted) }),
   changeTag: (tag: string, to: string | null) => invoke<Changed>('change_tag', { tag, to }),
   undoable: () => invoke<{ id: number; label: string } | null>('undoable'),
   /** Also returns the tag list that something was put back into. */
   undo: () => invoke<{ label: string; errors: string[]; part: string | null; list: number | null }>('undo'),
   returnFile: (file: Row) => invoke<Summary>('return_file', { file: known(file) }),
-  autoTag: () => invoke<Summary>('auto_tag'),
+  autoTag: (noted: () => void) => invoke<Summary>('auto_tag', { noted: new Channel(noted) }),
   cancel: () => invoke<void>('cancel'),
 
   /** Returns how the list looks now, and what was done if that can be undone. */
