@@ -282,6 +282,30 @@ describe('undo', () => {
     await app.says('Tagged a.png')
   })
 
+  it('tells what was done before the files are shown again', async () => {
+    await app.clickUndo()
+    await app.says('Undone: Tagged a.png')
+    await app.run(() => {
+      window.quick = window.fetch
+      const shown = new Promise((done) => (window.show = done))
+      window.fetch = async (address, ...rest) => {
+        if (String(address).endsWith('/go')) await shown
+        return window.quick(address, ...rest)
+      }
+    })
+    await app.click('#tag')
+    await app.says('Tagged a.png')
+    // The next change waits until they are.
+    await app.clickUndo()
+    assert.deepEqual(app.files(), ['a.png', 'a.txt'])
+    await app.run(() => window.show())
+    await app.says('Undone: Tagged a.png')
+    assert.deepEqual(app.files(), ['a.png'])
+    await app.run(() => (window.fetch = window.quick))
+    await app.click('#tag')
+    await app.says('Tagged a.png')
+  })
+
   it('takes back the last change while something is copied', async () => {
     await app.run(() => {
       const copy = { key: 'c', code: 'KeyC', ctrlKey: true, bubbles: true, cancelable: true }

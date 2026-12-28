@@ -58,8 +58,8 @@ import { carry, click, drop, NOTHING, reset, UNKNOWN, type Choice, type Known } 
 const SHOWN_FOR = 5000
 const REMEMBERED = 8
 
-/** Changes something, and returns how to tell what came of it. */
-type Task = () => Promise<(() => void) | void>
+/** Changes something. Returns how to tell what came of it, and which file is looked at then. */
+type Task = () => Promise<{ tell?: () => void; look?: Target } | void>
 
 export type Dialog =
   | { kind: 'questions'; questions: Questions; change: Change }
@@ -182,6 +182,8 @@ class App {
   #touches = 0
   #settling = false
   #last: Promise<unknown> = Promise.resolve()
+  /** When the newest task began, or sorting was asked for. */
+  #began = 0
   /** The change to files that was asked for last, until it ends. */
   #change: Promise<boolean> | null = null
   /** Steps that are waiting for their turn. */
@@ -270,23 +272,26 @@ class App {
    * problems. During a long task with many steps, further ones are not taken, unless they are part of something that
    * was begun before. Returns whether there is something new to undo.
    *
-   * A task returns how to tell what came of it. That is only told once the task has ended, because what is pressed
-   * after reading it is not about this task any more.
+   * What came of a task is told once it has ended, because what is pressed after reading it is not about this task any
+   * more. Only the next task also waits until the files are shown as they are now.
    */
   #work(task: Task, begun = false): Promise<boolean> {
     if (this.occupied && !begun) return Promise.resolve(false)
-    const work = Promise.all([this.#last, this.#sorting]).then(async () => {
+    const ended = Promise.all([this.#last, this.#sorting]).then(async () => {
       const before = this.undoable?.id ?? 0
       this.#busy = true
-      const tell = await task().catch((e) => () => this.fail(e))
-      this.#busy = false
+      this.#began = Date.now()
+      const outcome = await task().catch((e) => ({ tell: () => this.fail(e), look: undefined }))
       this.#jobChanged(null)
       await this.#readUndoable()
-      tell?.()
-      return (this.undoable?.id ?? 0) > before
+      outcome?.tell?.()
+      return { look: outcome?.look, changed: (this.undoable?.id ?? 0) > before }
     })
-    this.#last = work
-    return work
+    this.#last = ended.then(async ({ look }) => {
+      if (look) await this.#look(look).catch(this.fail)
+      this.#busy = false
+    })
+    return ended.then(({ changed }) => changed)
   }
 
   /** Does something that undo can take back. */
@@ -300,9 +305,9 @@ class App {
 
   #jobChanged(job: Job | null) {
     this.job = job
-    // What was said before does not come back after it.
-    if (job) this.#passing = null
-    else this.stopping = false
+    if (!job) this.stopping = false
+    // What was said before it was asked for does not come back after it.
+    else if (this.#passing && this.#passing.at < this.#began) this.#passing = null
   }
 
   cancel = () => {
@@ -484,6 +489,7 @@ class App {
     // Files that are just being tagged come first, but during a long task there is no waiting. Sorting is one itself.
     const waits = this.#ordering !== null || !this.occupied
     this.#ordering = order
+    this.#began = Date.now()
     const { id } = this.workspace
     const touches = this.#touches
     const before = [this.#queue, this.#sorting, waits ? this.#last : null]
@@ -743,7 +749,7 @@ class App {
     return this.#changeSelected(async (noted) => {
       // It is about the files of this filter, which can fail or change meanwhile.
       if (this.filter !== filter) {
-        return () => this.say('Nothing was tagged, because the filter changed', { kind: 'note' })
+        return { tell: () => this.say('Nothing was tagged, because the filter changed', { kind: 'note' }) }
       }
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
@@ -756,14 +762,14 @@ class App {
   /** Goes on with a change after its questions were answered. It is known which files that is about. */
   answer = (change: Change) => this.#changeFiles(() => this.#apply(change, () => {}), true)
 
-  async #apply(change: Change, noted: () => void) {
+  async #apply(change: Change, noted: () => void): ReturnType<Task> {
     const result = await api.apply(change, noted)
     if (result.state === 'ask') {
       this.dialog = { kind: 'questions', questions: result.questions, change }
       return
     }
-    await this.#look(result.failed || result.cancelled ? { to: 'stay' } : { to: 'next' })
-    return () => this.#report(result)
+    const look = { to: result.failed || result.cancelled ? ('stay' as const) : ('next' as const) }
+    return { tell: () => this.#report(result), look }
   }
 
   undo = () => {
@@ -771,25 +777,24 @@ class App {
     const change = this.#change
     return this.#work(async () => {
       if (change && !(await change)) return
-      if (!this.undoable) return () => this.say('Nothing to undo', { kind: 'note' })
+      if (!this.undoable) return { tell: () => this.say('Nothing to undo', { kind: 'note' }) }
       const { label, errors, part, list } = await api.undo()
       if (list !== null && list === this.list?.id) await this.editList({ do: 'read' })
-      await this.#look({ to: 'stay' })
-      return () => {
+      const tell = () => {
         if (errors.length) {
           const help = 'If a file is open in another program, close it and undo again.'
           this.say(`Not everything could be undone: ${label}`, { kind: 'problem', errors: [...errors, help] })
         } else if (part) this.say(`Undone in ${part}`, { kind: 'undone' })
         else this.say(`Undone: ${label}`, { kind: 'undone' })
       }
+      return { tell, look: { to: 'stay' } }
     })
   }
 
   returnFile = (file: Row) =>
     this.#changeFiles(async () => {
       const result = await api.returnFile(file)
-      await this.#look({ to: 'stay' })
-      return () => this.#report(result)
+      return { tell: () => this.#report(result), look: { to: 'stay' } }
     })
 
   // Saving and copying
@@ -832,13 +837,12 @@ class App {
   #save = (task: Parameters<typeof drawing<Saved>>[0], note: string | null) =>
     this.#changeFiles(() => this.#saved(task, note))
 
-  async #saved(task: Parameters<typeof drawing<Saved>>[0], note: string | null) {
+  async #saved(task: Parameters<typeof drawing<Saved>>[0], note: string | null): ReturnType<Task> {
     const saved = await drawing(task)
     const { label, failed, errors, cancelled, path } = saved
     const missed = failed && (failed === 1 ? errors[0] : `Could not save ${plural(failed, 'file')}`)
     const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
-    await this.#look({ to: 'stay' })
-    return () => {
+    const tell = () => {
       if (text.length) {
         this.say(text.join('. '), {
           kind: failed ? 'problem' : 'done',
@@ -847,6 +851,7 @@ class App {
         })
       } else if (cancelled) this.say('Cancelled, nothing was saved', { kind: 'note' })
     }
+    return { tell, look: { to: 'stay' } }
   }
 
   /** What is seen of a file and can be copied. */
@@ -861,7 +866,7 @@ class App {
   copy = (file: Row, seen: Seen) =>
     this.#work(async () => {
       await drawing((ask) => api.copy(file, seen, ask))
-      return () => this.say('Copied, paste it in any app')
+      return { tell: () => this.say('Copied, paste it in any app') }
     })
 
   /** Goes to a file, also if the filter hides it, or if it is in a folder that is not open any more. */
@@ -880,8 +885,7 @@ class App {
     }
     await this.#changeSelected(async (noted) => {
       const result = await api.autoTag(noted)
-      await this.#look({ to: 'stay' })
-      return () => this.#report(result)
+      return { tell: () => this.#report(result), look: { to: 'stay' } }
     })
   }
 
@@ -889,7 +893,8 @@ class App {
   changeTagInFiles = (tag: string, to: string | null) =>
     this.#changeFiles(async () => {
       const count = await api.countWithTag(tag)
-      if (count === 0) return () => this.say(`No file here has the tag ${named(tag)}`, { kind: 'note' })
+      if (count === 0)
+        return { tell: () => this.say(`No file here has the tag ${named(tag)}`, { kind: 'note' }) }
       const files = plural(count, 'file')
       this.dialog = {
         kind: 'confirm',
@@ -900,10 +905,9 @@ class App {
       }
     })
 
-  async #tagChanged(change: Promise<Changed>) {
+  async #tagChanged(change: Promise<Changed>): ReturnType<Task> {
     const result = await change
-    await this.#look({ to: 'stay' })
-    if (result.state === 'done') return () => this.#report(result)
+    return { tell: () => result.state === 'done' && this.#report(result), look: { to: 'stay' } }
   }
 
   // Updates
