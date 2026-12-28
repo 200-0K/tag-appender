@@ -187,6 +187,7 @@ class App {
   #applied = NO_FILTER
   /** The order that was asked for, until the list has it. */
   #ordering = $state.raw<Order | null>(null)
+  /** Sorting, and what waits for it. */
   #sorting: Promise<unknown> = Promise.resolve()
   order: Order = $derived(this.#ordering ?? this.library.order)
   /** Goes up whenever the files were put into another order. */
@@ -263,11 +264,11 @@ class App {
 
   /**
    * Runs tasks that change files one after another, so that quick presses are not lost, and reports
-   * problems. During a long task with many steps, further ones are not taken. Returns whether there is
-   * something new to undo.
+   * problems. During a long task with many steps, further ones are not taken, unless they are part of something that
+   * was begun before. Returns whether there is something new to undo.
    */
-  #work(task: () => Promise<unknown>): Promise<boolean> {
-    if (this.occupied) return Promise.resolve(false)
+  #work(task: () => Promise<unknown>, begun = false): Promise<boolean> {
+    if (this.occupied && !begun) return Promise.resolve(false)
     const work = Promise.all([this.#last, this.#sorting]).then(async () => {
       const before = this.undoable?.id ?? 0
       this.#busy = true
@@ -287,9 +288,9 @@ class App {
   }
 
   /** Does something that undo can take back. */
-  async #changeFiles(task: () => Promise<unknown>) {
-    if (this.occupied) return
-    const change = this.#work(task)
+  async #changeFiles(task: () => Promise<unknown>, begun = false) {
+    if (this.occupied && !begun) return
+    const change = this.#work(task, begun)
     this.#change = change
     await change
     if (this.#change === change) this.#change = null
@@ -452,31 +453,36 @@ class App {
   async setFilter(change: Partial<Filter>) {
     const wanted = { ...this.filter, ...change }
     this.filter = wanted
-    // Both have to go through all files.
-    const sorting = wanted.tag === null ? null : this.#sorting
-    const next = this.#queue.then(async () => {
-      await sorting
-      if (this.filter !== wanted) return
-      await this.#ask(async () => {
-        const focus = await api.setFilter(wanted)
-        this.#applied = wanted
-        return focus
+    const filter = () => {
+      const turn = this.#queue.then(async () => {
+        if (this.filter !== wanted) return
+        await this.#ask(async () => {
+          const focus = await api.setFilter(wanted)
+          this.#applied = wanted
+          return focus
+        })
       })
-    })
-    this.#queue = next.catch((e) => {
-      // Looking for the files with a tag can be cancelled. Never show another filter than the one the list has.
-      if (this.filter === wanted) this.filter = this.#applied
-      this.fail(e)
-    })
-    await this.#queue
+      const done = turn.catch((e) => {
+        // Looking for the files with a tag can be cancelled. Never show another filter than the one the list has.
+        if (this.filter === wanted) this.filter = this.#applied
+        this.fail(e)
+      })
+      this.#queue = done
+      return done
+    }
+    if (wanted.tag === null || !this.#ordering) return filter()
+    // Sorting also goes through all files. Those can be looked at meanwhile, so this takes its turn only afterwards.
+    this.#sorting = this.#sorting.then(filter)
+    await this.#sorting
   }
 
   setOrder(order: Order) {
+    // Files that are just being tagged come first, but during a long task there is no waiting. Sorting is one itself.
+    const waits = this.#ordering !== null || !this.occupied
     this.#ordering = order
     const { id } = this.workspace
     const touches = this.#touches
-    // Files that are just being tagged come first. During a long task, there is no waiting.
-    const before = [this.#queue, this.#sorting, this.occupied ? null : this.#last]
+    const before = [this.#queue, this.#sorting, waits ? this.#last : null]
     const sort = async () => {
       await Promise.all(before)
       // Files can be looked at meanwhile, in the order they still have.
@@ -743,8 +749,8 @@ class App {
     })
   }
 
-  /** Goes on with a change after its questions were answered. */
-  answer = (change: Change) => this.#changeSelected((noted) => this.#apply(change, noted))
+  /** Goes on with a change after its questions were answered. It is known which files that is about. */
+  answer = (change: Change) => this.#changeFiles(() => this.#apply(change, () => {}), true)
 
   async #apply(change: Change, noted: () => void) {
     const result = await api.apply(change, noted)
