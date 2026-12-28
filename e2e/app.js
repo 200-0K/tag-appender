@@ -348,11 +348,12 @@ class Driven {
     await this.#clickFound(() => this.driver.findElement(By.css(selector)), options)
   }
 
-  /** A list that is just being read again can replace the element before it is clicked. */
+  /** A list that is just being read again can replace the element while it is looked for, or before it is clicked. */
   async #clickFound(find, options) {
-    await this.clickOn(await find(), options).catch(async (e) => {
+    const click = async () => this.clickOn(await find(), options)
+    await click().catch((e) => {
       if (e.name !== 'StaleElementReferenceError') throw e
-      await this.clickOn(await find(), options)
+      return click()
     })
   }
 
