@@ -30,21 +30,7 @@ jobs:
       - run: tauri-driver --help || cargo install tauri-driver --locked
         shell: bash
       - run: |
-          mkdir snapshots
-          $env:SNAPSHOTS = "$PWD/snapshots"
           $env:NATIVE_DRIVER = ./scripts/edge-driver.ps1
           node e2e/measure.js
         env:
           APP: target/${{ matrix.build }}/tag-appender.exe
-      - name: What the threads were doing
-        run: |
-          $cdb = 'C:/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe'
-          if (-not (Test-Path $cdb)) { choco install windows-sdk-10-version-2004-windbg -y --no-progress }
-          Test-Path $cdb
-          foreach ($file in Get-ChildItem snapshots/*.dmp) {
-            "##### $($file.Name)"
-            & $cdb -z $file -y "$PWD/target/${{ matrix.build }};srv*C:/symbols*https://msdl.microsoft.com/download/symbols" -c '~0 k 45; q'
-          }
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with: { name: 'snapshots-${{ matrix.build }}', path: snapshots, if-no-files-found: ignore }
