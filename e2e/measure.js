@@ -44,94 +44,44 @@ const invoke = (name, args) =>
     name,
     args ?? {}
   )
-const labels = (on) =>
-  app.run((on) => {
-    window.watch ??= new MutationObserver(window.strip)
-    window.watch.disconnect()
-    if (on) window.restore()
-    else {
-      window.strip()
-      window.watch.observe(document.body, { subtree: true, childList: true, attributeFilter: ['title'] })
-    }
-  }, on)
-await app.run(() => {
-  window.strip = () =>
-    document.querySelectorAll('[title]').forEach((e) => {
-      e.dataset.label = e.title
-      e.removeAttribute('title')
-    })
-  window.restore = () =>
-    document.querySelectorAll('[data-label]').forEach((e) => {
-      e.title = e.dataset.label
-      delete e.dataset.label
-    })
-})
-
-const once = async () => {
-  await app.run(() => document.querySelector('.row button[role=option]').click())
-  await app.run(() =>
-    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
-  )
-  await app.waitForText(`1 of ${COUNT.toLocaleString('en')}`, '.position')
-  await app.openGrid()
-  await app.key('g')
-  await app.until(() => app.has('.row'), 'the list')
-  const result = await app.driver.executeAsyncScript((done) => {
-    const box = document.querySelector('.files')
-    const top = box.getBoundingClientRect().top
-    const epoch = () => performance.timeOrigin + performance.now()
-    const began = epoch()
-    let frames = 0
-    const tick = () => {
-      if (++frames < 40) return ((box.scrollTop += 300), requestAnimationFrame(tick))
-      const stopped = epoch()
-      const look = () => {
-        const row = [...box.querySelectorAll('.row')].find((e) => e.getBoundingClientRect().bottom > top + 8)
-        const right = Math.abs(Number(row.innerText.trim().slice(0, 4)) - box.scrollTop / 44) <= 1
-        const took = Math.round(epoch() - stopped)
-        if (right || took > 5000) done({ began, stopped, took, notes: window.notes.splice(0) })
-        else requestAnimationFrame(look)
-      }
-      look()
-    }
-    requestAnimationFrame(tick)
-  })
-  // The end of what still holds the thread belongs to it.
-  await new Promise((done) => setTimeout(done, 1500))
-  return { ...result, notes: [...result.notes, ...(await invoke('trace'))] }
+const open = {
+  'the sort menu': () => app.click('[title^="Sort"]'),
+  'the menu of a file': async () =>
+    app.clickOn((await app.driver.findElements({ css: '.row' }))[2], { right: true }),
+  settings: () => app.click('[title="Settings"]')
 }
-const ways = {
-  'pointer over the window': async () => (await labels(true), await invoke('pointer', { x: 512, y: 384 })),
-  'pointer outside of it': async () => (await labels(true), await invoke('pointer', { x: 1022, y: 766 })),
-  'pointer over it, without labels': async () => (
-    await labels(false),
-    await invoke('pointer', { x: 512, y: 384 })
-  )
-}
-const all = Object.fromEntries(Object.keys(ways).map((way) => [way, []]))
-let shown = 0
+const steps = {}
+await invoke('pointer', { x: 1022, y: 766 })
 for (let round = 0; round < Number(process.env.ROUNDS ?? 8); round++) {
-  // The other way round every time, so that none is always after the same one.
-  const order = Object.entries(ways)
-  for (const [way, prepare] of round % 2 ? order.reverse() : order) {
-    await prepare()
-    await new Promise((done) => setTimeout(done, 1500))
-    await invoke('trace')
-    const { began, stopped, took, notes } = await once()
-    const lines = notes.filter(([at]) => at > began - 900 && at < stopped + 1500)
-    const held = lines.map(([, what]) => Number(/^main thread took (\d+)/.exec(what)?.[1] ?? 0))
-    all[way].push([took, Math.max(0, ...held)])
-    if (Math.max(...held) > 100 && shown++ < 9) {
-      console.log(`== ${way}: files ${took} ms late, thread held ${Math.max(...held)} ms`)
-      for (const [at, what] of lines.sort((a, b) => a[0] - b[0]))
-        if (!/ came$| runs, /.test(what)) console.log(`    ${Math.round(at - stopped)}: ${what}`)
+  for (const [what, show] of Object.entries(open)) {
+    for (const [step, act] of [
+      ['opening', show],
+      ['closing', () => app.key('\uE00C')]
+    ]) {
+      await new Promise((done) => setTimeout(done, 700))
+      await invoke('trace')
+      const began = Date.now()
+      await act()
+      // How long the app takes to answer right after it.
+      const answer = await app.driver.executeAsyncScript((done) => {
+        const start = performance.now()
+        window.__TAURI_INTERNALS__
+          .invoke('has_file', { path: 'x' })
+          .then(() => done(Math.round(performance.now() - start)))
+      })
+      await new Promise((done) => setTimeout(done, 700))
+      const lines = (await invoke('trace')).filter(([at]) => at >= began - 20)
+      const held = lines.map(([, line]) => Number(/^main thread took (\d+)/.exec(line)?.[1] ?? 0))
+      const moved = lines.filter(([, line]) =>
+        /^WINDOW (moved|created|destroyed): Chrome_WidgetWin_0 of app/.test(line)
+      ).length
+      ;(steps[`${step} ${what}`] ??= []).push([answer, Math.max(0, ...held), moved])
     }
   }
 }
-for (const [way, times] of Object.entries(all))
+for (const [step, times] of Object.entries(steps))
   console.log(
-    `RESULT ${way}: files late by ${times.map((t) => t[0]).join(' ')} | thread held for ${times.map((t) => t[1]).join(' ')}`
+    `RESULT ${step}: answer after ${times.map((t) => t[0]).join(' ')} | thread held for ${times.map((t) => t[1]).join(' ')} | windows changed ${times.map((t) => t[2]).join(' ')}`
   )
-await labels(true)
 await app.close()
 process.exit()
