@@ -67,3 +67,49 @@ fn snapshot() {
 pub fn trace() -> Vec<(f64, String)> {
     std::mem::take(&mut LINES.lock().unwrap())
 }
+
+/// Puts the mouse pointer somewhere on the screen.
+#[tauri::command]
+pub fn pointer(x: i32, y: i32) {
+    #[cfg(windows)]
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y) };
+    #[cfg(not(windows))]
+    let _ = (x, y);
+}
+
+/// Notes every window of this app and its web view that is shown, hidden or moved.
+#[cfg(windows)]
+pub fn windows() {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn seen(_: HWINEVENTHOOK, event: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+        if object != OBJID_WINDOW.0 {
+            return;
+        }
+        let what = match event {
+            EVENT_OBJECT_CREATE => "created",
+            EVENT_OBJECT_DESTROY => "destroyed",
+            EVENT_OBJECT_SHOW => "shown",
+            EVENT_OBJECT_HIDE => "hidden",
+            EVENT_OBJECT_REORDER => "reordered",
+            EVENT_OBJECT_LOCATIONCHANGE => "moved",
+            _ => return,
+        };
+        let (mut name, mut place, mut process) = ([0; 64], RECT::default(), 0);
+        let length = GetClassNameW(window, &mut name) as usize;
+        let _ = GetWindowRect(window, &mut place);
+        GetWindowThreadProcessId(window, Some(&mut process));
+        let name = String::from_utf16_lossy(&name[..length]);
+        let whose = if process == std::process::id() { "app" } else { "other" };
+        let RECT { left, top, right, bottom } = place;
+        note(now(), format!("WINDOW {what}: {name} of {whose} at {left},{top} to {right},{bottom}"));
+    }
+    std::thread::spawn(|| unsafe {
+        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(seen), 0, 0, WINEVENT_OUTOFCONTEXT);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+            DispatchMessageW(&message);
+        }
+    });
+}

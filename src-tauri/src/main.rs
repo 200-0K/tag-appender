@@ -61,6 +61,8 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             trace::watch(handle.clone());
+            #[cfg(windows)]
+            trace::windows();
             if let Err(e) = start(&handle, own_data.as_deref(), folder.as_deref()) {
                 handle.dialog().message(format!("{e:#}")).kind(MessageDialogKind::Error).title("Tag Appender").blocking_show();
                 handle.exit(1);
@@ -71,6 +73,7 @@ fn main() {
             trace::note(trace::now(), format!("{} came", invoke.message.command()));
             let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
                 trace::trace,
+                trace::pointer,
                 commands::boot,
                 commands::set_setting,
                 commands::save_workspace,

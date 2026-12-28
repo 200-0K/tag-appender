@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [debug, release]
+        build: [release]
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
