@@ -2,7 +2,7 @@
 
 Tag any file quickly, in folders of any size. Tags are saved in a small text file next to each file, so other programs can read them and nothing is locked into this app.
 
-<p align="center"><img src="docs/demo.gif" width="850" alt="Tagging a few photos one by one, then several at once in the grid"></p>
+<p align="center"><img src="docs/demo.gif" width="850" alt="Tagging a few photos one by one, then several at once in the grid, and sorting them by date"></p>
 
 ## What it does
 
@@ -47,7 +47,7 @@ Click the name of a tag to select only that one. Its **checkbox** adds or remove
 
 **Order**: the button with the two arrows sorts the files by name, date or size. The next file is then the next one in that order. Each workspace keeps its own.
 
-<p align="center"><img src="docs/grid.webp" width="850" alt="Several photos selected in the grid"></p>
+<p align="center"><img src="docs/grid.webp" width="850" alt="Several photos selected in the grid, with the newest first"></p>
 
 **Tag lists**: type or paste tags into the field above the list, separated by commas or line breaks. The button with the ticks lets you select several tags with Shift and Ctrl, to move, lock or delete them. `New group` there adds a group, and the `⋯` next to its name renames or deletes it. Drag tags into groups, and tags and groups to sort them. Right-click a tag to rename or remove it in every file of the folder.
 

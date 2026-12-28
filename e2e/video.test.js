@@ -33,6 +33,14 @@ function players() {
   return [...lines.matchAll(/pipe\\tag-appender-(\d+)-/g)].map((m) => Number(m[1]))
 }
 
+/** Back to the start, where it goes on as it was. After its end, it plays again. */
+const rewind = (app) =>
+  app.run(() => {
+    const position = document.querySelector('[aria-label="Position"]')
+    position.value = 0
+    for (const type of ['input', 'change']) position.dispatchEvent(new Event(type, { bubbles: true }))
+  })
+
 describe('video with the bundled player', { skip: process.platform !== 'win32' }, () => {
   let app
   before(async () => {
@@ -54,21 +62,23 @@ describe('video with the bundled player', { skip: process.platform !== 'win32' }
   })
 
   it('pauses with the space bar', async () => {
+    // It is a short one, and may have ended by now. Then the space bar would play it again.
+    await rewind(app)
+    await app.until(async () => (await seconds(app)) < 1, 'the start')
+    await app.until(() => app.has('.controls [title^="Pause"]'), 'the video to play')
     await app.key(' ')
     await app.until(() => app.has('.controls [title^="Play"]'), 'the pause')
+    assert.ok((await seconds(app)) < 2.5, 'it is not the end')
   })
 
   it('stays paused, also when it was still telling where it is', async () => {
+    await rewind(app)
     const wrong = await app.run(async () => {
       const wait = (ms) => new Promise((done) => setTimeout(done, ms))
       const press = () =>
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }))
       const isPaused = () => !!document.querySelector('.controls [title^="Play"]')
       const wrong = []
-      // It is a short one, and must not end meanwhile.
-      const position = document.querySelector('[aria-label="Position"]')
-      position.value = 0
-      for (const type of ['input', 'change']) position.dispatchEvent(new Event(type, { bubbles: true }))
       for (let round = 0; round < 30; round++) {
         press()
         await wait(25 + round)
