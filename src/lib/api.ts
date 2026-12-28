@@ -148,6 +148,8 @@ export interface Change {
   moveFiles: boolean
   shared?: Shared
   clash?: Clash
+  /** Whether this goes on after a question. It is about the same files then, whichever are selected by now. */
+  answered: boolean
 }
 
 export interface Questions {
@@ -375,8 +377,8 @@ export const api = {
   rowsOnScreen: (start: number, count: number, visible: number) =>
     invoke<void>('rows_on_screen', { start, count, visible }),
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
-  readDetails: (order: Order) => invoke<void>('read_details', { order }),
-  setOrder: (workspace: number, order: Order) => invoke<Focus | null>('set_order', { workspace, order }),
+  /** Whether this workspace is still the open one. */
+  sort: (workspace: number, order: Order) => invoke<boolean>('sort', { workspace, order }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
   setBookmark: (file: Row, on: boolean) => invoke<void>('set_bookmark', { file: known(file), on }),
   /** How much there is from the last `minutes`, or from all time. */
@@ -390,8 +392,8 @@ export const api = {
   save: (file: Row, wanted: Wanted[], place: Place, ask: Channel<Ask>) =>
     invoke<Saved>('save', { file: known(file), wanted, place, ask }),
   /** Saves what `every` says for the selected files. */
-  saveEvery: (every: Every, place: Place, ask: Channel<Ask>) =>
-    invoke<Saved>('save_every', { every, place, ask }),
+  saveEvery: (every: Every, place: Place, ask: Channel<Ask>, noted: () => void) =>
+    invoke<Saved>('save_every', { every, place, ask, noted: new Channel(noted) }),
   countSelected: () => invoke<Counted>('count_selected'),
   copy: (file: Row, seen: Seen, ask: Channel<Ask>) => invoke<void>('copy', { file: known(file), seen, ask }),
   copyText: (text: string) => invoke<void>('copy_text', { text }),

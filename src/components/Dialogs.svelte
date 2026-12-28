@@ -79,7 +79,7 @@
       if (answers.clash) app.set('clash', clash)
     }
     close()
-    app.answer({ ...change, ...answers })
+    app.answer({ ...change, ...answers, answered: true })
   }
 
   async function saveAutoTag(andRun: boolean) {

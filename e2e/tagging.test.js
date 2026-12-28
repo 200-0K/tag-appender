@@ -228,16 +228,17 @@ describe('tagging one file at a time', () => {
   })
 })
 
+/** Each one is heard before the next one, but none waits for what the one before it does. */
+const press = (app, ...keys) =>
+  app.run(async (keys) => {
+    for (const key of keys) {
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      for (let i = 0; i < 50; i++) await null
+    }
+  }, keys)
+
 describe('keys that come faster than the app can answer', () => {
   let app
-  /** Each one is heard before the next one, but none waits for what the one before it does. */
-  const press = (...keys) =>
-    app.run(async (keys) => {
-      for (const key of keys) {
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
-        for (let i = 0; i < 50; i++) await null
-      }
-    }, keys)
   const tagged = () => app.files().filter((name) => name.endsWith('.txt'))
   before(async () => {
     const names = Array.from({ length: 30 }, (_, n) => `${n + 1}.png`)
@@ -250,7 +251,7 @@ describe('keys that come faster than the app can answer', () => {
 
   it('a file gets its tags, however soon the next one is wanted', async () => {
     for (let n = 1; n <= 10; n += 3) {
-      await press('Enter', 'ArrowRight')
+      await press(app, 'Enter', 'ArrowRight')
       // One further because it was tagged, and one for the key.
       await app.waitForFile(`${n + 2}.png`)
       assert.ok(tagged().includes(`${n}.txt`), `${n} of ${tagged()}`)
@@ -261,14 +262,14 @@ describe('keys that come faster than the app can answer', () => {
 
   it('steps before and after it stay apart', async () => {
     await app.waitForFile('13.png')
-    await press('ArrowRight', 'ArrowRight', 'Enter', 'ArrowRight', 'ArrowRight')
+    await press(app, 'ArrowRight', 'ArrowRight', 'Enter', 'ArrowRight', 'ArrowRight')
     await app.until(() => tagged().length === 5, 'the tags')
     assert.ok(tagged().includes('15.txt'), `${tagged()}`)
     await app.waitForFile('18.png')
   })
 
   it('also when a file is still being tagged', async () => {
-    await press('Enter', 'Enter', 'ArrowRight', 'Enter', 'ArrowLeft', 'ArrowLeft')
+    await press(app, 'Enter', 'Enter', 'ArrowRight', 'Enter', 'ArrowLeft', 'ArrowLeft')
     await app.waitForFile('20.png')
     await app.until(() => tagged().length === 8, 'the tags')
     const wanted = [18, 19, 21].map((n) => `${n}.txt`)
@@ -278,6 +279,26 @@ describe('keys that come faster than the app can answer', () => {
       `${tagged()}`
     )
   })
+})
+
+it('a question is about the files it was asked for, whichever is on screen by then', async () => {
+  const app = await openApp({
+    files: { 'cat.gif': png(), 'cat.png': png(), 'cat.txt': 'pet', 'dog.png': png() }
+  })
+  try {
+    await app.waitForFile('cat.gif')
+    await app.addTags('pet, funny')
+    await app.clickTag('funny', { ctrl: true })
+    await press(app, 'Enter', 'ArrowRight', 'ArrowRight')
+    await app.waitForText('These files need their own names', 'dialog')
+    await app.waitForFile('dog.png')
+    await app.key(Key.ENTER)
+    await app.until(() => app.read('cat (1).txt') === 'funny,pet', 'the new names')
+    await app.until(() => app.read('cat (2).txt') === 'pet', 'the tags of the other file')
+    assert.equal(app.read('dog.txt'), null)
+  } finally {
+    await app.close()
+  }
 })
 
 // Only Linux has names that are not text.

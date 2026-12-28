@@ -31,6 +31,8 @@ pub struct App {
     cancel_scan: Mutex<Arc<AtomicBool>>,
     /// Counts selections, so that reading the tags of an outdated one stops early.
     pub selection: AtomicU64,
+    /// The files that the last question was about.
+    pub asked: Mutex<Vec<PathBuf>>,
     pub media: Arc<Media>,
     /// Kept, because on Linux what was copied is gone together with it.
     clipboard: Mutex<Option<arboard::Clipboard>>,
@@ -138,6 +140,7 @@ impl App {
             cancel_work: Mutex::default(),
             cancel_scan: Mutex::default(),
             selection: AtomicU64::new(0),
+            asked: Mutex::default(),
             media: Media::start(),
             clipboard: Mutex::default(),
             drawings: Drawings::default(),
@@ -253,34 +256,28 @@ impl App {
                 }
             }
         }
+        if complete {
+            view.wanted = None;
+        }
         drop(view);
         self.tell_library();
     }
 
-    /// Reads what is needed to sort the files. That can take long, and they can be looked at meanwhile.
-    pub fn read_details(&self, order: Order) -> Result<()> {
+    /// Sorts the list, and does so again whenever its workspace is opened. Returns whether that is the open one.
+    pub fn sort(&self, workspace: i64, order: Order) -> Result<bool> {
         self.work("Sorting the files", |job| {
-            let library = self.view().library.clone();
-            let details = library.read_details(order, &job.cancel, |done, total| job.progress(done, total));
-            drop(library);
+            if self.view().workspace != workspace {
+                return Ok(false);
+            }
+            // The files can be looked at meanwhile, and keep their numbers until the end.
+            let now = || self.view().library.clone();
+            let details = now().read_details(order, &job.cancel, |done, total| job.progress(done, total));
             // Also if it was cancelled, so that the next time takes less long.
             self.view().library_mut().learn(&details);
             ensure!(!job.cancel.load(Relaxed), "Cancelled.");
-            Ok(())
-        })
-    }
-
-    /// Sorts the list, and does so again whenever its workspace is opened. Returns whether that is the open one.
-    pub fn set_order(&self, workspace: i64, order: Order) -> Result<bool> {
-        self.work("Sorting the files", |_| {
-            let library = self.view().library.clone();
-            let sorted = library.sorted(order);
-            drop(library);
+            let sorted = now().sorted(order);
 
             let mut view = self.view();
-            if view.workspace != workspace {
-                return Ok(false);
-            }
             self.store().set_order(view.workspace, order)?;
             let is_first = view.cursor.is_some() && view.cursor == view.library.view_id(0);
             view.shift(0, |library| library.arrange(order, &sorted));
@@ -440,16 +437,22 @@ impl View {
         }
     }
 
+    /// Makes this the current file, so that the one from last time is not waited for any more.
+    pub fn go_on_at(&mut self, id: Id) {
+        (self.cursor, self.wanted) = (Some(id), None);
+    }
+
     /// Selects one file and nothing else.
     pub fn select_only(&mut self, id: Id) {
-        (self.wanted, self.provisional) = (None, false);
+        self.provisional = false;
         let selected = self.library.count(mark::SELECTED);
         let library = self.library_mut();
         if selected > 0 {
             library.select(0..0);
         }
         library.set(id, mark::SELECTED, true);
-        (self.cursor, self.anchor) = (Some(id), Some(id));
+        self.anchor = Some(id);
+        self.go_on_at(id);
     }
 
     /// The selected files, or the one being looked at.
@@ -532,8 +535,14 @@ mod tests {
         assert_eq!((view.cursor, &view.wanted), (None, &wanted));
         assert_eq!(view.library.count(mark::SELECTED), 0);
 
+        // Whoever goes on elsewhere does not wait for it any more. If that file goes, it is another one.
+        view.go_on_at(1);
+        let gone = [view.library.path(1).unwrap()];
+        view.remove(&gone);
+        assert_eq!((view.cursor, view.chosen()), (Some(0), vec![0]));
+
         // Without one, it is the first file.
-        view.wanted = None;
+        view.cursor = None;
         view.shift(0, |library| library.sort(Order::default(), &cancel));
         assert_eq!(view.chosen(), [0]);
     }

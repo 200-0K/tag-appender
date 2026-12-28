@@ -161,8 +161,7 @@ describe('the order of files', () => {
       const { invoke } = window.__TAURI_INTERNALS__
       const order = { by: 'modified', reversed: false }
       const { workspace } = await invoke('boot')
-      await invoke('read_details', { order })
-      await invoke('set_order', { workspace: workspace.id, order })
+      await invoke('sort', { workspace: workspace.id, order })
       // The interface has not heard of it, and its place already belongs to another one.
       document.querySelectorAll('.row button[role=option]')[4].click()
     })
@@ -291,10 +290,59 @@ describe('tagging and moving in another order', () => {
         .click()
       document.querySelector('#tag').click()
     })
-    await app.says('Nothing was tagged, because the order changed')
+    await app.says('Wait until the files are sorted')
     await app.closeMenu()
     await app.waitForFile('d.png')
     assert.deepEqual(app.files(), app.start)
+  })
+})
+
+describe('an order together with a tag to look for', () => {
+  let app
+  before(async () => {
+    app = await openApp({
+      files: { 'a.png': png(), 'a.txt': '海', 'b.png': png(), 'c.png': png(300, 300), 'c.txt': '海' }
+    })
+    await app.waitForFile('a.png')
+    await app.addTags('海')
+    await app.clickOn(await app.tagRow('海'), { right: true })
+    await app.clickText('Show files with this tag')
+    await waitForNames(app, ['a.png', 'c.png'])
+  })
+  after(() => app.close())
+
+  /** Asks for both at the same moment. Each one has to go through all files. */
+  const ask = async (by, text, sortFirst) => {
+    await openMenu(app)
+    await app.run(
+      (by, text, sortFirst) => {
+        const sort = () => {
+          ;[...document.querySelectorAll('.menu .item')].find((e) => e.innerText.trim() === by).click()
+        }
+        if (sortFirst) sort()
+        const field = document.querySelector('#filter')
+        field.value = text
+        field.dispatchEvent(new InputEvent('input', { bubbles: true }))
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+        if (!sortFirst) sort()
+      },
+      by,
+      text,
+      sortFirst
+    )
+    await app.closeMenu()
+  }
+
+  it('neither turns the other away', async () => {
+    await ask('Size', 'png', true)
+    await waitForNames(app, ['c.png', 'a.png'])
+    await ask('Name', '', false)
+    await waitForNames(app, ['a.png', 'c.png'])
+    await ask('Size', 'c', false)
+    await waitForNames(app, ['c.png'])
+    assert.equal(await order(app), 'Sort: size, largest first')
+    assert.equal(await app.text('.chip'), '海')
+    assert.deepEqual(await app.run(() => [...document.querySelectorAll('.status .problem')].length), 0)
   })
 })
 

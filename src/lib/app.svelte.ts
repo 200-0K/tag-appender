@@ -192,8 +192,8 @@ class App {
   /** Goes up whenever the files were put into another order. */
   sorted = $state(0)
   /**
-   * What the user asked for, one after another. Everything takes its place here when it is asked for. A change to
-   * files must not wait for this once it runs, because what is in here can wait for the change.
+   * What the user asked for, one after another. Everything waits only for what was there when it was asked for,
+   * because what comes later can wait for it.
    */
   #queue: Promise<unknown> = Promise.resolve()
   /** The question about the current file that is being answered. */
@@ -268,7 +268,7 @@ class App {
    */
   #work(task: () => Promise<unknown>): Promise<boolean> {
     if (this.occupied) return Promise.resolve(false)
-    const work = this.#last.then(async () => {
+    const work = Promise.all([this.#last, this.#sorting]).then(async () => {
       const before = this.undoable?.id ?? 0
       this.#busy = true
       try {
@@ -362,11 +362,12 @@ class App {
 
   /** Opens another workspace, without the filter of the one before. */
   async #enter(workspace: Workspace) {
-    this.#ordering = null
     this.filter = NO_FILTER
     await api.setFilter(NO_FILTER)
     this.filter = this.#applied = NO_FILTER
-    return this.#open(workspace)
+    const opened = await this.#open(workspace)
+    this.#ordering = null
+    return opened
   }
 
   /** One question at a time, so that an older answer never comes after a newer one. */
@@ -412,7 +413,8 @@ class App {
    * Changes the selected files. What was asked for before comes first, and what is asked for after it waits until it
    * is noted which files these are.
    */
-  #changeSelected(task: (noted: () => void) => Promise<unknown>): Promise<void> {
+  async #changeSelected(task: (noted: () => void) => Promise<unknown>): Promise<void> {
+    if (this.#ordering) return this.say('Wait until the files are sorted', { kind: 'note' })
     const before = this.#queue
     let change!: Promise<void>
     const noted = new Promise<void>((done) => {
@@ -450,7 +452,10 @@ class App {
   async setFilter(change: Partial<Filter>) {
     const wanted = { ...this.filter, ...change }
     this.filter = wanted
+    // Both have to go through all files.
+    const sorting = wanted.tag === null ? null : this.#sorting
     const next = this.#queue.then(async () => {
+      await sorting
       if (this.filter !== wanted) return
       await this.#ask(async () => {
         const focus = await api.setFilter(wanted)
@@ -471,19 +476,17 @@ class App {
     const { id } = this.workspace
     const touches = this.#touches
     // Files that are just being tagged come first. During a long task, there is no waiting.
-    const before = [this.#sorting, this.occupied ? null : this.#last]
+    const before = [this.#queue, this.#sorting, this.occupied ? null : this.#last]
     const sort = async () => {
       await Promise.all(before)
-      const isWanted = () => this.#ordering === order
-      if (!isWanted()) return
-      await api.readDetails(order)
+      // Files can be looked at meanwhile, in the order they still have.
+      if (this.#ordering !== order || !(await api.sort(id, order))) return
+      this.library = { ...this.library, order }
+      this.sorted++
       await this.#ask(async () => {
-        const focus = isWanted() ? await api.setOrder(id, order) : null
-        if (!focus) return null
-        this.library = { ...this.library, order }
-        this.sorted++
+        const focus = await api.go({ to: 'stay' })
         // The first file can still be another one, but not for someone who went on meanwhile.
-        if (focus.provisional && this.#touches === touches) this.#untouched = true
+        if (focus.provisional && this.library.scanning && this.#touches === touches) this.#untouched = true
         return focus
       })
     }
@@ -727,15 +730,16 @@ class App {
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
   tag = () => {
     const { filter } = this
-    const sorting = this.#ordering !== null
     return this.#changeSelected(async (noted) => {
-      // It is about the files in the order they had, and of this filter, which can fail or change meanwhile.
-      const changed = sorting ? 'order' : this.filter !== filter ? 'filter' : null
-      if (changed) return this.say(`Nothing was tagged, because the ${changed} changed`, { kind: 'note' })
+      // It is about the files of this filter, which can fail or change meanwhile.
+      if (this.filter !== filter) {
+        return this.say('Nothing was tagged, because the filter changed', { kind: 'note' })
+      }
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
       const edit = { kind: 'set' as const, on: [...this.choice.on], keep: [...this.choice.keep] }
-      await this.#apply({ edit, moveFiles: this.workspace.moveOn && this.workspace.moveTo !== null }, noted)
+      const moveFiles = this.workspace.moveOn && this.workspace.moveTo !== null
+      await this.#apply({ edit, moveFiles, answered: false }, noted)
     })
   }
 
@@ -809,23 +813,26 @@ class App {
     this.#save((ask) => api.save(file, files, place, ask), note)
 
   /** Saves what `every` says for the selected files. */
-  saveEvery = (every: Every, place: Place) => this.#save((ask) => api.saveEvery(every, place, ask), null)
+  saveEvery = (every: Every, place: Place) =>
+    this.#changeSelected((noted) => this.#saved((ask) => api.saveEvery(every, place, ask, noted), null))
 
   #save = (task: Parameters<typeof drawing<Saved>>[0], note: string | null) =>
-    this.#changeFiles(async () => {
-      const saved = await drawing(task)
-      const { label, failed, errors, cancelled, path } = saved
-      const missed = failed && (failed === 1 ? errors[0] : `Could not save ${plural(failed, 'file')}`)
-      const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
-      if (text.length) {
-        this.say(text.join('. '), {
-          kind: failed ? 'problem' : 'done',
-          show: path ? () => this.show(path) : undefined,
-          errors: failed > 1 ? errors : undefined
-        })
-      } else if (cancelled) this.say('Cancelled, nothing was saved', { kind: 'note' })
-      await this.#look({ to: 'stay' })
-    })
+    this.#changeFiles(() => this.#saved(task, note))
+
+  async #saved(task: Parameters<typeof drawing<Saved>>[0], note: string | null) {
+    const saved = await drawing(task)
+    const { label, failed, errors, cancelled, path } = saved
+    const missed = failed && (failed === 1 ? errors[0] : `Could not save ${plural(failed, 'file')}`)
+    const text = [label, missed, label && note].filter(Boolean).map((t) => String(t).replace(/\.$/, ''))
+    if (text.length) {
+      this.say(text.join('. '), {
+        kind: failed ? 'problem' : 'done',
+        show: path ? () => this.show(path) : undefined,
+        errors: failed > 1 ? errors : undefined
+      })
+    } else if (cancelled) this.say('Cancelled, nothing was saved', { kind: 'note' })
+    await this.#look({ to: 'stay' })
+  }
 
   /** What is seen of a file and can be copied. */
   seenOf(file: Row): Seen | null {

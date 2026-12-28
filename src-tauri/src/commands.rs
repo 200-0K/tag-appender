@@ -281,7 +281,8 @@ fn go_to(app: &App, target: Target) -> Focus {
             if let Some(id) = file.shown(&view.library) {
                 let on = !view.library.has(id, mark::SELECTED);
                 view.library_mut().set(id, mark::SELECTED, on);
-                (view.cursor, view.anchor) = (Some(id), Some(id));
+                view.anchor = Some(id);
+                view.go_on_at(id);
             }
             None
         }
@@ -291,7 +292,7 @@ fn go_to(app: &App, target: Target) -> Focus {
                 // The filter can hide the file where it began.
                 let from = [view.anchor, view.cursor].into_iter().flatten().find_map(position).unwrap_or(to);
                 view.library_mut().select(from.min(to)..from.max(to) + 1);
-                view.cursor = Some(id);
+                view.go_on_at(id);
             }
             None
         }
@@ -418,15 +419,10 @@ fn show_only(app: &App, filter: Filter) {
     }
 }
 
+/// Answers whether this workspace is still the open one.
 #[tauri::command]
-pub async fn read_details(app: AppHandle, order: Order) -> Reply<()> {
-    run(app, move |app| app.read_details(order)).await
-}
-
-/// Answers nothing if another workspace is open by now.
-#[tauri::command]
-pub async fn set_order(app: AppHandle, workspace: i64, order: Order) -> Reply<Option<Focus>> {
-    run(app, move |app| Ok(app.set_order(workspace, order)?.then(|| focus(app)))).await
+pub async fn sort(app: AppHandle, workspace: i64, order: Order) -> Reply<bool> {
+    run(app, move |app| app.sort(workspace, order)).await
 }
 
 /// Does something with the files that have a tag. Until the end, their numbers stay the same.
@@ -579,6 +575,8 @@ pub struct Change {
     move_files: bool,
     shared: Option<Shared>,
     clash: Option<Clash>,
+    /// Whether this goes on after a question. It is about the same files then, whichever are selected by now.
+    answered: bool,
 }
 
 #[derive(Serialize)]
@@ -608,7 +606,17 @@ const ERRORS_SHOWN: usize = 20;
 pub async fn apply(app: AppHandle, change: Change, noted: Channel<()>) -> Reply<Changed> {
     run(app, move |app| {
         app.work("Tagging", |job| {
-            let ids = app.view().chosen();
+            let asked = std::mem::take(&mut *app.asked.lock().unwrap());
+            let ids = {
+                let view = app.view();
+                if change.answered {
+                    let mut ids: Vec<Id> = asked.iter().filter_map(|path| view.library.find(path)).collect();
+                    ids.sort_unstable();
+                    ids
+                } else {
+                    view.chosen()
+                }
+            };
             let _ = noted.send(());
             ensure!(!ids.is_empty(), "No file is selected.");
             let move_to = if change.move_files {
@@ -637,7 +645,12 @@ pub async fn apply(app: AppHandle, change: Change, noted: Channel<()>) -> Reply<
                 Some(to) if tags => format!("Tagged {what} → {to}"),
                 Some(to) => format!("Moved {what} to {to}"),
             };
-            change_files(app, job, request, &what, done)
+            let changed = change_files(app, job, &request, &what, done)?;
+            if let Changed::Ask { .. } = changed {
+                let library = app.view().library.clone();
+                *app.asked.lock().unwrap() = request.ids.iter().filter_map(|id| library.path(*id)).collect();
+            }
+            Ok(changed)
         })
     })
     .await
@@ -664,7 +677,7 @@ pub async fn change_tag(app: AppHandle, tag: String, to: Option<String>) -> Repl
                 Some(to) => format!("Renamed {tag} to {to} in {what}"),
                 None => format!("Removed {tag} from {what}"),
             };
-            change_files(app, job, request, &count, done)
+            change_files(app, job, &request, &count, done)
         })
     })
     .await
@@ -672,10 +685,10 @@ pub async fn change_tag(app: AppHandle, tag: String, to: Option<String>) -> Repl
 
 /// `done` makes the text for afterwards, from what was changed and whether that gave files other tags. The files have to
 /// be looked up in the same task, because their numbers can change before it.
-fn change_files(app: &App, job: &Job, request: Request, what: &str, done: impl Fn(&str, bool) -> String) -> Result<Changed> {
+fn change_files(app: &App, job: &Job, request: &Request, what: &str, done: impl Fn(&str, bool) -> String) -> Result<Changed> {
     // This can take long, and the files can be looked at meanwhile.
     let library = app.view().library.clone();
-    let plan = ops::plan(&library, &request)?;
+    let plan = ops::plan(&library, request)?;
     drop(library);
     if job.cancel.load(Relaxed) {
         return Ok(Changed::Done(Summary { cancelled: true, ..Default::default() }));
@@ -936,10 +949,11 @@ impl EachPage {
 }
 
 #[tauri::command]
-pub async fn save_every(app: AppHandle, every: Every, place: Place, ask: Channel<Ask>) -> Reply<Saved> {
+pub async fn save_every(app: AppHandle, every: Every, place: Place, ask: Channel<Ask>, noted: Channel<()>) -> Reply<Saved> {
     run(app, move |app| {
         let (mut files, documents) = {
             let chosen = Chosen::of(app);
+            let _ = noted.send(());
             let kinds: [(_, Fits); 3] = [(every.picture, is_picture), (every.video, is_video), (every.sound, is_sound)];
             let mut files = vec![];
             for (wanted, fits) in kinds {
