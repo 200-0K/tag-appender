@@ -161,7 +161,7 @@ it('long names stay in their place, also in the smallest window', async () => {
       const faults = []
       const row = [
         ...document.querySelectorAll(
-          'header .where > button, header .status, header .tools button, .buttons button'
+          'header .where > button, header .status, header .tools button, .window-buttons button'
         )
       ]
         // The path is out of sight where there is no room for it.

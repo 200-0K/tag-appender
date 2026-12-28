@@ -14,7 +14,7 @@ describe('the window', () => {
       await app.waitForText('Auto tagging', 'dialog')
       assert.ok(await app.run(() => document.querySelector('main').inert))
       // The app may be gone before it answers.
-      await app.click('.buttons [title="Close"]').catch(() => {})
+      await app.click('.window-buttons [title="Close"]').catch(() => {})
       await app.untilEnded()
     } finally {
       await app.close()
@@ -185,6 +185,21 @@ describe('the title bar with a real mouse', { skip: process.platform !== 'win32'
     for (const title of ['Minimize', 'Close']) {
       assert.equal(under(await app.middle(`[title="${title}"]`)), button, title)
     }
+  })
+
+  it('is moved by its title bar only, whatever is scrolled below', async () => {
+    const others = () =>
+      app.run(() =>
+        [...document.querySelectorAll('body *')]
+          .filter((e) => getComputedStyle(e).appRegion !== 'none' && !e.closest('header, .window-buttons'))
+          .map((e) => e.outerHTML.slice(0, 80))
+      )
+    assert.ok(await app.run(() => getComputedStyle(document.querySelector('header')).appRegion === 'drag'))
+    assert.deepEqual(await others(), [])
+    await app.openGrid()
+    assert.deepEqual(await others(), [])
+    await app.key('g')
+    await app.until(() => app.has('.row'), 'the list')
   })
 
   it('maximizes with a double click, and goes back with one on the status', async () => {

@@ -36,7 +36,7 @@
 
 <svelte:window onresize={look} />
 
-<div class="buttons">
+<div class="window-buttons">
   <button tabindex="-1" title="Minimize" onclick={() => frame.minimize()}>
     <Icon name="minus" weight={1.5} />
   </button>
@@ -55,7 +55,7 @@
 </div>
 
 <style>
-  .buttons {
+  .window-buttons {
     position: fixed;
     z-index: 40;
     top: 0;

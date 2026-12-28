@@ -195,7 +195,10 @@ textarea:focus-visible {
   app-region: drag;
 }
 
-button {
+/* Only the buttons in the title bar. The rows of a list go on above it when they are scrolled. If they counted, the web
+   view would lay out what moves the window anew all the time, and hold up every answer for up to half a second. */
+.moves-window button,
+.window-buttons button {
   app-region: no-drag;
 }
 

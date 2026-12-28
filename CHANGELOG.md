@@ -8,6 +8,7 @@
 - **Quick presses count in the order you make them**, also when a file is still being tagged. Leaving the grid no longer swallows the next key.
 - **Undo works as soon as you can read the message.** Pressed at the very moment something was cancelled, it could do nothing.
 - You can go on looking at files while many are tagged, searched or sorted. The app no longer stops for up to a second then.
+- On Windows, files no longer come up to half a second late right after you leave the grid and scroll.
 - Two files whose names look the same, because they are not valid text, are told apart.
 - When a file is only moved and its tags stay as they are, the line at the top says "Moved" instead of "Tagged".
 - A file that is moved to another drive keeps its creation date, on Windows and macOS.

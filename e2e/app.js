@@ -205,7 +205,7 @@ class Driven {
   async close({ keep = false } = {}) {
     const errors = await this.run(() => window.errors ?? []).catch(() => [])
     // Like a user. The driver alone can leave the app running, and the next one would wait for its data.
-    await this.click('.buttons [title="Close"]').catch(() => {})
+    await this.click('.window-buttons [title="Close"]').catch(() => {})
     await this.untilEnded().finally(() => this.driver.quit().catch(() => {}))
     this.driverProcess.kill()
     await sleep(windows ? 500 : 100)
