@@ -6,6 +6,7 @@ use std::time::Instant;
 use tag_core::edit::Edit;
 use tag_core::library::{mark::TAGGED, scan, Filter, Library};
 use tag_core::ops::{plan, Request};
+use tag_core::order::{By, Order};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -34,6 +35,17 @@ fn main() {
     let len = library.len();
     time("filter by name", &mut || library.set_filter(Filter { text: "99".into(), ..Default::default() }));
     library.set_filter(Filter::default());
+    let newest = Order { by: By::Modified, reversed: false };
+    let never = AtomicBool::new(false);
+    let start = Instant::now();
+    library.sort(newest, &never);
+    println!("sort by date, 1st  {:?}", start.elapsed());
+    // A list that is in order already would take no time.
+    time("by name and back", &mut || {
+        library.sort(Order::default(), &never);
+        library.sort(newest, &never);
+    });
+    library.sort(Order::default(), &never);
     time("200 rows", &mut || drop(std::hint::black_box(library.rows(len / 2, 200))));
     time("count tagged", &mut || {
         std::hint::black_box(library.count(TAGGED));
