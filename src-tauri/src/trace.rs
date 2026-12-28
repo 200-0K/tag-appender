@@ -27,11 +27,40 @@ pub fn watch(app: AppHandle) {
     std::thread::spawn(move || loop {
         let start = now();
         let (tell, told) = std::sync::mpsc::channel();
-        let _ = app.run_on_main_thread(move || drop(tell.send(())));
-        let _ = told.recv();
+        let _ = app.run_on_main_thread(move || drop::<std::sync::mpsc::Sender<()>>(tell));
+        // Nothing is sent, but the other end goes away.
+        if told.recv_timeout(Duration::from_millis(120)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            #[cfg(windows)]
+            snapshot();
+            let _ = told.recv();
+        }
         since(start, || "main thread".into());
         std::thread::sleep(Duration::from_millis(10));
     });
+}
+
+/// Writes down what every thread is doing right now.
+#[cfg(windows)]
+fn snapshot() {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Diagnostics::Debug::{MiniDumpNormal, MiniDumpWriteDump};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let Some(folder) = std::env::var_os("SNAPSHOTS") else { return };
+    let start = now();
+    let number = COUNT.fetch_add(1, Relaxed);
+    if number >= 12 {
+        return;
+    }
+    let path = std::path::Path::new(&folder).join(format!("{}-{number}.dmp", std::process::id()));
+    let Ok(file) = std::fs::File::create(&path) else { return };
+    // SAFETY: the process and the file are open.
+    let done = unsafe {
+        MiniDumpWriteDump(GetCurrentProcess(), std::process::id(), HANDLE(file.as_raw_handle()), MiniDumpNormal, None, None, None)
+    };
+    note(start, format!("SNAPSHOT {} {:?} took {:.0}", path.display(), done, now() - start));
 }
 
 #[tauri::command]

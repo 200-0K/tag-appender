@@ -62,7 +62,7 @@ const ways = {
 }
 for (const pinging of [false, true]) {
   await app.run((on) => (window.pinging = on), pinging)
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; round < 2; round++) {
     for (const [way, prepare] of Object.entries(ways)) {
       await prepare()
       const { began, stopped, took, notes } = await app.driver.executeAsyncScript((done) => {
