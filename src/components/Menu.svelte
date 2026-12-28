@@ -39,7 +39,8 @@
     const key = (e: KeyboardEvent) => {
       const by = { ArrowDown: 1, ArrowUp: -1 }[keyName(e)]
       if (by && !(e.target as HTMLElement).matches('input')) {
-        const items = [...node.querySelectorAll<HTMLElement>('.item:not(:disabled)')]
+        // Of options side by side, the chosen one. The keys to the left and right are for the others.
+        const items = [...node.querySelectorAll<HTMLElement>('.item:not(:disabled), [aria-pressed=true]')]
         const now = items.indexOf(document.activeElement as HTMLElement)
         // Before the first one comes the last one.
         items.at(now < 0 && by < 0 ? -1 : (now + by) % items.length)?.focus()

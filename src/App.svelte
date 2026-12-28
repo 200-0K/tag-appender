@@ -45,6 +45,8 @@
       ArrowLeft: () => step(ctrl ? -5 : -1),
       ArrowDown: () => step(app.grid ? columns : 1),
       ArrowUp: () => step(app.grid ? -columns : -1),
+      Home: () => app.go({ to: 'at', position: 0 }),
+      End: () => app.go({ to: 'at', position: Math.max(0, app.library.shown - 1) }),
       Enter: () => document.getElementById(exporting.open ? 'export' : 'tag')?.click(),
       Escape: () => (exporting.open ? exporting.toggle() : app.grid && app.go({ to: 'none' })),
       F5: app.refresh,

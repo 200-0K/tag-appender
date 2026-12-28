@@ -46,9 +46,7 @@ fn main() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(folder) = args.iter().skip(1).find(|a| !a.starts_with("--")) {
                 let app = app.state::<App>();
-                if commands::startup_folder(&app, &Path::new(&cwd).join(folder)).is_ok() {
-                    let _ = app.open();
-                }
+                let _ = commands::startup_folder(&app, &Path::new(&cwd).join(folder)).and_then(|id| app.open(id));
             }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize().and_then(|()| window.set_focus());
@@ -82,6 +80,7 @@ fn main() {
             commands::rows,
             commands::rows_on_screen,
             commands::set_filter,
+            commands::set_order,
             commands::count_with_tag,
             commands::set_bookmark,
             commands::history,

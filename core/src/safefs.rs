@@ -66,6 +66,7 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         if let Ok(modified) = before.modified() {
             file.set_modified(modified)?;
         }
+        keep_created(&file, &before);
         file.sync_all()?;
         let after = fs::metadata(from)?;
         if bytes != after.len() || after.modified().ok() != before.modified().ok() {
@@ -82,6 +83,22 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         let _ = fs::remove_file(to);
     })
 }
+
+/// Gives a copy the date its original was created on, where the system allows that. It is only good for sorting, so a
+/// drive that refuses it does not keep the file from being moved.
+#[cfg(any(windows, target_os = "macos"))]
+fn keep_created(copy: &File, original: &fs::Metadata) {
+    #[cfg(target_os = "macos")]
+    use std::os::darwin::fs::FileTimesExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::FileTimesExt;
+    if let Some(created) = original.created().ok().filter(|time| crate::order::micros(*time).is_some()) {
+        let _ = copy.set_times(fs::FileTimes::new().set_created(created));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn keep_created(_: &File, _: &fs::Metadata) {}
 
 /// Replaces a small file in one step: readers see the old content or the new, never a mix.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {

@@ -2,6 +2,7 @@
 
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import type { Order } from './order'
 
 export type Kind = 'image' | 'video' | 'audio' | 'document' | 'project' | 'other'
 export type Viewer = 'picture' | 'player' | 'pdf' | 'text' | 'details'
@@ -106,6 +107,7 @@ export interface Library {
   shown: number
   tagged: number
   bookmarked: number
+  order: Order
   scanning: boolean
   unreadable: string[]
 }
@@ -119,10 +121,16 @@ export interface Filter {
   tag: string | null
 }
 
+/** A place in the list, and the file that was seen there. The list can be another one by the time this arrives. */
+export interface Spot {
+  position: number
+  path?: string
+}
+
 export type Target =
   | { to: 'stay' | 'first' | 'next' | 'all' | 'none' }
   | { to: 'step'; by: number }
-  | { to: 'at' | 'toggle' | 'range'; position: number }
+  | ({ to: 'at' | 'toggle' | 'range' } & Spot)
   | { to: 'bookmark'; forward: boolean }
   | { to: 'file'; path: string }
 
@@ -360,13 +368,14 @@ export const api = {
   go: (target: Target) => invoke<Focus>('go', { target }),
   hasFile: (path: string) => invoke<boolean>('has_file', { path }),
   /** `null` if the file was selected already. */
-  include: (position: number) => invoke<Focus | null>('include', { position }),
+  include: (spot: Spot) => invoke<Focus | null>('include', { spot }),
   selectionTags: () => invoke<TagCounts | null>('selection_tags'),
   rows: (start: number, count: number) => invoke<Row[]>('rows', { start, count }),
   /** Says which rows are there. Their thumbnails are made first, beginning with the row at `visible`. */
   rowsOnScreen: (start: number, count: number, visible: number) =>
     invoke<void>('rows_on_screen', { start, count, visible }),
   setFilter: (request: Filter) => invoke<Focus>('set_filter', { request }),
+  setOrder: (order: Order) => invoke<Focus>('set_order', { order }),
   countWithTag: (tag: string) => invoke<number>('count_with_tag', { tag }),
   setBookmark: (file: Row, on: boolean) => invoke<void>('set_bookmark', { file: known(file), on }),
   /** How much there is from the last `minutes`, or from all time. */

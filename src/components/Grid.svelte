@@ -12,17 +12,15 @@
 
   /** Like in other programs, a right click selects a file that is not selected yet. */
   function menu(e: MouseEvent, file: Row, position: number) {
-    app.include(position)
+    app.include({ position, path: file.path })
     app.openMenu(e, file)
   }
 
   /** Without them, nearly all files are in the same folder. */
   const folders = $derived(app.workspace.subfolders)
 
-  function click(e: MouseEvent, position: number) {
-    if (e.shiftKey) app.go({ to: 'range', position })
-    else if (e.ctrlKey || e.metaKey) app.go({ to: 'toggle', position })
-    else app.go({ to: 'at', position })
+  function click(e: MouseEvent, { path }: Row, position: number) {
+    app.go({ to: e.shiftKey ? 'range' : e.ctrlKey || e.metaKey ? 'toggle' : 'at', position, path })
   }
 </script>
 
@@ -38,7 +36,7 @@
           role="option"
           aria-selected={file.selected}
           title={file.path}
-          onclick={(e) => click(e, position)}
+          onclick={(e) => click(e, file, position)}
           ondblclick={() => app.showGrid(false)}
           oncontextmenu={(e) => menu(e, file, position)}
         >

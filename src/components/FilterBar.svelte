@@ -5,6 +5,7 @@
   import { number } from '../lib/format'
   import { below, type Place } from '../lib/menu'
   import { keyName } from '../lib/keys'
+  import { describe, DIRECTIONS, isUsual, orders } from '../lib/order'
   import Choice from './Choice.svelte'
   import Icon from './Icon.svelte'
   import Item from './Item.svelte'
@@ -36,6 +37,7 @@
   }
 
   let menu = $state<Place | null>(null)
+  let sorting = $state<Place | null>(null)
   let text = $state(app.filter.text)
   let timer = 0
 
@@ -102,6 +104,15 @@
     </button>
   {/if}
   <button
+    class={['icon-button', { on: !isUsual(app.order) }]}
+    onclick={(e) => (sorting = sorting ? null : below(e.currentTarget, 'end'))}
+    title="Sort: {describe(app.order, app.workspace.subfolders)}"
+    aria-haspopup="menu"
+    aria-expanded={sorting !== null}
+  >
+    <Icon name="sort" />
+  </button>
+  <button
     class={['icon-button', { on: app.filtered }]}
     onclick={(e) => (menu = menu ? null : below(e.currentTarget, 'end'))}
     title="Show only some files"
@@ -111,6 +122,27 @@
     <Icon name="filter" />
   </button>
 </div>
+
+<Menu at={sorting} close={() => (sorting = null)} stay>
+  <div class="caption">Sort by</div>
+  {#each orders(app.workspace.subfolders) as [by, name] (by)}
+    <Item
+      chosen={app.order.by === by}
+      onclick={() => app.order.by !== by && app.setOrder({ by, reversed: false })}
+    >
+      {name}
+    </Item>
+  {/each}
+  <hr />
+  <div class="choice">
+    <Choice
+      label="Direction"
+      options={DIRECTIONS[app.order.by].map((name, i) => [i === 1, name] as const)}
+      value={app.order.reversed}
+      choose={(reversed) => app.setOrder({ ...app.order, reversed })}
+    />
+  </div>
+</Menu>
 
 <Menu at={menu} close={() => (menu = null)} stay>
   <div class="caption">Show</div>
@@ -123,7 +155,7 @@
     <Item icon={kind} many chosen={app.filter.kinds.includes(kind)} onclick={() => toggle(kind)}>{name}</Item>
   {/each}
   <hr />
-  <div class="states">
+  <div class="choice">
     <Choice
       label="Tagged or not"
       options={states}
@@ -158,7 +190,7 @@
   }
   input[type='search'] {
     flex: 1;
-    min-width: 0;
+    min-width: 56px;
     width: 0;
     min-height: 30px;
     padding: 0 4px;
@@ -167,13 +199,16 @@
     color: var(--text);
   }
   b {
+    flex: none;
     color: var(--text);
+    white-space: nowrap;
     font-size: 13px;
   }
   .chip {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     max-width: 160px;
     height: 24px;
     padding: 0 8px;
@@ -181,7 +216,7 @@
     background: var(--blue-soft);
     color: var(--text);
   }
-  .states {
+  .choice {
     padding: 2px 6px 4px;
   }
 </style>

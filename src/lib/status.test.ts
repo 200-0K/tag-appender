@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
+import type { Library } from './api'
 import { ago, named, pieces, statusOf, type Message, type Now } from './status'
 
-const library = { total: 1204, shown: 1204, tagged: 312, bookmarked: 0, scanning: false, unreadable: [] }
+const library: Library = {
+  total: 1204,
+  shown: 1204,
+  tagged: 312,
+  bookmarked: 0,
+  order: { by: 'name', reversed: false },
+  scanning: false,
+  unreadable: []
+}
 const quiet: Now = { job: null, stopping: false, message: null, library, reading: false, update: null }
 const message: Message = { text: 'Tagged a', kind: 'done', at: 0, stays: false }
 const job = { label: 'Auto tagging', done: 1240, total: 8000, percent: false }
@@ -12,6 +21,15 @@ describe('what the line says', () => {
     expect(statusOf({ ...quiet, library: { ...library, shown: 386 } }).text).toBe('386 of 1,204 files')
     expect(statusOf({ ...quiet, library: { ...library, shown: 0, total: 1 } }).text).toBe('0 of 1 file')
     expect(statusOf({ ...quiet, library: { ...library, shown: 0, total: 0 } }).text).toBe('No files')
+  })
+
+  it('says the order if it is not the usual one', () => {
+    const says = (order: Library['order'], shown = 1204) =>
+      statusOf({ ...quiet, library: { ...library, order, shown } }).text
+    expect(says({ by: 'modified', reversed: false })).toBe('1,204 files, newest first')
+    expect(says({ by: 'name', reversed: true })).toBe('1,204 files, Z to A')
+    expect(says({ by: 'size', reversed: true }, 386)).toBe('386 of 1,204 files, smallest first')
+    expect(says({ by: 'name', reversed: false })).toBe('1,204 files')
   })
 
   it('does not call a folder empty that is still being read', () => {

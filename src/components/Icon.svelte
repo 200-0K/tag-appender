@@ -44,6 +44,7 @@
   import loop from '@tabler/icons/outline/repeat.svg?raw'
   import restore from '@tabler/icons/outline/squares.svg?raw'
   import refresh from '@tabler/icons/outline/refresh.svg?raw'
+  import sort from '@tabler/icons/outline/arrows-sort.svg?raw'
   import search from '@tabler/icons/outline/search.svg?raw'
   import single from '@tabler/icons/outline/rectangle.svg?raw'
   import settings from '@tabler/icons/outline/settings.svg?raw'
@@ -58,6 +59,7 @@
   import bookmarked from '@tabler/icons/filled/bookmark.svg?raw'
 
   const icons = {
+    sort,
     audio,
     back,
     bolt,

@@ -89,9 +89,9 @@
             <Folder path={file.whereabouts} />
           </span>
           <span class="ellipsis">
-            {about.join(', ')}{#if file.created}, <span title={moment(file.created)}>
+            {about.join(', ')}{#if file.created !== null}, <span title={moment(file.created)}>
                 created {day(file.created)}
-              </span>{/if}{#if file.modified}, <span title={moment(file.modified)}>
+              </span>{/if}{#if file.modified !== null}, <span title={moment(file.modified)}>
                 modified {day(file.modified)}
               </span>{/if}
           </span>

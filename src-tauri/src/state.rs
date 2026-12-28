@@ -2,7 +2,7 @@
 
 use crate::drawings::Drawings;
 use crate::media::Media;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, ensure, Result};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tag_core::library::{self, mark, Id, Library, Shift};
 use tag_core::ops::Journey;
+use tag_core::order::Order;
 use tag_core::store::{History, Store, Workspace};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -39,9 +40,11 @@ pub struct App {
 pub struct View {
     /// Shared with running jobs. A change made meanwhile copies it first.
     pub library: Arc<Library>,
+    /// The workspace it was opened for.
+    pub workspace: i64,
     pub cursor: Option<Id>,
     /// Where a Shift+click selection starts.
-    pub anchor: usize,
+    pub anchor: Option<Id>,
     /// The file the workspace was left at, until the scan finds it.
     wanted: Option<PathBuf>,
     pub scanning: bool,
@@ -92,13 +95,14 @@ pub struct LibraryInfo {
     shown: usize,
     tagged: usize,
     bookmarked: usize,
+    order: Order,
     scanning: bool,
     unreadable: Vec<String>,
 }
 
 #[derive(Serialize, Clone)]
-struct JobInfo<'a> {
-    label: &'a str,
+struct JobInfo {
+    label: String,
     done: usize,
     total: usize,
     /// The numbers are hundredths of one file, not files.
@@ -154,9 +158,10 @@ impl App {
 
     // Opening a folder
 
-    /// Lists the active workspace's folder in the background. The interface hears about it by event.
-    pub fn open(&self) -> Result<()> {
+    /// Makes this the active workspace, and lists its folder in the background. The interface hears about it by event.
+    pub fn open(&self, workspace: i64) -> Result<()> {
         let _idle = self.idle()?;
+        self.store().set_setting("workspace", &workspace.into())?;
         let workspace = self.workspace()?;
         let cancel = Arc::new(AtomicBool::new(false));
         std::mem::replace(&mut *self.cancel_scan.lock().unwrap(), cancel.clone()).store(true, Relaxed);
@@ -164,8 +169,10 @@ impl App {
             let mut view = self.view();
             let mut library = Library::default();
             library.set_filter(view.library.filter());
+            library.arrange(workspace.order, &[]);
             *view = View {
                 library: Arc::new(library),
+                workspace: workspace.id,
                 wanted: workspace.current.map(PathBuf::from).filter(|p| p.is_file()),
                 scanning: workspace.folder.is_some(),
                 ..View::default()
@@ -178,8 +185,9 @@ impl App {
         let handle = self.handle.clone();
         thread::spawn(move || {
             let app = handle.state::<App>();
-            let result =
-                library::scan(&folder, workspace.subfolders, &cancel, |found, complete| app.show(found, complete, &cancel));
+            let order = || app.view().library.order();
+            let show = |found, complete| app.show(found, complete, &cancel);
+            let result = library::scan(&folder, workspace.subfolders, order, &cancel, show);
             if cancel.load(Relaxed) {
                 return;
             }
@@ -198,6 +206,10 @@ impl App {
     fn show(&self, mut found: Library, complete: bool, cancel: &AtomicBool) {
         // Positions change with every result, so wait for a running job that uses them.
         let _idle = self.work.lock().unwrap();
+        let order = self.view().library.order();
+        if found.order() != order {
+            found.sort(order, cancel);
+        }
         let mut view = self.view();
         if cancel.load(Relaxed) {
             return;
@@ -205,7 +217,8 @@ impl App {
         view.news.iter().for_each(|news| news.apply(&mut found));
         let _ = self.store().mark(&mut found);
         found.adopt(&view.library);
-        view.cursor = view.cursor.and_then(|id| view.library.path(id)).and_then(|p| found.find(&p));
+        let now = |id: Id| view.library.path(id).and_then(|p| found.find(&p));
+        (view.cursor, view.anchor) = (view.cursor.and_then(now), view.anchor.and_then(now));
         view.library = Arc::new(found);
         if view.cursor.is_none() {
             let wanted = view.wanted.as_ref().and_then(|p| view.library.find(p));
@@ -221,6 +234,38 @@ impl App {
         }
         drop(view);
         self.tell_library();
+    }
+
+    /// Sorts the list, and does so again whenever its workspace is opened.
+    pub fn set_order(&self, order: Order) -> Result<()> {
+        self.work("Sorting the files", |job| {
+            // The files can be looked at meanwhile, and keep their numbers until the end.
+            let library = self.view().library.clone();
+            let details = library.read_details(order, &job.cancel, |done, total| job.progress(done, total));
+            ensure!(!job.cancel.load(Relaxed), "Cancelled.");
+            drop(library);
+            if !details.is_empty() {
+                self.view().library_mut().learn(&details);
+            }
+            let library = self.view().library.clone();
+            let sorted = library.sorted(order);
+            drop(library);
+
+            let mut view = self.view();
+            self.store().set_order(view.workspace, order)?;
+            let is_first = view.cursor.is_some() && view.cursor == view.library.view_id(0);
+            view.shift(0, |library| library.arrange(order, &sorted));
+            // Whoever is at the beginning wants to begin with what comes first now.
+            if let Some(first) = view.library.view_id(0).filter(|_| is_first && view.library.count(mark::SELECTED) <= 1) {
+                view.look_at(first);
+                if !view.scanning {
+                    self.saw(&mut view, first);
+                }
+            }
+            drop(view);
+            self.tell_library();
+            Ok(())
+        })
     }
 
     /// Notes that a file was really shown. While a folder is being read, others may be for a moment.
@@ -262,6 +307,7 @@ impl App {
                 shown: l.view_len(),
                 tagged: l.count(mark::TAGGED),
                 bookmarked: l.count(mark::BOOKMARKED),
+                order: l.order(),
                 scanning: view.scanning,
                 unreadable: view.unreadable.clone(),
             }
@@ -281,7 +327,7 @@ impl App {
         let _busy = self.idle()?;
         let cancel = Arc::new(AtomicBool::new(false));
         *self.cancel_work.lock().unwrap() = cancel.clone();
-        let info = JobInfo { label, done: 0, total: 0, percent: false };
+        let info = JobInfo { label: label.to_owned(), done: 0, total: 0, percent: false };
         let job = Job { app: self, cancel, state: Mutex::new(Progress { info, shown: None }) };
         let result = thread::scope(|scope| {
             let (ended, end) = mpsc::channel::<()>();
@@ -344,10 +390,8 @@ impl View {
         // The file on screen, and the ones before it in case it goes. A new file comes after its original.
         let near: Vec<Id> =
             place.into_iter().flat_map(|at| (0..=at).rev().take(gone + 1)).filter_map(|at| self.library.view_id(at)).collect();
-        let first = self.library.view_id(self.anchor);
         let shift = change(self.library_mut());
-        let position = |id: Id| shift.now(id).and_then(|id| self.library.view_position(id));
-        self.anchor = first.and_then(position).unwrap_or_default();
+        self.anchor = self.anchor.and_then(|id| shift.now(id));
         self.cursor = self.cursor.and_then(|id| shift.now(id));
         if self.cursor.is_none() {
             let next = near.into_iter().find_map(|id| shift.now(id)).or_else(|| self.library.view_id(0));
@@ -358,15 +402,13 @@ impl View {
     /// Selects one file and nothing else.
     pub fn look_at(&mut self, id: Id) {
         self.wanted = None;
-        let position = self.library.view_position(id);
         let selected = self.library.count(mark::SELECTED);
         let library = self.library_mut();
         if selected > 0 {
             library.select(0..0);
         }
         library.set(id, mark::SELECTED, true);
-        self.cursor = Some(id);
-        self.anchor = position.unwrap_or(self.anchor);
+        (self.cursor, self.anchor) = (Some(id), Some(id));
     }
 
     /// The selected files, or the one being looked at.
@@ -383,16 +425,25 @@ impl View {
 pub struct Job<'a> {
     app: &'a App,
     pub cancel: Arc<AtomicBool>,
-    state: Mutex<Progress<'a>>,
+    state: Mutex<Progress>,
 }
 
-struct Progress<'a> {
-    info: JobInfo<'a>,
+struct Progress {
+    info: JobInfo,
     /// When the interface last heard of it, if it did.
     shown: Option<Instant>,
 }
 
 impl Job<'_> {
+    /// Goes on with something that has a progress of its own.
+    pub fn begin(&self, label: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.info = JobInfo { label: label.to_owned(), done: 0, total: 0, percent: false };
+        if state.shown.is_some() {
+            self.show(&mut state);
+        }
+    }
+
     pub fn progress(&self, done: usize, total: usize) {
         self.tell(done, total, false);
     }
@@ -409,7 +460,8 @@ impl Job<'_> {
     fn tell(&self, done: usize, total: usize, percent: bool) {
         // If another thread has news at the same moment, that is enough.
         let Ok(mut state) = self.state.try_lock() else { return };
-        state.info = JobInfo { done: done.max(state.info.done), total, percent, ..state.info };
+        let info = &mut state.info;
+        (info.done, info.total, info.percent) = (done.max(info.done), total, percent);
         if state.shown.is_some_and(|at| at.elapsed() >= Duration::from_millis(100)) {
             self.show(&mut state);
         }
@@ -434,7 +486,7 @@ mod tests {
         let write = |names: &[&str]| names.iter().for_each(|name| fs::write(at(name), "tag").unwrap());
         write(&["1 夏.jpg", "2 صيف.jpg", "2 صيف.txt", "3 лето.jpg", "4 verano.jpg"]);
         let mut library = Library::default();
-        library::scan(folder.path(), false, &AtomicBool::new(false), |found, _| library = found).unwrap();
+        library::scan(folder.path(), false, Order::default, &AtomicBool::new(false), |found, _| library = found).unwrap();
 
         // What happened since then.
         fs::rename(at("1 夏.jpg"), at("完了/夏の海.jpg")).unwrap();

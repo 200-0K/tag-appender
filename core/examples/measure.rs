@@ -12,7 +12,7 @@ fn main() {
     let start = Instant::now();
     let mut library = Library::default();
     let mut first = None;
-    scan(Path::new(&args[0]), args.len() > 1, &AtomicBool::new(false), |l, _| {
+    scan(Path::new(&args[0]), args.len() > 1, Default::default, &AtomicBool::new(false), |l, _| {
         first.get_or_insert((l.len(), start.elapsed()));
         library = l;
     })

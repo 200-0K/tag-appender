@@ -7,7 +7,7 @@ use crate::state::{App, Job};
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use tag_core::export::{self, Cut, Format};
 use tag_core::formats::{self, Kind, Nature, Viewer};
 use tag_core::library::{mark, Filter, Id, Library, Row};
 use tag_core::ops::{self, Clash, Outcome, Plan, Questions, Request, Shared, Step, TagCounts, Unit};
+use tag_core::order::{self, Order};
 use tag_core::preview::layers::What;
 use tag_core::preview::{OnlyWebView, Whole};
 use tag_core::store::{Group, History, HistoryItem, Section, TagList, Workspace};
@@ -141,8 +142,7 @@ pub async fn delete_workspace(app: AppHandle, id: i64) -> Reply<Workspaces> {
 #[tauri::command]
 pub async fn open_workspace(app: AppHandle, id: i64) -> Reply<Workspaces> {
     run(app, move |app| {
-        app.store().set_setting("workspace", &id.into())?;
-        app.open()?;
+        app.open(id)?;
         workspaces(app)
     })
     .await
@@ -186,8 +186,9 @@ struct FileInfo {
     /// Its folder, from the opened one on.
     whereabouts: String,
     size: Option<u64>,
-    created: Option<u64>,
-    modified: Option<u64>,
+    /// In milliseconds since 1970, or before it.
+    created: Option<i64>,
+    modified: Option<i64>,
     /// Where the file was before it was moved.
     moved_from: Option<String>,
 }
@@ -207,15 +208,9 @@ pub enum Target {
     },
     /// The file after the last selected one.
     Next,
-    At {
-        position: usize,
-    },
-    Toggle {
-        position: usize,
-    },
-    Range {
-        position: usize,
-    },
+    At(Spot),
+    Toggle(Spot),
+    Range(Spot),
     All,
     None,
     Bookmark {
@@ -223,17 +218,32 @@ pub enum Target {
     },
 }
 
+/// A place in the list. Another file can be there by now, so the file that the user saw there counts.
+#[derive(Deserialize)]
+pub struct Spot {
+    position: usize,
+    path: Option<String>,
+}
+
+impl Spot {
+    fn find(&self, library: &Library) -> Option<Id> {
+        let there = library.view_id(self.position);
+        let Some(path) = &self.path else { return there };
+        let is_it = |id: &Id| library.path(*id).is_some_and(|p| p.to_string_lossy() == *path);
+        there.filter(is_it).or_else(|| library.find(Path::new(path)).filter(|id| library.view_position(*id).is_some()))
+    }
+}
+
 const TAGS_READ_AT_ONCE: usize = 500;
 
 fn focus(app: &App) -> Focus {
-    let (library, cursor, ids) = {
+    let (library, workspace, scanning, cursor, ids) = {
         let view = app.view();
-        (view.library.clone(), view.cursor, view.chosen())
+        (view.library.clone(), view.workspace, view.scanning, view.cursor, view.chosen())
     };
     app.selection.fetch_add(1, Relaxed);
     let position = cursor.and_then(|id| library.view_position(id));
-    let millis =
-        |t: std::io::Result<SystemTime>| t.ok()?.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+    let millis = |time: std::io::Result<SystemTime>| order::micros(time.ok()?).map(|t| t.div_euclid(1000));
     let file = cursor.and_then(|id| library.row(id).zip(library.whereabouts(id))).map(|(row, whereabouts)| {
         let about = Path::new(&row.path).metadata().ok();
         let moved_from = row.moved.then(|| app.store().moved_from(&row.path).ok().flatten()).flatten();
@@ -246,12 +256,10 @@ fn focus(app: &App) -> Focus {
             row,
         }
     });
-    if let Some(file) = &file {
+    // While the folder is being read, another file may turn out to be the first one.
+    if let Some(file) = file.as_ref().filter(|_| !(scanning && position == Some(0))) {
         // Written right away, so that the place is kept however the app ends. This does not wait for the disk.
-        let _ = app.workspace().and_then(|w| match w.current.as_ref() == Some(&file.row.path) {
-            true => Ok(()),
-            false => app.store().set_current(w.id, &file.row.path),
-        });
+        let _ = app.store().set_current(workspace, &file.row.path);
     }
     let tags = if ids.len() <= TAGS_READ_AT_ONCE { ops::count_tags(&library, &ids, || false) } else { None };
     let near: Vec<Row> = position.map_or(vec![], |at| {
@@ -269,48 +277,61 @@ fn focus(app: &App) -> Focus {
 
 fn go_to(app: &App, target: Target) -> Focus {
     let mut view = app.view();
-    let len = view.library.view_len();
-    let here = view.cursor.and_then(|id| view.library.view_position(id));
+    let nearest = |library: &Library, place: usize| library.view_id(place.min(library.view_len().saturating_sub(1)));
     let settling = matches!(target, Target::First);
-    let mut only = None;
-    match target {
-        Target::Stay => {}
-        Target::File { path } => only = view.library.find(&path).and_then(|id| view.library.view_position(id)),
-        Target::First => only = Some(0),
-        Target::Step { by } => only = Some(here.unwrap_or(0).saturating_add_signed(by as isize)),
-        Target::At { position } => only = Some(position),
-        Target::Next => {
-            let last = view.chosen().into_iter().rev().find_map(|id| view.library.view_position(id));
-            only = last.map(|at| at + 1);
+    let only = match target {
+        Target::Stay => None,
+        Target::File { path } => view.library.find(&path).filter(|id| view.library.view_position(*id).is_some()),
+        Target::First => view.library.view_id(0),
+        Target::Step { by } => {
+            let here = view.cursor.map_or(0, |id| view.library.view_place(id));
+            // If the filter hides the current file, the one that is there instead already is the next one.
+            let is_next = by > 0 && view.library.view_id(here) != view.cursor;
+            nearest(&view.library, here.saturating_add_signed(by as isize - isize::from(is_next)))
         }
-        Target::Toggle { position } => {
-            if let Some(id) = view.library.view_id(position) {
+        Target::Next => view.chosen().last().and_then(|last| {
+            let place = view.library.view_place(*last);
+            nearest(&view.library, place + usize::from(view.library.view_id(place) == Some(*last)))
+        }),
+        Target::At(spot) => spot.find(&view.library),
+        Target::Toggle(spot) => {
+            if let Some(id) = spot.find(&view.library) {
                 let on = !view.library.has(id, mark::SELECTED);
                 view.library_mut().set(id, mark::SELECTED, on);
-                (view.cursor, view.anchor) = (Some(id), position);
+                (view.cursor, view.anchor) = (Some(id), Some(id));
             }
+            None
         }
-        Target::Range { position } if len > 0 => {
-            let (from, to) = (view.anchor.min(position), view.anchor.max(position).min(len - 1));
-            view.library_mut().select(from.min(to)..to + 1);
-            view.cursor = view.library.view_id(position.min(len - 1));
+        Target::Range(spot) => {
+            let position = |id: Id| view.library.view_position(id);
+            if let Some((id, to)) = spot.find(&view.library).and_then(|id| Some((id, position(id)?))) {
+                // The filter can hide the file where it began.
+                let from = [view.anchor, view.cursor].into_iter().flatten().find_map(position).unwrap_or(to);
+                view.library_mut().select(from.min(to)..from.max(to) + 1);
+                view.cursor = Some(id);
+            }
+            None
         }
-        Target::Range { .. } => {}
-        Target::All => view.library_mut().select(0..len),
-        Target::None => view.library_mut().select(0..0),
+        Target::All => {
+            let all = 0..view.library.view_len();
+            view.library_mut().select(all);
+            None
+        }
+        Target::None => {
+            view.library_mut().select(0..0);
+            None
+        }
         Target::Bookmark { forward } => {
-            let marks: Vec<usize> =
-                view.library.marked(mark::BOOKMARKED).into_iter().filter_map(|id| view.library.view_position(id)).collect();
-            let here = here.unwrap_or(0);
-            only = if forward {
-                marks.iter().find(|p| **p > here).or(marks.first())
+            let mut marks = view.library.marked(mark::BOOKMARKED);
+            marks.retain(|id| view.library.view_position(*id).is_some());
+            if forward {
+                marks.iter().find(|id| Some(**id) > view.cursor).or(marks.first()).copied()
             } else {
-                marks.iter().rev().find(|p| **p < here).or(marks.last())
+                marks.iter().rev().find(|id| Some(**id) < view.cursor).or(marks.last()).copied()
             }
-            .copied();
         }
-    }
-    if let Some(id) = only.filter(|_| len > 0).and_then(|at| view.library.view_id(at.min(len - 1))) {
+    };
+    if let Some(id) = only {
         view.look_at(id);
         if !(settling && view.scanning) {
             app.saw(&mut view, id);
@@ -327,12 +348,12 @@ pub async fn go(app: AppHandle, target: Target) -> Reply<Focus> {
 
 /// Selects only this file, unless it is selected already. The interface may not know yet what the last click selected.
 #[tauri::command]
-pub async fn include(app: AppHandle, position: usize) -> Reply<Option<Focus>> {
+pub async fn include(app: AppHandle, spot: Spot) -> Reply<Option<Focus>> {
     run(app, move |app| {
         let view = app.view();
-        let selected = view.library.view_id(position).is_some_and(|id| view.library.has(id, mark::SELECTED));
+        let selected = spot.find(&view.library).is_some_and(|id| view.library.has(id, mark::SELECTED));
         drop(view);
-        Ok((!selected).then(|| go_to(app, Target::At { position })))
+        Ok((!selected).then(|| go_to(app, Target::At(spot))))
     })
     .await
 }
@@ -383,48 +404,66 @@ pub struct FilterRequest {
 #[tauri::command]
 pub async fn set_filter(app: AppHandle, request: FilterRequest) -> Reply<Focus> {
     run(app, move |app| {
-        let mut filter = request.filter;
-        if let Some(tag) = request.tag {
-            filter.only = Some(with_tag(app, &tag)?.into_iter().collect::<HashSet<Id>>());
+        let FilterRequest { filter, tag } = request;
+        match tag {
+            None => show_only(app, filter),
+            // The list must not become another one before the files are shown.
+            Some(tag) => with_tag(app, &tag, |_, library, ids| {
+                drop(library);
+                show_only(app, Filter { only: Some(ids.into_iter().collect()), ..filter });
+                Ok(())
+            })?,
         }
-        let mut view = app.view();
-        view.library_mut().set_filter(filter);
-        let visible = view.cursor.is_some_and(|id| view.library.view_position(id).is_some());
-        if !visible {
-            match view.library.view_id(0) {
-                Some(id) => {
-                    view.look_at(id);
-                    app.saw(&mut view, id);
-                }
-                None => {
-                    view.library_mut().select(0..0);
-                    view.cursor = None;
-                }
-            }
-        } else if view.library.count(mark::SELECTED) > 1 {
-            // Never leave files selected that can no longer be seen.
-            let id = view.cursor.unwrap_or_default();
-            view.look_at(id);
-        }
-        drop(view);
         app.tell_library();
         Ok(focus(app))
     })
     .await
 }
 
-fn with_tag(app: &App, tag: &str) -> Result<Vec<Id>> {
-    let library = app.view().library.clone();
+fn show_only(app: &App, filter: Filter) {
+    let mut view = app.view();
+    view.library_mut().set_filter(filter);
+    let visible = view.cursor.is_some_and(|id| view.library.view_position(id).is_some());
+    if !visible {
+        match view.library.view_id(0) {
+            Some(id) => {
+                view.look_at(id);
+                app.saw(&mut view, id);
+            }
+            None => {
+                view.library_mut().select(0..0);
+                view.cursor = None;
+            }
+        }
+    } else if view.library.count(mark::SELECTED) > 1 {
+        // Never leave files selected that can no longer be seen.
+        let id = view.cursor.unwrap_or_default();
+        view.look_at(id);
+    }
+}
+
+#[tauri::command]
+pub async fn set_order(app: AppHandle, order: Order) -> Reply<Focus> {
+    run(app, move |app| {
+        app.set_order(order)?;
+        Ok(focus(app))
+    })
+    .await
+}
+
+/// Does something with the files that have a tag. Until the end, their numbers stay the same.
+fn with_tag<T>(app: &App, tag: &str, task: impl FnOnce(&Job, Arc<Library>, Vec<Id>) -> Result<T>) -> Result<T> {
     app.work(&format!("Looking for {}", named(tag)), |job| {
+        let library = app.view().library.clone();
         let found = ops::files_with_tag(&library, tag, &job.cancel, |done, total| job.progress(done, total));
         ensure!(!job.cancel.load(Relaxed), "Cancelled.");
-        Ok(found)
+        task(job, library, found)
     })
 }
 
 #[tauri::command]
 pub async fn count_with_tag(app: AppHandle, tag: String) -> Reply<usize> {
-    run(app, move |app| Ok(with_tag(app, &tag)?.len())).await
+    run(app, move |app| with_tag(app, &tag, |_, _, ids| Ok(ids.len()))).await
 }
 
 #[tauri::command]
@@ -580,8 +619,6 @@ const ERRORS_SHOWN: usize = 20;
 #[tauri::command]
 pub async fn apply(app: AppHandle, change: Change) -> Reply<Changed> {
     run(app, move |app| {
-        let ids = app.view().chosen();
-        ensure!(!ids.is_empty(), "No file is selected.");
         let move_to = if change.move_files {
             let to = app.workspace()?.move_to.context("Choose a folder to move files to first.")?;
             Some(PathBuf::from(to))
@@ -590,22 +627,29 @@ pub async fn apply(app: AppHandle, change: Change) -> Reply<Changed> {
         };
         let settings = app.store().settings()?;
         let preset = |key: &str| settings.get(key).cloned().unwrap_or_default();
-        let request = Request {
-            edit: change.edit,
-            shared: change.shared.or_else(|| serde_json::from_value(preset("shared")).ok()),
-            clash: change.clash.or_else(|| serde_json::from_value(preset("clash")).ok()),
-            move_to,
-            ids,
-        };
-        let what = what(app, &request.ids);
-        let (tags, to) = (request.edit.is_some(), request.move_to.as_deref().map(name_of));
-        match to {
-            None => change_files(app, &format!("Tagging {what}"), &what, |what| format!("Tagged {what}"), request),
-            Some(to) => {
-                let done = |what: &str| if tags { format!("Tagged {what} → {to}") } else { format!("Moved {what} to {to}") };
-                change_files(app, &format!("Moving {what} to {to}"), &what, done, request)
-            }
-        }
+        app.work("Tagging", |job| {
+            let Chosen { ids, library } = Chosen::of(app);
+            ensure!(!ids.is_empty(), "No file is selected.");
+            let what = what(&library, &ids);
+            let to = move_to.as_deref().map(name_of);
+            job.begin(&match &to {
+                None => format!("Tagging {what}"),
+                Some(to) => format!("Moving {what} to {to}"),
+            });
+            let request = Request {
+                edit: change.edit,
+                shared: change.shared.or_else(|| serde_json::from_value(preset("shared")).ok()),
+                clash: change.clash.or_else(|| serde_json::from_value(preset("clash")).ok()),
+                move_to,
+                ids,
+            };
+            let done = |what: &str, tags: bool| match &to {
+                None => format!("Tagged {what}"),
+                Some(to) if tags => format!("Tagged {what} → {to}"),
+                Some(to) => format!("Moved {what} to {to}"),
+            };
+            change_files(app, job, library, request, &what, done)
+        })
     })
     .await
 }
@@ -617,38 +661,47 @@ pub async fn change_tag(app: AppHandle, tag: String, to: Option<String>) -> Repl
         if let Some(to) = &to {
             ensure!(tagfile::split(to).len() == 1, "Enter one tag without commas.");
         }
-        let ids = with_tag(app, &tag)?;
-        let count = plural(ids.len(), "file");
         let to = to.map(|t| t.trim().to_owned());
-        let edit = Some(Edit::Replace { from: tag.clone(), to: to.clone() });
-        let (tag, to) = (named(&tag), to.map(|t| named(&t)));
-        let request = Request { ids, edit, shared: Some(Shared::Share), ..Default::default() };
-        match to {
-            Some(to) => {
-                let done = |what: &str| format!("Renamed {tag} to {to} in {what}");
-                change_files(app, &format!("Renaming {tag} to {to}"), &count, done, request)
-            }
-            None => change_files(app, &format!("Removing {tag}"), &count, |what| format!("Removed {tag} from {what}"), request),
-        }
+        with_tag(app, &tag, |job, library, ids| {
+            let count = plural(ids.len(), "file");
+            let edit = Some(Edit::Replace { from: tag.clone(), to: to.clone() });
+            let request = Request { ids, edit, shared: Some(Shared::Share), ..Default::default() };
+            let (tag, to) = (named(&tag), to.as_deref().map(named));
+            job.begin(&match &to {
+                Some(to) => format!("Renaming {tag} to {to}"),
+                None => format!("Removing {tag}"),
+            });
+            let done = |what: &str, _| match &to {
+                Some(to) => format!("Renamed {tag} to {to} in {what}"),
+                None => format!("Removed {tag} from {what}"),
+            };
+            change_files(app, job, library, request, &count, done)
+        })
     })
     .await
 }
 
-/// `doing` is shown during the change. `done` makes the text for afterwards from what was changed.
-fn change_files(app: &App, doing: &str, what: &str, done: impl Fn(&str) -> String, request: Request) -> Result<Changed> {
-    let library = app.view().library.clone();
-    app.work(doing, |job| {
-        let plan = ops::plan(&library, &request)?;
-        if job.cancel.load(Relaxed) {
-            return Ok(Changed::Done(Summary { cancelled: true, ..Default::default() }));
-        }
-        if plan.needs_answer() {
-            return Ok(Changed::Ask { questions: plan.questions });
-        }
-        drop(library);
-        let Plan { mut units, untaggable, not_moved, .. } = plan;
-        Ok(Changed::Done(Summary { untaggable, not_moved, ..perform(app, what, done, &mut units, job)? }))
-    })
+/// `done` makes the text for afterwards, from what was changed and whether that gave files other tags. The files have to
+/// be looked up in the same task, because their numbers can change after it.
+fn change_files(
+    app: &App,
+    job: &Job,
+    library: Arc<Library>,
+    request: Request,
+    what: &str,
+    done: impl Fn(&str, bool) -> String,
+) -> Result<Changed> {
+    let plan = ops::plan(&library, &request)?;
+    if job.cancel.load(Relaxed) {
+        return Ok(Changed::Done(Summary { cancelled: true, ..Default::default() }));
+    }
+    if plan.needs_answer() {
+        return Ok(Changed::Ask { questions: plan.questions });
+    }
+    drop(library);
+    let Plan { mut units, changes_tags, untaggable, not_moved, .. } = plan;
+    let done = |what: &str| done(what, changes_tags);
+    Ok(Changed::Done(Summary { untaggable, not_moved, ..perform(app, what, done, &mut units, job)? }))
 }
 
 /// Writes the steps down, does them, and brings the list and bookmarks up to date.
@@ -748,12 +801,16 @@ pub async fn undo(app: AppHandle) -> Reply<Undone> {
 #[tauri::command]
 pub async fn return_file(app: AppHandle, file: Known) -> Reply<Summary> {
     run(app, move |app| {
-        let (id, path) = file.find(&app.view().library)?;
-        let from =
-            app.store().moved_from(&path.to_string_lossy())?.context("It is no longer known where this file came from.")?;
-        let unit = ops::plan_return(&app.view().library, id, Path::new(&from))?;
-        let name = name_of(&path);
-        app.work(&format!("Moving {name} back"), |job| perform(app, &name, |what| format!("Moved {what} back"), &mut [unit], job))
+        let name = name_of(Path::new(&file.path));
+        app.work(&format!("Moving {name} back"), |job| {
+            let library = app.view().library.clone();
+            let (id, path) = file.find(&library)?;
+            let from =
+                app.store().moved_from(&path.to_string_lossy())?.context("It is no longer known where this file came from.")?;
+            let unit = ops::plan_return(&library, id, Path::new(&from))?;
+            drop(library);
+            perform(app, &name, |what| format!("Moved {what} back"), &mut [unit], job)
+        })
     })
     .await
 }
@@ -1134,10 +1191,11 @@ pub async fn auto_tag(app: AppHandle) -> Reply<Summary> {
     run(app, |app| {
         let command = app.workspace()?.auto_tag;
         ensure!(!command.trim().is_empty(), "Enter the command to run first.");
-        let ids = app.view().chosen();
+        let Chosen { ids, library } = Chosen::of(app);
         ensure!(!ids.is_empty(), "No file is selected.");
-        let what = what(app, &ids);
-        let paths: Vec<PathBuf> = ids.iter().filter_map(|id| app.view().library.path(*id)).collect();
+        let what = what(&library, &ids);
+        let paths: Vec<PathBuf> = ids.iter().filter_map(|id| library.path(*id)).collect();
+        drop(library);
         app.work(&format!("Auto tagging {what}"), |job| {
             let (mut units, mut errors, mut tried) = (vec![], vec![], 0);
             for (at, path) in paths.iter().enumerate() {
@@ -1187,9 +1245,9 @@ pub async fn cancel(app: AppHandle) {
     app.state::<App>().cancel();
 }
 
-fn what(app: &App, ids: &[Id]) -> String {
+fn what(library: &Library, ids: &[Id]) -> String {
     match ids {
-        [id] => app.view().library.path(*id).map(|p| name_of(&p)).unwrap_or_default(),
+        [id] => library.path(*id).map(|p| name_of(&p)).unwrap_or_default(),
         many => plural(many.len(), "file"),
     }
 }
@@ -1383,13 +1441,15 @@ pub fn maximize_button(app: AppHandle, bounds: Bounds) {
     let _ = (app, bounds);
 }
 
-pub fn startup_folder(app: &App, folder: &Path) -> Result<()> {
+/// Returns the workspace that has this folder now.
+pub fn startup_folder(app: &App, folder: &Path) -> Result<i64> {
     if !folder.is_dir() {
         bail!("{} is not a folder.", folder.display());
     }
     let mut workspace = app.workspace()?;
     workspace.folder = Some(std::path::absolute(folder)?.to_string_lossy().into_owned());
-    app.store().save_workspace(&workspace)
+    app.store().save_workspace(&workspace)?;
+    Ok(workspace.id)
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 
 use crate::library::{mark, Library};
 use crate::ops::{Journey, Step, Undone, Unit};
+use crate::order::Order;
 use crate::text::unified;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -38,7 +39,7 @@ CREATE INDEX step_by_target ON step (b) WHERE kind = 'move';
 ";
 
 /// What later versions added, in order. Things from before have no time, so only clearing everything clears them.
-const CHANGES: [&str; 3] = [
+const CHANGES: [&str; 4] = [
     "
 CREATE TABLE viewed (path TEXT PRIMARY KEY, time INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE moved (path TEXT PRIMARY KEY, origin TEXT NOT NULL, time INTEGER NOT NULL) WITHOUT ROWID;
@@ -75,6 +76,9 @@ CREATE TABLE IF NOT EXISTS list_change (
   operation_id INTEGER PRIMARY KEY REFERENCES operation ON DELETE CASCADE,
   list_id INTEGER NOT NULL REFERENCES tag_list ON DELETE CASCADE, change TEXT NOT NULL);
 ",
+    "
+ALTER TABLE workspace ADD COLUMN sorting TEXT NOT NULL DEFAULT '{}';
+",
 ];
 
 pub struct Store {
@@ -94,6 +98,9 @@ pub struct Workspace {
     pub move_on: bool,
     pub list_id: Option<i64>,
     pub auto_tag: String,
+    /// The interface hears of it together with the list.
+    #[serde(skip)]
+    pub order: Order,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -198,7 +205,8 @@ impl Store {
 
     pub fn workspaces(&self) -> Result<Vec<Workspace>> {
         let mut query = self.db.prepare(
-            "SELECT id, name, folder, subfolders, current, move_to, move_on, list_id, auto_tag FROM workspace ORDER BY id",
+            "SELECT id, name, folder, subfolders, current, move_to, move_on, list_id, auto_tag, sorting
+             FROM workspace ORDER BY id",
         )?;
         let rows = query.query_map([], |r| {
             Ok(Workspace {
@@ -211,6 +219,7 @@ impl Store {
                 move_on: r.get(6)?,
                 list_id: r.get(7)?,
                 auto_tag: r.get(8)?,
+                order: serde_json::from_str(&r.get::<_, String>(9)?).unwrap_or_default(),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -222,7 +231,7 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// Saves everything but the current file, which belongs to the folder and is forgotten when that changes.
+    /// Saves everything but the order, and the current file, which belongs to the folder and is forgotten when that changes.
     pub fn save_workspace(&self, w: &Workspace) -> Result<()> {
         self.db.execute(
             "UPDATE workspace SET name = ?1, current = CASE WHEN folder IS ?2 THEN current END, folder = ?2, subfolders = ?3,
@@ -234,7 +243,14 @@ impl Store {
 
     /// Remembers which file a workspace was left at.
     pub fn set_current(&self, workspace: i64, path: &str) -> Result<()> {
-        self.db.prepare_cached("UPDATE workspace SET current = ? WHERE id = ?")?.execute(params![path, workspace])?;
+        let change = "UPDATE workspace SET current = ?1 WHERE id = ?2 AND current IS NOT ?1";
+        self.db.prepare_cached(change)?.execute(params![path, workspace])?;
+        Ok(())
+    }
+
+    pub fn set_order(&self, workspace: i64, order: Order) -> Result<()> {
+        let sorting = serde_json::to_string(&order)?;
+        self.db.execute("UPDATE workspace SET sorting = ? WHERE id = ?", params![sorting, workspace])?;
         Ok(())
     }
 
@@ -911,6 +927,7 @@ fn write_order(tx: &Transaction, table: &str, order: &[i64]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::order::By;
 
     const EVERYTHING: History<bool> = History { viewed: true, moved: true, changes: true, bookmarks: true };
 
@@ -1250,5 +1267,22 @@ mod tests {
         s.add_workspace("Other").unwrap();
         s.delete_workspace(id).unwrap();
         assert_eq!(s.workspaces().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn each_workspace_has_its_own_order() {
+        let s = Store::in_memory().unwrap();
+        let (one, other) = (s.add_workspace("Default").unwrap(), s.add_workspace("その他").unwrap());
+        let newest = Order { by: By::Modified, reversed: false };
+        s.set_order(other, newest).unwrap();
+        let orders = || s.workspaces().unwrap().into_iter().map(|w| w.order).collect::<Vec<_>>();
+        assert_eq!(orders(), [Order::default(), newest]);
+        // What the interface sends back does not know the order.
+        s.save_workspace(&Workspace { id: other, name: "Autre".into(), ..Default::default() }).unwrap();
+        s.set_order(one, Order { by: By::Name, reversed: true }).unwrap();
+        assert_eq!(orders(), [Order { by: By::Name, reversed: true }, newest]);
+        // One that only a later version knows.
+        s.db.execute("UPDATE workspace SET sorting = '{\"by\":\"taste\"}'", []).unwrap();
+        assert_eq!(orders(), [Order::default(); 2]);
     }
 }

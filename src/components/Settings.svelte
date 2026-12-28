@@ -33,6 +33,7 @@
       'Files',
       [
         ['← →', 'Previous and next, with Ctrl 5 at a time'],
+        ['Home, End', 'First and last'],
         ['G', 'Switch between one file and the grid'],
         ['Ctrl+A, Esc', 'Select all or nothing in the grid'],
         ['L', 'Show or hide the file list'],

@@ -1,5 +1,6 @@
 //! Brings over tag lists and workspaces from version 2. The old files are only read.
 
+use crate::order::Order;
 use crate::store::{Store, Workspace};
 use crate::tagfile;
 use anyhow::{Context, Result};
@@ -116,6 +117,7 @@ pub fn from_version_2(store: &mut Store, config: &Path, folders: &[PathBuf]) -> 
             list_id: old.current_profile.and_then(|p| lists.get(Path::new(&p)).copied()),
             auto_tag: old.autotag_script.unwrap_or_default(),
             subfolders: false,
+            order: Order::default(),
         })?;
         if let Some(path) = filled(old.current_media_path) {
             store.set_current(id, &path)?;

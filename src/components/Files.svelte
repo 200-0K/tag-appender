@@ -138,13 +138,13 @@
     })
   })
 
-  // Keep the current file in sight when it changes.
+  // Keep the current file in sight when it changes, or when the others around it do.
   let shown = ''
   $effect(() => {
     const position = app.focus.position
     // While the folder is read again, the list is too short for it, and scrolls up by itself.
     if (position === null || position >= count) return void (shown = '')
-    const key = `${position} ${app.focus.file?.path}`
+    const key = `${position} ${app.focus.file?.path} ${app.sorted}`
     if (!view || key === shown) return
     shown = key
     // The size may have been measured only just now. Until the page has the height that follows from it, it cannot

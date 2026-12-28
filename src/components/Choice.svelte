@@ -1,5 +1,7 @@
 <!-- A few options side by side, one of which is chosen. -->
 <script lang="ts" generics="T">
+  import { keyName } from '../lib/keys'
+
   interface Props {
     label: string
     options: readonly (readonly [T, string])[]
@@ -7,9 +9,26 @@
     choose: (option: T) => void
   }
   const { label, options, value, choose }: Props = $props()
+
+  function key(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[keyName(e)]
+    if (!by) return
+    e.preventDefault()
+    e.stopPropagation()
+    const next = options.findIndex(([option]) => option === value) + by
+    if (!options[next]) return
+    ;(e.currentTarget.children[next] as HTMLElement).focus()
+    choose(options[next][0])
+  }
 </script>
 
-<div role="group" aria-label={label} style:grid-template-columns="repeat({options.length}, 1fr)">
+<!-- svelte-ignore a11y_interactive_supports_focus, a11y_no_noninteractive_element_interactions -->
+<div
+  role="group"
+  aria-label={label}
+  style:grid-template-columns="repeat({options.length}, 1fr)"
+  onkeydown={key}
+>
   {#each options as [option, name] (option)}
     <button type="button" aria-pressed={option === value} onclick={() => choose(option)}>{name}</button>
   {/each}

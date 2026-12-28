@@ -43,7 +43,7 @@ impl World {
         }
         let root = name(root);
         let mut library = Library::default();
-        scan(&root, false, &AtomicBool::new(false), |l, _| library = l).unwrap();
+        scan(&root, false, Default::default, &AtomicBool::new(false), |l, _| library = l).unwrap();
         World { root, _temporary: temporary, library, store: Store::in_memory().unwrap() }
     }
 

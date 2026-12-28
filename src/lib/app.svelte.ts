@@ -23,6 +23,7 @@ import {
   type Seen,
   type Summary,
   type Section,
+  type Spot,
   type Tag,
   type TagCounts,
   type TagList,
@@ -35,7 +36,8 @@ import { drawing } from './drawing'
 import { number, plural } from './format'
 import type { Picks } from './layers'
 import { layers } from './layers.svelte'
-import type { Place as Spot } from './menu'
+import type { Place as MenuPlace } from './menu'
+import type { Order } from './order'
 import { forget, prepare } from './pictures'
 import {
   all,
@@ -83,7 +85,7 @@ export type Dialog =
 
 /** The menu for a file, or for some layers of the one on screen. */
 export interface FileMenu {
-  at: Spot
+  at: MenuPlace
   file: Row
   picks?: Picks
 }
@@ -102,6 +104,7 @@ class App {
     shown: 0,
     tagged: 0,
     bookmarked: 0,
+    order: { by: 'name', reversed: false },
     scanning: false,
     unreadable: []
   })
@@ -178,6 +181,11 @@ class App {
   #steps = 0
   /** The filter that the list really has. */
   #applied = NO_FILTER
+  /** The order that was asked for, until the list has it. */
+  #ordering = $state.raw<Order | null>(null)
+  order: Order = $derived(this.#ordering ?? this.library.order)
+  /** Goes up whenever the files were put into another order. */
+  sorted = $state(0)
   #queue: Promise<unknown> = Promise.resolve()
   #timer = 0
 
@@ -368,10 +376,10 @@ class App {
   }
 
   /** Selects only this file, unless it is selected already. */
-  include = (position: number) => {
+  include = (spot: Spot) => {
     this.#queue = this.#queue
       .then(async () => {
-        const focus = await api.include(position)
+        const focus = await api.include(spot)
         if (focus) await this.#receive(focus)
       })
       .catch(this.fail)
@@ -379,10 +387,7 @@ class App {
 
   async #receive(focus: Focus) {
     const before = this.focus
-    const same =
-      before.file?.id === focus.file?.id &&
-      before.file?.path === focus.file?.path &&
-      before.selected === focus.selected
+    const same = before.file?.path === focus.file?.path && before.selected === focus.selected
     this.focus = focus
     this.version++
     prepare(focus.file, focus.near)
@@ -415,6 +420,25 @@ class App {
     await this.#queue
   }
 
+  async setOrder(order: Order) {
+    this.#ordering = order
+    // Files that are just being tagged come first. During a long task, there is no waiting.
+    if (!this.occupied) await this.#last
+    const next = this.#queue.then(async () => {
+      if (this.#ordering !== order) return
+      const wasFirst = this.focus.position === 0
+      const focus = await api.setOrder(order)
+      this.library = { ...this.library, order }
+      this.sorted++
+      // While the folder is being read, the first one can still be another file.
+      this.#untouched ||= wasFirst && this.library.scanning
+      await this.#receive(focus)
+    })
+    this.#queue = next.catch(this.fail)
+    await this.#queue
+    if (this.#ordering === order) this.#ordering = null
+  }
+
   get filtered() {
     const { kinds, tagged, bookmarked, tag } = this.filter
     return kinds.length > 0 || tagged !== null || bookmarked || tag !== null
@@ -428,8 +452,8 @@ class App {
     this.set('view', grid ? 'grid' : 'single')
     // A click just before this, as in a double click, decides which file it is.
     await this.#queue
-    const { position, selected } = this.focus
-    if (!grid && selected !== 1 && position !== null) this.go({ to: 'at', position })
+    const { position, selected, file } = this.focus
+    if (!grid && selected !== 1 && position !== null) this.go({ to: 'at', position, path: file?.path })
   }
 
   get showList() {
@@ -652,13 +676,12 @@ class App {
 
   /** Writes the tags, moves the files if that is on, and goes to the next file. */
   tag = () => {
-    const { filter } = this
+    const { filter, sorted } = this
     return this.#changeFiles(async () => {
       await this.#queue
-      // It is about the files of this filter, which can fail or change meanwhile.
-      if (this.filter !== filter) {
-        return this.say('Nothing was tagged, because the filter changed', { kind: 'note' })
-      }
+      // It is about the files of this filter, which can fail or change meanwhile, and in this order.
+      const changed = this.filter !== filter ? 'filter' : this.sorted !== sorted ? 'order' : null
+      if (changed) return this.say(`Nothing was tagged, because the ${changed} changed`, { kind: 'note' })
       // While settling, the file on screen is about to be another one.
       if (!this.counts || !this.focus.file || this.#settling || this.dialog) return
       await this.#apply({

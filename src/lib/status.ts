@@ -1,6 +1,7 @@
 /** What the line at the top says. It is quiet when nothing happens, and there is only ever one thing in it. */
 import type { Job, Library } from './api'
 import { number, plural } from './format'
+import { directionOf, isUsual } from './order'
 
 export interface Message {
   text: string
@@ -62,12 +63,10 @@ export function statusOf({ job, stopping, message, library, reading, update }: N
     return { text: `Downloading version ${update.version}`, icon: 'busy', count: `${progress}%`, progress }
   }
   if (update) return { text: `Version ${update.version} is ready`, icon: 'download', action: 'update' }
-  const { shown, total, scanning } = library
+  const { shown, total, order, scanning } = library
   if (total === 0) return { text: scanning ? '' : 'No files', icon: null }
-  return {
-    text: shown < total ? `${number(shown)} of ${plural(total, 'file')}` : plural(total, 'file'),
-    icon: null
-  }
+  const files = shown < total ? `${number(shown)} of ${plural(total, 'file')}` : plural(total, 'file')
+  return { text: isUsual(order) ? files : `${files}, ${directionOf(order)}`, icon: null }
 }
 
 /** A piece of a sentence. Names can be shortened, but not their `end`. */
