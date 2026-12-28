@@ -160,12 +160,8 @@ impl App {
         Ok(work(clipboard)?)
     }
 
-    #[track_caller]
     pub fn view(&self) -> MutexGuard<'_, View> {
-        let (start, caller) = (crate::trace::now(), std::panic::Location::caller());
-        let view = self.view.lock().unwrap();
-        crate::trace::since(start, || format!("wait for the view at {caller}"));
-        view
+        self.view.lock().unwrap()
     }
 
     pub fn workspace(&self) -> Result<Workspace> {
