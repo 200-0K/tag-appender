@@ -35,7 +35,18 @@ type Reply<T> = std::result::Result<T, String>;
 
 /// Runs a command away from the interface's thread and turns errors into text.
 async fn run<T: Send + 'static>(app: AppHandle, task: impl FnOnce(&App) -> Result<T> + Send + 'static) -> Reply<T> {
-    let result = tauri::async_runtime::spawn_blocking(move || task(&app.state::<App>())).await;
+    let name = std::any::type_name_of_val(&task).to_string();
+    let polled = crate::trace::now();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let start = crate::trace::now();
+        let result = task(&app.state::<App>());
+        crate::trace::note(
+            start,
+            format!("{name} runs, asked at -{:.0}, took {:.0}", start - polled, crate::trace::now() - start),
+        );
+        result
+    })
+    .await;
     result.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
 }
 

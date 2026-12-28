@@ -11,6 +11,7 @@ mod snap;
 mod state;
 #[cfg(target_os = "linux")]
 mod stream;
+mod trace;
 mod updates;
 mod waves;
 
@@ -59,64 +60,70 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("media", media::answer)
         .setup(move |app| {
             let handle = app.handle().clone();
+            trace::watch(handle.clone());
             if let Err(e) = start(&handle, own_data.as_deref(), folder.as_deref()) {
                 handle.dialog().message(format!("{e:#}")).kind(MessageDialogKind::Error).title("Tag Appender").blocking_show();
                 handle.exit(1);
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            commands::boot,
-            commands::set_setting,
-            commands::save_workspace,
-            commands::add_workspace,
-            commands::delete_workspace,
-            commands::open_workspace,
-            commands::pick_folder,
-            commands::go,
-            commands::include,
-            commands::has_file,
-            commands::selection_tags,
-            commands::rows,
-            commands::rows_on_screen,
-            commands::set_filter,
-            commands::sort,
-            commands::count_with_tag,
-            commands::set_bookmark,
-            commands::history,
-            commands::clear_history,
-            commands::read_text,
-            commands::layers,
-            commands::open_file,
-            commands::apply,
-            commands::change_tag,
-            commands::undoable,
-            commands::undo,
-            commands::return_file,
-            commands::save,
-            commands::save_every,
-            commands::count_selected,
-            commands::deliver,
-            commands::show_in_folder,
-            commands::copy,
-            commands::copy_text,
-            commands::auto_tag,
-            commands::cancel,
-            commands::edit_list,
-            commands::lists,
-            commands::add_list,
-            commands::duplicate_list,
-            commands::delete_list,
-            commands::import_lists,
-            commands::play,
-            commands::player_bounds,
-            commands::player_set,
-            commands::waves,
-            commands::stop_player,
-            commands::maximize_button,
-            updates::check_update,
-            updates::install_update,
-        ])
+        .invoke_handler(|invoke| {
+            trace::note(trace::now(), format!("{} came", invoke.message.command()));
+            let handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
+                trace::trace,
+                commands::boot,
+                commands::set_setting,
+                commands::save_workspace,
+                commands::add_workspace,
+                commands::delete_workspace,
+                commands::open_workspace,
+                commands::pick_folder,
+                commands::go,
+                commands::include,
+                commands::has_file,
+                commands::selection_tags,
+                commands::rows,
+                commands::rows_on_screen,
+                commands::set_filter,
+                commands::sort,
+                commands::count_with_tag,
+                commands::set_bookmark,
+                commands::history,
+                commands::clear_history,
+                commands::read_text,
+                commands::layers,
+                commands::open_file,
+                commands::apply,
+                commands::change_tag,
+                commands::undoable,
+                commands::undo,
+                commands::return_file,
+                commands::save,
+                commands::save_every,
+                commands::count_selected,
+                commands::deliver,
+                commands::show_in_folder,
+                commands::copy,
+                commands::copy_text,
+                commands::auto_tag,
+                commands::cancel,
+                commands::edit_list,
+                commands::lists,
+                commands::add_list,
+                commands::duplicate_list,
+                commands::delete_list,
+                commands::import_lists,
+                commands::play,
+                commands::player_bounds,
+                commands::player_set,
+                commands::waves,
+                commands::stop_player,
+                commands::maximize_button,
+                updates::check_update,
+                updates::install_update,
+            ];
+            handler(invoke)
+        })
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
 }

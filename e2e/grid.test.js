@@ -173,21 +173,6 @@ describe('a long list', () => {
         const items = () => [...box.querySelectorAll(item)].map((e) => [e, e.getBoundingClientRect()])
         let worst = 0
         let frames = 0
-        const began = performance.now()
-        const events = []
-        const { fetch } = window
-        window.fetch = (address, ...rest) => {
-          const start = performance.now()
-          const answer = fetch(address, ...rest)
-          answer
-            .finally(() => events.push([String(address).split('/').pop(), start, performance.now()]))
-            .catch(() => {})
-          return answer
-        }
-        const watch = new PerformanceObserver((list) =>
-          list.getEntries().forEach((e) => events.push([e.name, e.startTime, e.startTime + e.duration]))
-        )
-        if (PerformanceObserver.supportedEntryTypes.includes('longtask')) watch.observe({ type: 'longtask' })
         const tick = () => {
           const places = items().map(([, place]) => place)
           const empty =
@@ -205,17 +190,8 @@ describe('a long list', () => {
               const took = Math.round(performance.now() - stopped)
               // The grid has several files in a line, so this is only known for the list.
               const isRight = item !== '.row' || Math.abs(first - box.scrollTop / 44) <= 1
-              if (isRight || took > 5000) {
-                watch.disconnect()
-                window.fetch = fetch
-                const slow = events
-                  .filter(([name, start, end]) => name === 'rows' || end - start > 50)
-                  .map(
-                    ([name, ...times]) => `${name} ${times.map((t) => Math.round(t - stopped)).join(' to ')}`
-                  )
-                slow.unshift(`began ${Math.round(began - stopped)}`, `${events.length} in all`)
-                done({ worst, first, at: box.scrollTop, isRight, took, slow })
-              } else requestAnimationFrame(look)
+              if (isRight || took > 5000) done({ worst, first, at: box.scrollTop, isRight, took })
+              else requestAnimationFrame(look)
             }
             look()
           }
@@ -291,43 +267,11 @@ describe('a long list', () => {
 
   it('is never empty while it is scrolled fast, down and up, and ends at the right files', async (test) => {
     for (const by of [300, 1500, 9000, -9000, 9000, -700]) {
-      const { worst, first, at, isRight, took, slow } = await scroll(by, '.row')
+      const { worst, first, at, isRight, took } = await scroll(by, '.row')
       assert.ok(worst <= 8, `${worst} pixels were empty with ${by} in each frame`)
       assert.ok(isRight, `${first} is still not the file at ${at} after ${took} ms`)
       // Usually it takes a few milliseconds. A busy test machine can stand still for a moment.
-      if (took > 100)
-        test.diagnostic(
-          `The files came ${took} ms after scrolling by ${by}. Slow answers: ${slow.join('; ')}`
-        )
-    }
-  })
-
-  it('measurement (temporary)', async (test) => {
-    const leave = async () => {
-      await app.openGrid()
-      await app.key('g')
-      await app.until(() => app.has('.row'), 'the list')
-    }
-    const top = async () => {
-      await app.run(() => document.querySelector('.row button[role=option]').click())
-      await app.run(() =>
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
-      )
-      await app.waitForText(`1 of ${COUNT.toLocaleString('en')}`, '.position')
-    }
-    const pause = () => new Promise((done) => setTimeout(done, 2500))
-    const ways = {
-      'without the grid, after a pause': async () => (await top(), await pause()),
-      'without the grid, at once': top,
-      'after the grid and a pause': async () => (await top(), await leave(), await pause()),
-      'after the grid, at once': async () => (await top(), await leave())
-    }
-    for (let round = 0; round < 2; round++) {
-      for (const [way, prepare] of Object.entries(ways)) {
-        await prepare()
-        const { took, slow } = await scroll(300, '.row')
-        test.diagnostic(`${way}: ${took} ms. ${slow.join('; ')}`)
-      }
+      if (took > 100) test.diagnostic(`The files came ${took} ms after scrolling by ${by} in each frame`)
     }
   })
 
